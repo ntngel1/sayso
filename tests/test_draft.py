@@ -111,6 +111,16 @@ class DraftPackTests(DraftFixture):
                                "репозиторий: backend; отказ для S-1-1 «Админ возвращает продажу»; "
                                "существующие тесты: RefundSpec: отклоняет без права.")
 
+    def test_note_shows_rebase_proposal_and_hash_ignores_it(self):
+        text = SCENARIOS.replace("  source: jira\n", "  source: rebase\n  rebase: {proposal: split, why: появился бар}\n")
+        (self.draft / "scenarios.yaml").write_text(text)
+
+        claim = self.items(self.convert(), "claims.json")["S-1-1"]
+
+        self.assertEqual(claim["note"], "Новое поведение; из проверки ребейза; ребейз: разбить, появился бар; решения: D-1-1.")
+        scenario = approvals.load_draft(self.draft)["scenario"][0]
+        self.assertEqual(claim["hash"], approvals.item_hash("scenario", {key: value for key, value in scenario.items() if key != "rebase"}))
+
     def test_flows_follow_scenario_sections(self):
         files = self.convert()
 
@@ -125,6 +135,13 @@ class DraftPackTests(DraftFixture):
         self.assertEqual(decision["alternatives"], ["до сборки — зависит от кассы", "всегда — касса может отказать"])
         self.assertEqual(decision["consequence"], "можно вернуть собранный")
         self.assertEqual((decision["source"], decision["claims"], decision["assumptions"]), ("agent", ["S-1-1"], ["A-1-1"]))
+
+    def test_rebase_decision_without_recommendation_says_so(self):
+        self.write_draft([{**DECISIONS[0], "recommendation": None, "blocking": False, "raised": "rebase"}], ASSUMPTIONS)
+
+        decision = self.items(self.convert(), "decisions.json")["D-1-1"]
+
+        self.assertEqual(decision["decision"], "до какого момента можно вернуть. Развилка из проверки ребейза. Рекомендации нет.")
 
     def test_assumption_gets_title_probe_and_verification_method(self):
         assumption = self.items(self.convert(), "assumptions.json")["A-1-1"]

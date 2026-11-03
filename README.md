@@ -37,6 +37,8 @@ mandate --help
 | `mandate mutations --mutations plan.json [--head <sha>]` | мутационная проверка |
 | `mandate draft-pack --draft <черновик> --out <пакет> --head <sha>` | черновик спеки в пакет консоли для подписи |
 | `mandate approve --pack <пакет> --draft <черновик> --by <имя>` | подписи по оценкам консоли в `approvals.yaml` черновика |
+| `mandate rebase-check --draft <черновик> --old-base <sha> --new-base <ref> [--branch <ref>] [--out <файл>]` | файлы `touches` и ветки, которые менялись в master после базы, с коммитами — вход помощника rebase |
+| `mandate rebase-merge --draft <черновик> --rebase rebase.yaml` | новые сценарии и развилки помощника в черновик, пометка `rebase` у задетых сценариев; повторный запуск ничего не меняет |
 
 Черновик спеки подписывается в той же консоли: `draft-pack` превращает сценарии в утверждения, развилки — в
 решения, допущения переносит как есть; id пунктов сохраняются. Затем `validate check --draft` и `page --draft`

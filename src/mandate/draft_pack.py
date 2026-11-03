@@ -7,7 +7,8 @@ import sys
 from mandate import approvals, rounds
 
 KIND_WORDS = {"new": "новое поведение", "changed": "меняет существующее поведение", "guard": "существующее поведение, обязано сохраниться"}
-SOURCE_WORDS = {"jira": "из задачи", "owner": "от владельца", "agent-proposal": "предложение агента"}
+SOURCE_WORDS = {"jira": "из задачи", "owner": "от владельца", "agent-proposal": "предложение агента", "rebase": "из проверки ребейза"}
+PROPOSAL_WORDS = {"keep": "оставить", "change": "изменить формулировку", "split": "разбить"}
 VERIFY_WORDS = {"probe-stage": "проба на стенде", "ask-vendor": "вопрос вендору", "docs": "по документации", "accept-risk": "принять риск"}
 GROUP_COMMENT = re.compile(r"^#\s*-*\s*(.*?)\s*-*\s*$")
 ITEM_ID = re.compile(r"^-\s+id:\s*(\S+)")
@@ -57,6 +58,9 @@ def short_title(text):
 
 def scenario_note(scenario, by_id):
     parts = [KIND_WORDS.get(scenario.get("kind"), scenario.get("kind") or ""), SOURCE_WORDS.get(scenario.get("source"), scenario.get("source") or "")]
+    if scenario.get("rebase"):
+        rebase = scenario["rebase"]
+        parts.append(f"ребейз: {PROPOSAL_WORDS.get(rebase.get('proposal'), rebase.get('proposal'))}, {approvals.flat(rebase.get('why'))}")
     if scenario.get("origin"):
         parts.append(f"происхождение: {scenario['origin']}")
     if scenario.get("repo"):
@@ -105,7 +109,12 @@ def convert(draft, head):
         options = {option.get("id"): option for option in decision.get("options") or []}
         recommended = options.get(decision.get("recommendation"), {})
         text = sentence(decision.get("question"))
-        text += f" Рекомендация агента: {approvals.flat(recommended.get('text') or decision.get('recommendation'))}"
+        if decision.get("raised") == "rebase":
+            text += " Развилка из проверки ребейза."
+        if decision.get("recommendation") is None:
+            text += " Рекомендации нет"
+        else:
+            text += f" Рекомендация агента: {approvals.flat(recommended.get('text') or decision.get('recommendation'))}"
         if decision.get("blocking"):
             text += ". Блокирующая развилка"
         text += "."
