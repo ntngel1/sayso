@@ -67,7 +67,7 @@ h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.01em; }
 <main>
   <header><h1>Проверки</h1><span class="muted" id="summary"></span><span class="addr" id="addr"></span></header>
   <section class="list" id="list" aria-live="polite"></section>
-  <p class="foot">Новая проверка появится здесь сама, когда сессия Claude запустит для неё <code>serve.py</code>. Убрать из списка — <code>serve.py --inputs &lt;пакет&gt; --forget</code>.</p>
+  <p class="foot">Новая проверка появится здесь сама, когда сессия Claude запустит для неё <code>mandate serve</code>. Убрать из списка — <code>mandate serve --inputs &lt;пакет&gt; --forget</code>.</p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
@@ -108,7 +108,7 @@ async function load() {
       <span class="progress"><span class="track"><i style="width:${pct}%"></i></span><span>${p.done} из ${p.total}</span></span>
       <span class="when">${esc(when(p))}</span>
     </a>`;
-  }).join('') : '<div class="empty">Проверок пока нет. Сессия Claude добавит свою командой <code>python3 build/review_pack/serve.py --inputs local/review-pack/&lt;тема&gt;</code>.</div>';
+  }).join('') : '<div class="empty">Проверок пока нет. Сессия Claude добавит свою командой <code>mandate serve --inputs local/review-pack/&lt;тема&gt;</code>.</div>';
 }
 load();
 setInterval(load, 5000);

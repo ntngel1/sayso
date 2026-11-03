@@ -1,0 +1,33 @@
+import importlib
+import sys
+
+COMMANDS = {
+    "tests-index": ("mandate.tests_index", "индекс тестов изменённых спеков"),
+    "validate": ("mandate.validate", "проверка пакета против проверяемого коммита и устаревшие пункты"),
+    "page": ("mandate.page", "сборка страницы проверки"),
+    "serve": ("mandate.serve", "общий локальный сервер проверок"),
+    "rounds": ("mandate.rounds", "пачки замечаний: ожидание, захват, проверка ответа"),
+    "mutations": ("mandate.mutations", "мутационная проверка правил тестами"),
+}
+
+
+def usage():
+    width = max(map(len, COMMANDS))
+    return "\n".join(["Использование: mandate <команда> [аргументы]", "",
+                      *[f"  {name.ljust(width)}  {text}" for name, (_, text) in COMMANDS.items()]])
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv or argv[0] in ("-h", "--help"):
+        print(usage())
+        return 0
+    if argv[0] not in COMMANDS:
+        print(f"Неизвестная команда {argv[0]}\n\n{usage()}", file=sys.stderr)
+        return 2
+    module = importlib.import_module(COMMANDS[argv[0]][0])
+    return module.main(argv[1:], prog=f"mandate {argv[0]}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

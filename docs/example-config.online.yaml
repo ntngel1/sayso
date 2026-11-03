@@ -1,0 +1,42 @@
+# Пример spec/config.yaml для монорепозитория online (Онлайн-Касса, SBT / Scala / ScalaTest).
+
+test_index: scalatest
+
+# sbt собирается только на JDK 17; тонкий клиент держит тёплый сервер между прогонами.
+compile_command: JAVA_HOME=$(/usr/libexec/java_home -v 17) sbt --client Test/compile
+test_command: JAVA_HOME=$(/usr/libexec/java_home -v 17) sbt --client "{module}/testOnly {tests}"
+cleanup_command: JAVA_HOME=$(/usr/libexec/java_home -v 17) sbt --client shutdown
+
+# Тот же файл блокировки, что у build/verify.py: мутации и проверки ветки не идут одновременно.
+lock_file: /tmp/online-verify-{uid}.lock
+runs_dir: local/verification
+
+browse_url: https://bitbucket.kinoplan.tech/projects/CASH/repos/online/browse/
+module_dirs: [gateway, service, daemon]
+module_order: [cashbox_online, ok_admin, kinokassa_online, ucs_cashbox_adapter, kinokassa_cashbox_adapter,
+               sales_worker, notifications_worker, sales_agg_manager, receipt, base]
+
+externals:
+  - system: касса
+    where: Премьера/UCS через ucs_cashbox_adapter и cashbox-proxy-scala (отдельный репозиторий), Кинокасса
+  - system: kinokassa
+    where: kinokassa_online как сервис — cashbox_online ходит в него по HTTP
+  - system: фронт
+    where: киносайты и мобильные клиенты — контракт ответов cashbox_online
+  - system: Kinoplan Backend
+    where: читает наши коллекции и API; локальная копия — соседний каталог ../backend
+  - system: cashbox-admin
+    where: читает наши коллекции и API; локальная копия — соседний каталог ../cashbox-admin
+  - system: эквайринг
+    where: банки и платёжные шлюзы
+  - system: фискализация
+    where: фискализаторы чеков (service/receipt)
+  - system: данные Mongo
+    where: кинотеатры, залы, места, сеансы, часы работы
+  - system: конфиг
+    where: conf/common.conf модулей и RuntimeConfig
+
+integration_note: >-
+  Интеграционные спеки (трейт testkit.IntegrationSpec, тег kinoplan.IntegrationTest) требуют Docker
+  с образами из Harbor ship.kinoplan24.ru (нужен docker login) или заданные TEST_MONGO_URI / TEST_REDIS_HOST —
+  как sbt testIt. Мутации гоняются во временном worktree ветки; правки — в своём worktree от свежего origin/master.

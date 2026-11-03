@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 import argparse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,12 +7,12 @@ from pathlib import Path
 import sys
 import urllib.request
 
-import rounds
+from mandate import rounds
 
 MARKER_HEADER = "X-Review-Pack"
 MAX_BODY = 2 * 1024 * 1024
 DEFAULT_REGISTRY = Path(os.environ.get("REVIEW_PACK_HOME", Path.home() / ".review-pack")) / "packs.json"
-PACKS_PAGE = Path(__file__).parent / "packs_template.html"
+PACKS_PAGE = Path(__file__).parent / "templates" / "packs_template.html"
 
 
 def load_registry(registry):
@@ -196,19 +195,19 @@ def server_alive(port):
         return False
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Общий локальный сервер проверок review-pack: оценки в файл и пачки замечаний агенту")
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description="Общий локальный сервер проверок review-pack: оценки в файл и пачки замечаний агенту")
     parser.add_argument("--inputs", required=True, help="каталог пакета с page.html")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--forget", action="store_true", help="убрать пакет из списка проверок")
     parser.add_argument("--registry", default=str(DEFAULT_REGISTRY), help=argparse.SUPPRESS)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.forget:
         name = forget(args.registry, args.inputs)
         print(f"Проверка {name} убрана из списка" if name else "Такой проверки в списке нет")
         return 0
     if not (Path(args.inputs) / "page.html").exists():
-        print(f"Нет {Path(args.inputs) / 'page.html'}: сначала собери страницу page.py")
+        print(f"Нет {Path(args.inputs) / 'page.html'}: сначала собери страницу: mandate page")
         return 1
     name = register(args.registry, args.inputs)
     url = f"http://127.0.0.1:{args.port}/p/{name}/"

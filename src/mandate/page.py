@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 import argparse
 import html
 import json
@@ -7,13 +6,10 @@ import re
 import subprocess
 import sys
 
-import validate
+from mandate import config, validate
 
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
-DEFAULT_BROWSE_URL = "https://bitbucket.kinoplan.tech/projects/CASH/repos/online/browse/"
-MODULE_ORDER = ["cashbox_online", "ok_admin", "kinokassa_online", "ucs_cashbox_adapter", "kinokassa_cashbox_adapter",
-                "sales_worker", "notifications_worker", "sales_agg_manager", "receipt", "base"]
 WEAK_EVIDENCE = {"none", "assumption"}
 EXCERPT_BEFORE, EXCERPT_AFTER, EXCERPT_MAX = 6, 12, 40
 
@@ -54,11 +50,9 @@ def added_lines(hunks):
     return added
 
 
-def module_of(path):
+def module_of(path, module_dirs=()):
     parts = path.split("/")
-    if parts[0] == "base":
-        return "base"
-    if parts[0] in ("gateway", "service", "daemon") and len(parts) > 1:
+    if parts[0] in module_dirs and len(parts) > 1:
         return parts[1]
     return parts[0]
 
@@ -106,21 +100,21 @@ def flows_by_code(code, step_files):
     return sorted({flow for ref in code for flow in step_files.get(CODE_REF.match(ref).group(1), [])})
 
 
-def modules_by_code(code):
-    return sorted({module_of(CODE_REF.match(ref).group(1)) for ref in code})
+def modules_by_code(code, module_dirs=()):
+    return sorted({module_of(CODE_REF.match(ref).group(1), module_dirs) for ref in code})
 
 
-def annotate_decisions(decisions, items, step_files):
+def annotate_decisions(decisions, items, step_files, module_dirs=()):
     flows_by_item = {item["id"]: item["flows"] for item in items}
     for decision in decisions:
         linked = [*decision.get("claims", []), *decision.get("assumptions", [])]
         flows = sorted({flow for item_id in linked for flow in flows_by_item.get(item_id, [])})
         decision["flows"] = flows or flows_by_code(decision.get("code", []), step_files)
-        decision["modules"] = modules_by_code(decision.get("code", []))
+        decision["modules"] = modules_by_code(decision.get("code", []), module_dirs)
     return decisions
 
 
-def build_items(claims, assumptions, mutations, step_files):
+def build_items(claims, assumptions, mutations, step_files, module_dirs=()):
     mutation_by_claim = {}
     unlinked = []
     for mutation in mutations:
@@ -145,19 +139,19 @@ def build_items(claims, assumptions, mutations, step_files):
         items.append({"id": mutation["id"], "kind": "mutation", "title": None, "text": mutation["claim"], "rank": mutation_rank(mutation),
                       "flows": flows_by_code(code, step_files), "code": code, "mutation": mutation})
     for item in items:
-        item["modules"] = modules_by_code(item["code"])
+        item["modules"] = modules_by_code(item["code"], module_dirs)
     items.sort(key=lambda item: (item["rank"], item["kind"] != "assumption", item["id"]))
     return items
 
 
-def order_modules(items):
+def order_modules(items, order=()):
     present = {module for item in items for module in item["modules"]}
-    known = [module for module in MODULE_ORDER if module in present]
+    known = [module for module in order if module in present]
     return known + sorted(present - set(known))
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Собирает страницу разбора изменения из результатов review-pack")
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description="Собирает страницу разбора изменения из результатов review-pack")
     parser.add_argument("--inputs", required=True,
                         help="каталог с tour.json, claims.json, assumptions.json, decisions.json, mutations.json")
     parser.add_argument("--base", default="origin/master", help="ревизия, от общего предка с которой строится diff")
@@ -165,11 +159,13 @@ def main():
     parser.add_argument("--title", required=True, help="название страницы, например «Разбор PR #1740»")
     parser.add_argument("--subtitle", default="", help="подзаголовок: задача и тема")
     parser.add_argument("--branch", default="", help="ветка проверяемого кода; по умолчанию текущая, если проверяется HEAD")
-    parser.add_argument("--browse-url", default=DEFAULT_BROWSE_URL, help="префикс ссылок на файлы в Bitbucket")
+    parser.add_argument("--browse-url", help="префикс ссылок на файлы в репозитории; по умолчанию browse_url из конфига")
     parser.add_argument("--out", required=True, help="куда записать HTML")
     parser.add_argument("--force", action="store_true", help="собрать страницу, даже если проверка пакета нашла ошибки")
-    args = parser.parse_args()
-    root = Path(__file__).resolve().parents[2]
+    config.add_argument(parser)
+    args = parser.parse_args(argv)
+    root = config.repo_root()
+    settings = config.load(args.config, root)
     inputs = Path(args.inputs)
     head = git(root, "rev-parse", args.head).strip()
     base = git(root, "merge-base", args.base, head).strip()
@@ -185,7 +181,7 @@ def main():
                 sources[path] = None
         return sources[path]
 
-    report = validate.validate(root, inputs, args.base, head)
+    report = validate.validate(root, inputs, args.base, head, validate.test_path(settings))
     print(report.text())
     if report.errors and not args.force:
         print("Страница не собрана: исправь пакет или запусти с --force, понимая, что карточки могут врать")
@@ -199,23 +195,24 @@ def main():
     def items_of(name):
         return validate.read_items(inputs / name)[1] or []
 
-    items = build_items(items_of("claims.json"), items_of("assumptions.json"), items_of("mutations.json"), step_files)
-    decisions = annotate_decisions(items_of("decisions.json"), items, step_files)
+    items = build_items(items_of("claims.json"), items_of("assumptions.json"), items_of("mutations.json"), step_files,
+                        settings["module_dirs"])
+    decisions = annotate_decisions(items_of("decisions.json"), items, step_files, settings["module_dirs"])
     for entry in [*items, *decisions]:
         entry["excerpts"] = [excerpt(ref, read_file, added) for ref in entry.get("code", [])]
     data = {
         "title": args.title,
         "subtitle": args.subtitle,
         "head": head,
-        "browseUrl": args.browse_url,
+        "browseUrl": args.browse_url if args.browse_url is not None else settings["browse_url"],
         "storageKey": f"review:{head[:12]}",
         "inputs": args.inputs,
         "flows": [{"id": flow["id"], "title": flow["title"]} for flow in tour.get("flows", [])],
         "items": items,
         "decisions": decisions,
-        "modules": order_modules(items),
+        "modules": order_modules(items, settings["module_order"]),
     }
-    template = (Path(__file__).parent / "page_template.html").read_text()
+    template = (Path(__file__).parent / "templates" / "page_template.html").read_text()
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     page = (template
             .replace("__TITLE__", html.escape(args.title))

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 import argparse
 from datetime import datetime, timezone
 import json
@@ -103,8 +102,8 @@ def check_response(request, response):
     return problems
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Пачки замечаний review-pack: ожидание и проверка ответа")
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description="Пачки замечаний review-pack: ожидание и проверка ответа")
     commands = parser.add_subparsers(dest="command", required=True)
     pending = commands.add_parser("pending", help="напечатать пачку без ответа; код 1, если её нет")
     pending.add_argument("--inputs", required=True)
@@ -116,7 +115,7 @@ def main():
     check = commands.add_parser("check", help="проверить ответ на пачку")
     check.add_argument("--inputs", required=True)
     check.add_argument("--round", type=int, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.command == "release":
         release_round(args.inputs, args.round)
@@ -134,7 +133,7 @@ def main():
             if found and reported != found["round"]:
                 claim = found["claim"] or {}
                 print(f"Пачку {found['round']} уже разбирает {claim.get('by', 'другая сессия')} с {claim.get('claimed_at', '?')}; "
-                      f"если та сессия не работает — rounds.py release --round {found['round']}", flush=True)
+                      f"если та сессия не работает — mandate rounds release --round {found['round']}", flush=True)
                 reported = found["round"]
             if time.monotonic() >= deadline:
                 return 1

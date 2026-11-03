@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 import argparse
 import json
 from pathlib import Path
@@ -6,7 +5,9 @@ import re
 import subprocess
 import sys
 
-TEST_PATH = re.compile(r"(^|/)(test|src/test)/|(Spec|Test)\.scala$")
+from mandate import adapters, config
+
+DEFAULT_TEST_PATH = re.compile(r"(^|/)tests?/")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
 LEVELS = {"route-test", "unit-test", "live-smoke", "none", "assumption"}
 TESTED_LEVELS = {"route-test", "unit-test"}
@@ -124,7 +125,7 @@ def test_matcher(tests):
     return matches
 
 
-def validate(root, inputs, base, head):
+def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH):
     report = Report()
     inputs = Path(inputs)
     head = git(root, "rev-parse", head).strip()
@@ -169,7 +170,7 @@ def validate(root, inputs, base, head):
             else:
                 ids[item_id] = kind
 
-    changed = [path for path in git(root, "diff", "--name-only", base, head).split() if not TEST_PATH.search(path)]
+    changed = [path for path in git(root, "diff", "--name-only", base, head).split() if not test_path.search(path)]
     flow_ids = {flow.get("id") for flow in tour.get("flows", [])}
     covered, step_claims = set(), set()
     uses_steps = any(flow.get("steps") for flow in tour.get("flows", []))
@@ -274,22 +275,27 @@ def stale_items(root, inputs, since, to="HEAD"):
     return stale
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Проверка пакета review-pack перед сборкой страницы")
+def test_path(settings):
+    return adapters.load(settings["test_index"]).TEST_PATH if settings["test_index"] else DEFAULT_TEST_PATH
+
+
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description="Проверка пакета review-pack перед сборкой страницы")
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check", help="проверить файлы пакета против проверяемого коммита")
     check.add_argument("--inputs", required=True)
     check.add_argument("--base", default="origin/master")
     check.add_argument("--head", default="HEAD")
+    config.add_argument(check)
     stale = commands.add_parser("stale", help="пункты, чей код изменился после разбора")
     stale.add_argument("--inputs", required=True)
     stale.add_argument("--since", help="коммит, по которому собран пакет; по умолчанию head из pack.json")
     stale.add_argument("--to", default="HEAD")
-    args = parser.parse_args()
-    root = Path(__file__).resolve().parents[2]
+    args = parser.parse_args(argv)
+    root = config.repo_root()
 
     if args.command == "check":
-        report = validate(root, args.inputs, args.base, args.head)
+        report = validate(root, args.inputs, args.base, args.head, test_path(config.load(args.config, root)))
         print(report.text())
         return 1 if report.errors else 0
 

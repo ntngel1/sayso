@@ -1,32 +1,14 @@
-import importlib.util
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import threading
 import unittest
 
-BUILD = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(BUILD))
-sys.path.insert(0, str(BUILD / "review_pack"))
-
-
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, BUILD / "review_pack" / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-tests_index = load("tests_index")
-mutations = load("mutations")
-page = load("page")
-rounds = load("rounds")
-validate = load("validate")
-serve = load("serve")
+from mandate import config, mutations, page, rounds, serve, validate
+from mandate.adapters import scalatest as tests_index
 
 SPEC_TEXT = '''class BarSpec extends BaseSpec {
 
@@ -46,6 +28,9 @@ SPEC_TEXT = '''class BarSpec extends BaseSpec {
   }
 }
 '''
+
+
+MODULE_DIRS = ("gateway", "daemon")
 
 
 class TestsIndexTests(unittest.TestCase):
@@ -68,20 +53,20 @@ class MutationVerdictTests(unittest.TestCase):
     def test_failed_test_means_mutation_is_killed(self):
         log = "[info] - should отклоняет место *** FAILED ***\n[info] Tests: succeeded 4, failed 1, canceled 0\n"
 
-        self.assertEqual(mutations.verdict(log), ("killed", 1, 4))
+        self.assertEqual(tests_index.verdict(log), ("killed", 1, 4))
 
     def test_all_passing_tests_mean_mutation_survived(self):
         log = "[info] Tests: succeeded 12, failed 0, canceled 0\n[info] Tests: succeeded 3, failed 0, canceled 0\n"
 
-        self.assertEqual(mutations.verdict(log), ("survived", 0, 15))
+        self.assertEqual(tests_index.verdict(log), ("survived", 0, 15))
 
     def test_compile_error_is_not_counted_as_caught(self):
         log = "[error] /repo/app/Foo.scala:10:5: type mismatch\n[error] (Compile / compileIncremental) Compilation failed\n"
 
-        self.assertEqual(mutations.verdict(log), ("broken", 0, 0))
+        self.assertEqual(tests_index.verdict(log), ("broken", 0, 0))
 
     def test_missing_test_run_is_reported_separately(self):
-        self.assertEqual(mutations.verdict("[info] No tests to run for Test / testOnly\n"), ("no-tests", 0, 0))
+        self.assertEqual(tests_index.verdict("[info] No tests to run for Test / testOnly\n"), ("no-tests", 0, 0))
 
 
 class MutationApplyTests(unittest.TestCase):
@@ -107,6 +92,49 @@ class MutationApplyTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "m2"):
             mutations.apply(self.root, mutation)
+
+
+class MutationCommandTests(unittest.TestCase):
+
+    def test_command_template_gets_module_and_tests_of_mutation(self):
+        mutation = {"module": "front-api", "tests": ["a.ASpec", "b.BSpec"]}
+
+        self.assertEqual(mutations.test_command('runner "{module}/only {tests}"', mutation), 'runner "front-api/only a.ASpec b.BSpec"')
+
+    def test_killers_are_names_of_failed_tests(self):
+        log = "[info] - should отклоняет место *** FAILED ***\n[info] - принимает место\n"
+
+        self.assertEqual(tests_index.killers(log), ["отклоняет место"])
+
+
+class ConfigTests(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_missing_default_config_gives_defaults_but_missing_explicit_one_fails(self):
+        self.assertEqual(config.load(None, self.root), config.DEFAULTS)
+        with self.assertRaises(FileNotFoundError):
+            config.load(self.root / "nope.yaml", self.root)
+
+    def test_project_values_override_defaults_and_unknown_keys_are_rejected(self):
+        (self.root / "spec").mkdir()
+        (self.root / "spec" / "config.yaml").write_text("test_index: scalatest\nmodule_dirs: [gateway]\n")
+
+        settings = config.load(None, self.root)
+
+        self.assertEqual((settings["test_index"], settings["module_dirs"], settings["browse_url"]), ("scalatest", ["gateway"], ""))
+        (self.root / "spec" / "config.yaml").write_text("test_comand: x\n")
+        with self.assertRaises(ValueError):
+            config.load(None, self.root)
+
+    def test_validate_takes_test_paths_from_adapter(self):
+        self.assertIs(validate.test_path({"test_index": "scalatest"}), tests_index.TEST_PATH)
+        self.assertIs(validate.test_path({"test_index": None}), validate.DEFAULT_TEST_PATH)
 
 
 class PageHunksTests(unittest.TestCase):
@@ -141,12 +169,12 @@ class PageQueueTests(unittest.TestCase):
     @staticmethod
     def claim(claim_id, risk, level):
         return {"id": claim_id, "flow": "f1", "claim": claim_id, "risk": risk,
-                "evidence": {"level": level}, "code": ["gateway/cashbox_online/app/A.scala:1"]}
+                "evidence": {"level": level}, "code": ["gateway/front_api/app/A.scala:1"]}
 
     def test_survived_mutation_and_contradicted_assumption_lead_the_queue(self):
         claims = [self.claim("c1", "high", "unit-test"), self.claim("c2", "high", "none"), self.claim("c3", "low", "unit-test")]
         assumptions = [{"id": "a1", "assumption": "a1", "status": "contradicted", "severity": "low",
-                        "code": ["gateway/ucs_cashbox_adapter/app/B.scala:5"]}]
+                        "code": ["gateway/vendor_adapter/app/B.scala:5"]}]
         mutations_ = [{"id": "m1", "claim": "c1", "file": "x", "status": "survived", "claims": ["c3"]}]
 
         items = page.build_items(claims, assumptions, mutations_, {})
@@ -161,26 +189,26 @@ class PageQueueTests(unittest.TestCase):
         self.assertEqual({item["id"]: item["title"] for item in items}, {"c1": "Короткое название", "a1": None})
 
     def test_unlinked_mutation_becomes_own_item_with_flows_by_file(self):
-        mutations_ = [{"id": "m1", "claim": "rule", "file": "daemon/sales_worker/app/W.scala", "status": "killed"}]
+        mutations_ = [{"id": "m1", "claim": "rule", "file": "daemon/worker/app/W.scala", "status": "killed"}]
 
-        items = page.build_items([], [], mutations_, {"daemon/sales_worker/app/W.scala": ["f7"]})
+        items = page.build_items([], [], mutations_, {"daemon/worker/app/W.scala": ["f7"]}, MODULE_DIRS)
 
-        self.assertEqual((items[0]["kind"], items[0]["flows"], items[0]["modules"]), ("mutation", ["f7"], ["sales_worker"]))
+        self.assertEqual((items[0]["kind"], items[0]["flows"], items[0]["modules"]), ("mutation", ["f7"], ["worker"]))
 
     def test_decision_takes_flows_from_linked_items_and_modules_from_code(self):
         items = [{"id": "c1", "flows": ["f2"]}, {"id": "a1", "flows": ["f7"]}]
-        decisions = [{"id": "d1", "claims": ["c1"], "assumptions": ["a1"], "code": ["daemon/sales_worker/app/W.scala:3"]},
-                     {"id": "d2", "code": ["gateway/cashbox_online/app/S.scala:9"]}]
+        decisions = [{"id": "d1", "claims": ["c1"], "assumptions": ["a1"], "code": ["daemon/worker/app/W.scala:3"]},
+                     {"id": "d2", "code": ["gateway/front_api/app/S.scala:9"]}]
 
-        page.annotate_decisions(decisions, items, {"gateway/cashbox_online/app/S.scala": ["f4"]})
+        page.annotate_decisions(decisions, items, {"gateway/front_api/app/S.scala": ["f4"]}, MODULE_DIRS)
 
         self.assertEqual([(d["flows"], d["modules"]) for d in decisions],
-                         [(["f2", "f7"], ["sales_worker"]), (["f4"], ["cashbox_online"])])
+                         [(["f2", "f7"], ["worker"]), (["f4"], ["front_api"])])
 
     def test_modules_follow_call_chain_order(self):
-        items = [{"modules": ["base", "zeta"]}, {"modules": ["kinokassa_online", "cashbox_online"]}]
+        items = [{"modules": ["base", "zeta"]}, {"modules": ["partner_api", "front_api"]}]
 
-        self.assertEqual(page.order_modules(items), ["cashbox_online", "kinokassa_online", "base", "zeta"])
+        self.assertEqual(page.order_modules(items, ["front_api", "partner_api", "base"]), ["front_api", "partner_api", "base", "zeta"])
 
 
 

@@ -614,7 +614,7 @@ function showNoServer() {
   document.documentElement.dataset.mode = '';
   $('view-queue').innerHTML = `<div class="no-server"><h1>Страница работает через локальный сервер</h1>
     <p>Оценки и пачки замечаний хранятся в каталоге пакета, поэтому открой её с сервера:</p>
-    <pre class="patch">python3 build/review_pack/serve.py --inputs ${esc(DATA.inputs)}</pre>
+    <pre class="patch">mandate serve --inputs ${esc(DATA.inputs)}</pre>
     <p>и перейди на <span class="mono">http://127.0.0.1:8765/</span>.</p></div>`;
 }
 

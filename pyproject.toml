@@ -1,0 +1,17 @@
+[project]
+name = "mandate"
+version = "0.1.0"
+description = "Пакет проверки большого изменения для человека: утверждения, допущения, решения агента и мутации на одной странице"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["pyyaml>=6.0"]
+
+[project.scripts]
+mandate = "mandate.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mandate"]
