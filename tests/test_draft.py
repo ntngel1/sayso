@@ -38,7 +38,7 @@ SCENARIOS = '''# Возврат из админки
   risk: medium
   source: agent-proposal
   repo: backend
-  origin: draft-a
+  origin: a
   negative_of: S-1-1
   decisions: []
   tests:
@@ -107,7 +107,7 @@ class DraftPackTests(DraftFixture):
     def test_note_describes_kind_source_origin_repo_and_positive_scenario(self):
         note = self.items(self.convert(), "claims.json")["S-1-2"]["note"]
 
-        self.assertEqual(note, "Существующее поведение, обязано сохраниться; предложение агента; происхождение: draft-a; "
+        self.assertEqual(note, "Существующее поведение, обязано сохраниться; предложение агента; нашёл один черновик из двух; "
                                "репозиторий: backend; отказ для S-1-1 «Админ возвращает продажу»; "
                                "существующие тесты: RefundSpec: отклоняет без права.")
 
@@ -131,22 +131,27 @@ class DraftPackTests(DraftFixture):
     def test_decision_lists_options_in_draft_order_with_recommended_marked(self):
         decision = self.items(self.convert(), "decisions.json")["D-1-1"]
 
-        self.assertEqual(decision["decision"], "до какого момента можно вернуть. Блокирующая развилка.")
+        self.assertEqual(decision["decision"], "до какого момента можно вернуть.")
+        self.assertTrue(decision["blocking"])
         self.assertEqual(decision["options"], [{"id": "a", "title": "a: до сборки — зависит от кассы"},
                                                {"id": "b", "title": "b: пять минут — можно вернуть собранный (рекомендовано)"},
                                                {"id": "c", "title": "c: всегда — касса может отказать"}])
         self.assertEqual(decision["recommendation"], "b")
+        self.assertEqual(decision["raised"], "spec")
+        self.assertNotIn("cause", decision)
         self.assertEqual(decision["alternatives"], ["до сборки — зависит от кассы", "всегда — касса может отказать"])
         self.assertEqual(decision["consequence"], "можно вернуть собранный")
         self.assertEqual((decision["source"], decision["claims"], decision["assumptions"]), ("agent", ["S-1-1"], ["A-1-1"]))
 
-    def test_rebase_decision_without_recommendation_says_so(self):
-        self.write_draft([{**DECISIONS[0], "recommendation": None, "blocking": False, "raised": "rebase"}], ASSUMPTIONS)
+    def test_rebase_decision_without_recommendation_says_so_and_keeps_cause_and_origin(self):
+        self.write_draft([{**DECISIONS[0], "recommendation": None, "blocking": False, "raised": "rebase",
+                          "cause": "коммит a3c0ed821", "origin": "both"}], ASSUMPTIONS)
 
         decision = self.items(self.convert(), "decisions.json")["D-1-1"]
 
         self.assertEqual(decision["decision"], "до какого момента можно вернуть. Развилка из проверки ребейза. Рекомендации нет.")
         self.assertIsNone(decision["recommendation"])
+        self.assertEqual((decision["raised"], decision["cause"], decision["origin"]), ("rebase", "коммит a3c0ed821", "both"))
         self.assertNotIn("рекомендовано", " ".join(option["title"] for option in decision["options"]))
 
     def test_assumption_gets_title_probe_and_verification_method(self):
@@ -160,7 +165,7 @@ class DraftPackTests(DraftFixture):
     def test_pack_summary_counts_every_item(self):
         summary = self.convert()["pack.json"]
 
-        self.assertEqual((summary["title"], summary["subtitle"], summary["total"]), ("Черновик спеки KO-1", "Админ возвращает продажу", 4))
+        self.assertEqual((summary["title"], summary["subtitle"], summary["total"], summary["draft"]), ("Черновик спеки KO-1", "Админ возвращает продажу", 4, True))
 
 
 class DraftValidateTests(DraftFixture):
@@ -182,6 +187,16 @@ class DraftValidateTests(DraftFixture):
 
         self.assertIn("assumptions.json:A-1-1: app/A.kt:40: в файле всего 10 строк", errors)
         self.assertIn("decisions.json:D-1-1: утверждения S-1-9 нет в claims.json", errors)
+
+    def test_draft_page_tells_console_it_shows_a_draft(self):
+        self.convert()
+        out = self.pack / "page.html"
+
+        subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "Черновик",
+                        "--out", str(out), "--draft"], cwd=self.root, capture_output=True, text=True, check=True)
+
+        self.assertIn('"draft": true', out.read_text())
+        self.assertTrue(json.loads((self.pack / "pack.json").read_text())["draft"])
 
     def test_without_draft_mode_missing_code_is_an_error(self):
         self.convert()

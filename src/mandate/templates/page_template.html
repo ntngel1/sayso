@@ -371,7 +371,7 @@ const GROUPS = [
   { name: 'Подтверждено', why: 'проверено или решил ты' }
 ];
 const tierOf = rank => rank === 0 ? 0 : rank <= 3 ? 1 : rank <= 6 ? 2 : 3;
-const KIND = { claim: 'утверждение', assumption: 'допущение', mutation: 'мутация', decision: 'решение' };
+const KIND = { claim: DATA.draft ? 'сценарий' : 'утверждение', assumption: 'допущение', mutation: 'мутация', decision: 'решение' };
 const EVIDENCE = { 'route-test': 'Покрыто route-тестом', 'unit-test': 'Покрыто unit-тестом', 'live-smoke': 'Проверено вживую', none: 'Без проверки', assumption: 'Держится на допущении' };
 const STATUS = { confirmed: 'Подтверждено данными', contradicted: 'Опровергнуто данными', unverified: 'Не проверено' };
 const MSTATUS = { killed: 'Мутацию поймали тесты', survived: 'Мутация выжила', broken: 'Мутация не скомпилировалась', 'no-tests': 'Тесты мутации не запустились' };
@@ -415,7 +415,7 @@ regroup();
 const titleOf = e => e.title || e.text;
 const descOf = e => e.title ? e.text : '';
 const kindLabel = e => e.kind === 'decision'
-  ? ({ agent: 'решение агента', docs: 'решение из docs', owner: 'твоё решение' })[e.decision.source] || 'решение'
+  ? e.decision.options ? (e.decision.blocking ? 'развилка · блокирующая' : 'развилка') : ({ agent: 'решение агента', docs: 'решение из docs', owner: 'твоё решение' })[e.decision.source] || 'решение'
   : e.kind === 'assumption' ? `допущение · ${e.assumption.system}` : KIND[e.kind];
 const kindHot = e => (e.kind === 'decision' && e.base === 0) || e.tier === 0;
 const flowLabel = e => { const names = e.flows.map(f => flowTitle[f]).filter(Boolean); return names.length ? names[0] + (names.length > 1 ? ` +${names.length - 1}` : '') : ''; };
@@ -664,12 +664,21 @@ function scrollCurrentIntoView() {
 }
 
 /* содержимое пункта простыми абзацами */
+const RAISED = { spec: 'Из составления спеки', rebase: 'Из проверки ребейза на новую базу', implementation: 'Открыта агентом при реализации' };
+const ORIGIN = { both: 'нашли оба черновика', a: 'нашёл один черновик из двух', b: 'нашёл один черновик из двух' };
+const raisedText = d => {
+  const raised = (RAISED[d.raised] || d.raised) + (['rebase', 'implementation'].includes(d.raised) && d.cause ? ', ' + d.cause : '');
+  return [raised, ORIGIN[d.origin] || d.origin].filter(Boolean).join(' · ');
+};
 function paragraphs(e) {
   const out = [];
   if (e.kind === 'decision') {
     const d = e.decision;
-    if (d.consequence) out.push({ label: 'Если так не задумано', text: d.consequence, alarm: e.base === 0 });
-    out.push({ label: 'Откуда решение', text: d.source === 'agent' ? 'Ни в задаче, ни в docs его нет.' : d.source_ref || SOURCE[d.source] });
+    if (d.options) out.push({ label: 'Откуда развилка', text: raisedText(d) });
+    else {
+      if (d.consequence) out.push({ label: 'Если так не задумано', text: d.consequence, alarm: e.base === 0 });
+      out.push({ label: 'Откуда решение', text: d.source === 'agent' ? 'Ни в задаче, ни в docs его нет.' : d.source_ref || SOURCE[d.source] });
+    }
   }
   if (e.assumption) {
     const a = e.assumption;
@@ -679,8 +688,9 @@ function paragraphs(e) {
   if (e.claim) {
     const c = e.claim, refs = c.evidence?.refs || [];
     const weak = ['none', 'assumption'].includes(c.evidence?.level);
-    out.push({ label: EVIDENCE[c.evidence?.level] || c.evidence?.level, text: refs.length ? refs.join('; ') : 'Теста на это нет.', alarm: weak && c.risk === 'high' });
-    if (c.note) out.push({ label: 'Что смущает', text: c.note });
+    if (!DATA.draft) out.push({ label: EVIDENCE[c.evidence?.level] || c.evidence?.level, text: refs.length ? refs.join('; ') : 'Теста на это нет.', alarm: weak && c.risk === 'high' });
+    else if (refs.length) out.push({ label: 'Существующие тесты', text: refs.join('; ') });
+    if (c.note) out.push({ label: DATA.draft ? 'О сценарии' : 'Что смущает', text: c.note });
   }
   if (e.mutation) {
     const m = e.mutation;

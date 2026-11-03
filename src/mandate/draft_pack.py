@@ -9,6 +9,7 @@ from mandate import approvals, rounds
 KIND_WORDS = {"new": "новое поведение", "changed": "меняет существующее поведение", "guard": "существующее поведение, обязано сохраниться"}
 SOURCE_WORDS = {"jira": "из задачи", "owner": "от владельца", "agent-proposal": "предложение агента", "rebase": "из проверки ребейза"}
 PROPOSAL_WORDS = {"keep": "оставить", "change": "изменить формулировку", "split": "разбить"}
+ORIGIN_WORDS = {"both": "нашли оба черновика", "a": "нашёл один черновик из двух", "b": "нашёл один черновик из двух"}
 VERIFY_WORDS = {"probe-stage": "проба на стенде", "ask-vendor": "вопрос вендору", "docs": "по документации", "accept-risk": "принять риск"}
 GROUP_COMMENT = re.compile(r"^#\s*-*\s*(.*?)\s*-*\s*$")
 ITEM_ID = re.compile(r"^-\s+id:\s*(\S+)")
@@ -67,7 +68,7 @@ def scenario_note(scenario, by_id):
         rebase = scenario["rebase"]
         parts.append(f"ребейз: {PROPOSAL_WORDS.get(rebase.get('proposal'), rebase.get('proposal'))}, {approvals.flat(rebase.get('why'))}")
     if scenario.get("origin"):
-        parts.append(f"происхождение: {scenario['origin']}")
+        parts.append(ORIGIN_WORDS.get(scenario["origin"], f"происхождение: {scenario['origin']}"))
     if scenario.get("repo"):
         parts.append(f"репозиторий: {scenario['repo']}")
     if scenario.get("negative_of"):
@@ -118,12 +119,12 @@ def convert(draft, head):
             text += " Развилка из проверки ребейза."
         if decision.get("recommendation") is None:
             text += " Рекомендации нет."
-        if decision.get("blocking"):
-            text += " Блокирующая развилка."
         decision_items.append({
             "id": decision["id"], "title": decision.get("title"), "decision": text,
             "options": [{"id": option.get("id"), "title": option_title(option, decision.get("recommendation"))} for option in decision.get("options") or []],
-            "recommendation": decision.get("recommendation"),
+            "recommendation": decision.get("recommendation"), "raised": decision.get("raised") or "spec",
+            "blocking": bool(decision.get("blocking")),
+            **{key: decision[key] for key in ("cause", "origin") if decision.get(key)},
             "alternatives": [f"{approvals.flat(option.get('text'))} — {approvals.flat(option.get('consequence'))}" for option in approvals.alternatives(decision)],
             "consequence": approvals.flat(recommended.get("consequence")), "source": "agent",
             "claims": list(decision.get("scenarios") or []), "assumptions": list(decision.get("assumptions") or []),
@@ -170,7 +171,7 @@ def main(argv=None, prog=None):
     title = args.title or f"Черновик спеки {change.get('task', '')}".strip()
     total = sum(len(files[name]["items"]) for name in ("claims.json", "decisions.json", "assumptions.json"))
     summary = {"title": title, "subtitle": args.subtitle if args.subtitle is not None else approvals.flat(change.get("goal")),
-               "head": args.head, "branch": "", "total": total}
+               "head": args.head, "branch": "", "total": total, "draft": True}
     (out / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
     print(f"Пакет {out}: сценариев {len(files['claims.json']['items'])}, решений {len(files['decisions.json']['items'])}, "
           f"допущений {len(files['assumptions.json']['items'])}, потоков {len(files['tour.json']['flows'])}")

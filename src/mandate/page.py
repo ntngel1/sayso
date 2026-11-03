@@ -211,6 +211,7 @@ def main(argv=None, prog=None):
         "items": items,
         "decisions": decisions,
         "modules": order_modules(items, settings["module_order"]),
+        "draft": args.draft,
     }
     template = (Path(__file__).parent / "templates" / "page_template.html").read_text()
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
@@ -220,7 +221,7 @@ def main(argv=None, prog=None):
     Path(args.out).write_text(page)
     branch = args.branch or (git(root, "rev-parse", "--abbrev-ref", "HEAD").strip() if git(root, "rev-parse", "HEAD").strip() == head else "")
     reviewable = len(items) + sum(1 for decision in decisions if decision.get("source") != "owner")
-    summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": branch, "total": reviewable}
+    summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": branch, "total": reviewable, "draft": args.draft}
     (Path(args.out).parent / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
     print(f"Страница: {args.out} ({Path(args.out).stat().st_size // 1024} КБ, коммит {head[:9]})")
     return 0
