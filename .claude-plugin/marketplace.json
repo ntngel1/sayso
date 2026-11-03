@@ -1,0 +1,14 @@
+{
+  "name": "mandate",
+  "description": "Локальный маркетплейс репозитория mandate",
+  "owner": {
+    "name": "Kirill Shepelev"
+  },
+  "plugins": [
+    {
+      "name": "mandate",
+      "source": "./plugin",
+      "description": "Пакет проверки большого изменения (скилл review-pack, агенты cartographer и assumption-auditor)"
+    }
+  ]
+}

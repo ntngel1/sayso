@@ -74,21 +74,21 @@ class MutationApplyTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.root = Path(self.directory.name)
-        (self.root / "Service.scala").write_text("now.isBefore(deadline)\nnow.isBefore(deadline)\n")
+        (self.root / "Service.kt").write_text("now.isBefore(deadline)\nnow.isBefore(deadline)\n")
 
     def tearDown(self):
         self.directory.cleanup()
 
     def test_replaces_only_requested_occurrence_and_returns_original(self):
-        mutation = {"id": "m1", "file": "Service.scala", "old": "now.isBefore(deadline)", "new": "true", "occurrence": 2}
+        mutation = {"id": "m1", "file": "Service.kt", "old": "now.isBefore(deadline)", "new": "true", "occurrence": 2}
 
         original = mutations.apply(self.root, mutation)
 
-        self.assertEqual((self.root / "Service.scala").read_text(), "now.isBefore(deadline)\ntrue\n")
+        self.assertEqual((self.root / "Service.kt").read_text(), "now.isBefore(deadline)\ntrue\n")
         self.assertEqual(original, "now.isBefore(deadline)\nnow.isBefore(deadline)\n")
 
     def test_fails_loudly_when_fragment_is_absent(self):
-        mutation = {"id": "m2", "file": "Service.scala", "old": "filterNot(_.hasBarDelivery)", "new": ""}
+        mutation = {"id": "m2", "file": "Service.kt", "old": "filterNot(_.hasBarDelivery)", "new": ""}
 
         with self.assertRaisesRegex(ValueError, "m2"):
             mutations.apply(self.root, mutation)
@@ -140,8 +140,8 @@ class ConfigTests(unittest.TestCase):
 class PageHunksTests(unittest.TestCase):
 
     DIFF = (
-        "diff --git a/app/A.scala b/app/A.scala\n"
-        "--- a/app/A.scala\n+++ b/app/A.scala\n"
+        "diff --git a/app/A.kt b/app/A.kt\n"
+        "--- a/app/A.kt\n+++ b/app/A.kt\n"
         "@@ -10,2 +10,3 @@ object A\n line\n+added\n line\n"
         "@@ -50,1 +51,2 @@ object A\n-old\n+new\n+more\n"
     )
@@ -149,19 +149,19 @@ class PageHunksTests(unittest.TestCase):
     def test_marks_only_added_lines_in_new_file_numbering(self):
         added = page.added_lines(page.parse_hunks(self.DIFF))
 
-        self.assertEqual(added["app/A.scala"], {11, 51, 52})
+        self.assertEqual(added["app/A.kt"], {11, 51, 52})
 
     def test_excerpt_shows_window_around_line_and_marks_added(self):
         source = "\n".join(f"line {n}" for n in range(1, 101))
 
-        result = page.excerpt("app/A.scala:51", lambda path: source, {"app/A.scala": {51, 52}})
+        result = page.excerpt("app/A.kt:51", lambda path: source, {"app/A.kt": {51, 52}})
 
         numbers = [n for n, _, _ in result["lines"]]
         self.assertEqual((numbers[0], numbers[-1]), (51 - page.EXCERPT_BEFORE, 51 + page.EXCERPT_AFTER))
         self.assertEqual([n for n, _, add in result["lines"] if add], [51, 52])
 
     def test_excerpt_without_line_has_no_code(self):
-        self.assertEqual(page.excerpt("app/A.scala", lambda path: "x", {})["lines"], [])
+        self.assertEqual(page.excerpt("app/A.kt", lambda path: "x", {})["lines"], [])
 
 
 class PageQueueTests(unittest.TestCase):
@@ -169,12 +169,12 @@ class PageQueueTests(unittest.TestCase):
     @staticmethod
     def claim(claim_id, risk, level):
         return {"id": claim_id, "flow": "f1", "claim": claim_id, "risk": risk,
-                "evidence": {"level": level}, "code": ["gateway/front_api/app/A.scala:1"]}
+                "evidence": {"level": level}, "code": ["gateway/front_api/app/A.kt:1"]}
 
     def test_survived_mutation_and_contradicted_assumption_lead_the_queue(self):
         claims = [self.claim("c1", "high", "unit-test"), self.claim("c2", "high", "none"), self.claim("c3", "low", "unit-test")]
         assumptions = [{"id": "a1", "assumption": "a1", "status": "contradicted", "severity": "low",
-                        "code": ["gateway/vendor_adapter/app/B.scala:5"]}]
+                        "code": ["gateway/vendor_adapter/app/B.kt:5"]}]
         mutations_ = [{"id": "m1", "claim": "c1", "file": "x", "status": "survived", "claims": ["c3"]}]
 
         items = page.build_items(claims, assumptions, mutations_, {})
@@ -189,18 +189,18 @@ class PageQueueTests(unittest.TestCase):
         self.assertEqual({item["id"]: item["title"] for item in items}, {"c1": "Короткое название", "a1": None})
 
     def test_unlinked_mutation_becomes_own_item_with_flows_by_file(self):
-        mutations_ = [{"id": "m1", "claim": "rule", "file": "daemon/worker/app/W.scala", "status": "killed"}]
+        mutations_ = [{"id": "m1", "claim": "rule", "file": "daemon/worker/app/W.kt", "status": "killed"}]
 
-        items = page.build_items([], [], mutations_, {"daemon/worker/app/W.scala": ["f7"]}, MODULE_DIRS)
+        items = page.build_items([], [], mutations_, {"daemon/worker/app/W.kt": ["f7"]}, MODULE_DIRS)
 
         self.assertEqual((items[0]["kind"], items[0]["flows"], items[0]["modules"]), ("mutation", ["f7"], ["worker"]))
 
     def test_decision_takes_flows_from_linked_items_and_modules_from_code(self):
         items = [{"id": "c1", "flows": ["f2"]}, {"id": "a1", "flows": ["f7"]}]
-        decisions = [{"id": "d1", "claims": ["c1"], "assumptions": ["a1"], "code": ["daemon/worker/app/W.scala:3"]},
-                     {"id": "d2", "code": ["gateway/front_api/app/S.scala:9"]}]
+        decisions = [{"id": "d1", "claims": ["c1"], "assumptions": ["a1"], "code": ["daemon/worker/app/W.kt:3"]},
+                     {"id": "d2", "code": ["gateway/front_api/app/S.kt:9"]}]
 
-        page.annotate_decisions(decisions, items, {"gateway/front_api/app/S.scala": ["f4"]}, MODULE_DIRS)
+        page.annotate_decisions(decisions, items, {"gateway/front_api/app/S.kt": ["f4"]}, MODULE_DIRS)
 
         self.assertEqual([(d["flows"], d["modules"]) for d in decisions],
                          [(["f2", "f7"], ["worker"]), (["f4"], ["front_api"])])
@@ -279,21 +279,21 @@ class ClaimTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_only_first_session_takes_the_round(self):
-        self.assertTrue(rounds.claim_round(self.inputs, 1, "feature/KO-1", now=1000))
-        self.assertFalse(rounds.claim_round(self.inputs, 1, "feature/KO-2", now=1001))
-        self.assertEqual(rounds.load_rounds(self.inputs)[0]["claim"]["by"], "feature/KO-1")
+        self.assertTrue(rounds.claim_round(self.inputs, 1, "feature/TASK-1", now=1000))
+        self.assertFalse(rounds.claim_round(self.inputs, 1, "feature/TASK-2", now=1001))
+        self.assertEqual(rounds.load_rounds(self.inputs)[0]["claim"]["by"], "feature/TASK-1")
 
     def test_stale_claim_can_be_taken_over(self):
-        rounds.claim_round(self.inputs, 1, "feature/KO-1", now=1000)
+        rounds.claim_round(self.inputs, 1, "feature/TASK-1", now=1000)
 
-        self.assertTrue(rounds.claim_round(self.inputs, 1, "feature/KO-2", now=1000 + rounds.CLAIM_TTL_SECONDS))
-        self.assertEqual(rounds.load_rounds(self.inputs)[0]["claim"]["by"], "feature/KO-2")
+        self.assertTrue(rounds.claim_round(self.inputs, 1, "feature/TASK-2", now=1000 + rounds.CLAIM_TTL_SECONDS))
+        self.assertEqual(rounds.load_rounds(self.inputs)[0]["claim"]["by"], "feature/TASK-2")
 
     def test_released_round_can_be_taken_again(self):
-        rounds.claim_round(self.inputs, 1, "feature/KO-1", now=1000)
+        rounds.claim_round(self.inputs, 1, "feature/TASK-1", now=1000)
         rounds.release_round(self.inputs, 1)
 
-        self.assertTrue(rounds.claim_round(self.inputs, 1, "feature/KO-2", now=1001))
+        self.assertTrue(rounds.claim_round(self.inputs, 1, "feature/TASK-2", now=1001))
 
 
 class RegistryTests(unittest.TestCase):
@@ -322,7 +322,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_summary_counts_answers_waiting_for_owner_and_unsent_remarks(self):
         inputs = self.root / "pr1"
-        rounds.write_json(inputs / "pack.json", {"title": "Разбор", "total": 5, "branch": "feature/KO-1"})
+        rounds.write_json(inputs / "pack.json", {"title": "Разбор", "total": 5, "branch": "feature/TASK-1"})
         rounds.create_round(inputs, [{"id": "c1"}, {"id": "c2"}], "abc")
         rounds.write_json(inputs / "rounds" / "1-response.json", {"round": 1, "items": [
             {"id": "c1", "status": "answered", "text": "да"}, {"id": "c2", "status": "answered", "text": "нет"}]})
@@ -402,24 +402,24 @@ class ValidateTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.git("init", "-q")
-        self.write("app/A.scala", "\n".join(f"line {n}" for n in range(1, 11)))
+        self.write("app/A.kt", "\n".join(f"line {n}" for n in range(1, 11)))
         self.base = self.commit("base")
-        self.write("app/A.scala", "\n".join(f"changed {n}" for n in range(1, 11)))
-        self.write("app/B.scala", "object B")
-        self.write("app/test/ASpec.scala", "class ASpec")
+        self.write("app/A.kt", "\n".join(f"changed {n}" for n in range(1, 11)))
+        self.write("app/B.kt", "object B")
+        self.write("app/test/ASpec.kt", "class ASpec")
         self.head = self.commit("head")
         self.inputs = self.root / "pack"
         self.pack = {
             "tour.json": {"head": self.head, "flows": [{"id": "f1", "title": "Поток", "steps": [
-                {"title": "Шаг", "files": [{"path": "app/A.scala", "lines": "1-5"}], "claims": ["c1"]}]}],
-                "mechanical": [{"category": "DI", "files": ["app/B.scala"], "note": "только регистрация"}], "uncovered": []},
+                {"title": "Шаг", "files": [{"path": "app/A.kt", "lines": "1-5"}], "claims": ["c1"]}]}],
+                "mechanical": [{"category": "DI", "files": ["app/B.kt"], "note": "только регистрация"}], "uncovered": []},
             "claims.json": {"head": self.head, "items": [{"id": "c1", "flow": "f1", "title": "Правило A", "claim": "A делает так",
-                "code": ["app/A.scala:3"], "evidence": {"level": "unit-test", "refs": ["ASpec: делает так"]}, "risk": "high"}]},
+                "code": ["app/A.kt:3"], "evidence": {"level": "unit-test", "refs": ["ASpec: делает так"]}, "risk": "high"}]},
             "assumptions.json": {"head": self.head, "items": [{"id": "a1", "title": "Касса отвечает так", "assumption": "касса отвечает так",
-                "system": "касса", "status": "unverified", "severity": "high", "code": ["app/A.scala:4"]}]},
+                "system": "касса", "status": "unverified", "severity": "high", "code": ["app/A.kt:4"]}]},
             "decisions.json": {"head": self.head, "items": [{"id": "d1", "title": "Выбран вариант", "decision": "выбран вариант",
-                "source": "agent", "claims": ["c1"], "assumptions": ["a1"], "code": ["app/A.scala:5"]}]},
-            "tests.json": {"head": self.head, "items": [{"file": "app/test/ASpec.scala", "spec": "ASpec", "tests": [{"group": "A", "name": "делает так", "line": 1}]}]},
+                "source": "agent", "claims": ["c1"], "assumptions": ["a1"], "code": ["app/A.kt:5"]}]},
+            "tests.json": {"head": self.head, "items": [{"file": "app/test/ASpec.kt", "spec": "ASpec", "tests": [{"group": "A", "name": "делает так", "line": 1}]}]},
         }
         self.save()
 
@@ -461,12 +461,12 @@ class ValidateTests(unittest.TestCase):
     def test_changed_file_outside_flows_and_mechanics_is_reported(self):
         self.pack["tour.json"]["mechanical"] = []
 
-        self.assertIn("tour.json: app/B.scala изменён, но не попал ни в поток, ни в механику", self.errors())
+        self.assertIn("tour.json: app/B.kt изменён, но не попал ни в поток, ни в механику", self.errors())
 
     def test_reference_past_end_of_file_is_reported(self):
-        self.pack["claims.json"]["items"][0]["code"] = ["app/A.scala:42"]
+        self.pack["claims.json"]["items"][0]["code"] = ["app/A.kt:42"]
 
-        self.assertIn("claims.json:c1: app/A.scala:42: в файле всего 10 строк", self.errors())
+        self.assertIn("claims.json:c1: app/A.kt:42: в файле всего 10 строк", self.errors())
 
     def test_claimed_test_missing_from_index_is_reported(self):
         self.pack["claims.json"]["items"][0]["evidence"]["refs"] = ["ASpec: проверяет другое"]
@@ -482,7 +482,7 @@ class ValidateTests(unittest.TestCase):
         self.assertIn("decisions.json:d1: утверждения c9 нет в claims.json", errors)
 
     def test_flow_level_files_count_as_coverage(self):
-        self.pack["tour.json"]["flows"] = [{"id": "f1", "title": "Поток", "files": ["app/A.scala:1-5"]}]
+        self.pack["tour.json"]["flows"] = [{"id": "f1", "title": "Поток", "files": ["app/A.kt:1-5"]}]
 
         self.assertEqual(self.errors(), [])
 
@@ -498,7 +498,7 @@ class ValidateTests(unittest.TestCase):
         self.assertIn("claims.json:c1: тест подобран по названию, тело не открывали", report.warnings)
 
     def test_items_whose_code_changed_after_pack_are_stale(self):
-        self.write("app/A.scala", "fixed")
+        self.write("app/A.kt", "fixed")
         after = self.commit("fix")
 
         stale = validate.stale_items(self.root, self.inputs, self.head, after)

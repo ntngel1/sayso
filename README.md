@@ -1,1 +1,109 @@
 # mandate
+
+Пакет проверки большого изменения для человека вместо плоского diff. Агент раскладывает изменение на
+потоки, составляет реестр утверждений с уровнем доказательства, выписывает решения, принятые без
+владельца, и допущения о внешних системах, а затем ломает ключевые правила мутациями и проверяет, что
+тесты это замечают. Всё собирается в одну HTML-страницу. Владелец разбирает очередь и отправляет
+замечания агенту пачками через локальный сервер.
+
+Репозиторий состоит из двух частей:
+
+- **CLI `mandate`** (Python-пакет в `src/mandate`) — индекс тестов, проверка пакета, сборка страницы,
+  сервер проверок, пачки замечаний и мутации;
+- **плагин Claude Code** (`plugin/`) — скилл `review-pack` и агенты `cartographer` и `assumption-auditor`.
+
+Инструменты выделены из ветки `no-jira/review-pack` репозитория online, коммит `9f8137298`.
+Формат файлов спецификаций описан в [docs/spec-format.md](docs/spec-format.md).
+
+## Установка CLI
+
+Нужны Python 3.12+ и [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv tool install --editable /path/to/mandate
+mandate --help
+```
+
+Команды запускаются из корня проверяемого репозитория. Корень определяется через `git rev-parse --show-toplevel`.
+
+| Команда | Что делает |
+| :- | :- |
+| `mandate tests-index --base <база> --out tests.json [--head <sha>]` | индекс тестов изменённых спеков |
+| `mandate validate check --inputs <пакет> --base <база> --head <sha>` | проверка пакета против коммита |
+| `mandate validate stale --inputs <пакет>` | пункты, чей код изменился после разбора |
+| `mandate page --inputs <пакет> --title … --out page.html` | сборка страницы |
+| `mandate serve --inputs <пакет>` | общий сервер проверок на `127.0.0.1:8765` |
+| `mandate rounds pending\|release\|check …` | пачки замечаний |
+| `mandate mutations --mutations plan.json [--head <sha>]` | мутационная проверка |
+
+У команд, которым нужен конфиг проекта, есть флаг `--config`. По умолчанию это `spec/config.yaml` в корне репозитория.
+
+## Конфиг проекта
+
+Всё, что зависит от проекта, лежит в `spec/config.yaml` проверяемого репозитория. Пример для
+монорепозитория online — [docs/example-config.online.yaml](docs/example-config.online.yaml).
+
+| Ключ | Кто читает | Смысл |
+| :- | :- | :- |
+| `test_index` | `tests-index`, `validate`, `page`, `mutations` | адаптер тестов из `mandate.adapters`, сейчас есть `scalatest` |
+| `test_command` | `mutations` | шаблон прогона набора спек, подстановки `{module}` и `{tests}` |
+| `compile_command` | `mutations` | необязательно: один раз перед мутациями, при ошибке прогон останавливается |
+| `cleanup_command` | `mutations` | необязательно: после прогона, например остановить сервер сборки |
+| `lock_file` | `mutations` | файл блокировки, `{uid}` заменяется на uid; общий файл исключает одновременные прогоны с другими скриптами проекта |
+| `runs_dir` | `mutations` | каталог логов прогона относительно корня репозитория |
+| `browse_url` | `page` | префикс ссылок на файлы в веб-интерфейсе репозитория |
+| `module_dirs`, `module_order` | `page` | модуль файла — второй сегмент пути под `module_dirs`, иначе первый; порядок модулей на странице |
+| `externals` | скилл, аудитор | внешние системы проекта и где их искать |
+| `integration_note` | скилл | что нужно интеграционным тестам |
+
+Команды выполняются через `/bin/sh -c` во временном worktree, поэтому в них можно задать переменные окружения.
+Без конфига работают дефолты: `validate` и `page` действуют, а `tests-index` и `mutations` просят задать `test_index`.
+
+## Подключение плагина
+
+Формат плагина взят из документации Claude Code:
+[Plugins reference](https://code.claude.com/docs/en/plugins-reference),
+[Create plugins](https://code.claude.com/docs/en/plugins/create),
+[Plugin marketplaces](https://code.claude.com/docs/en/plugin-marketplaces) и
+[Settings reference](https://code.claude.com/docs/en/settings-reference).
+
+Плагин лежит в `plugin/`, а корень репозитория служит локальным маркетплейсом `mandate`
+(`.claude-plugin/marketplace.json`). Плагин вынесен в подкаталог, потому что `CLAUDE.md` в корне плагина
+не загружается и вызывает предупреждение `claude plugin validate`.
+
+Загрузить на одну сессию:
+
+```bash
+claude --plugin-dir /path/to/mandate/plugin
+```
+
+Подключить к проекту постоянно: добавить маркетплейс и включить плагин в `.claude/settings.local.json`
+проекта. Путь к каталогу у каждого свой, поэтому это локальные, а не общие настройки.
+
+```json
+{
+  "extraKnownMarketplaces": {
+    "mandate": {"source": {"source": "directory", "path": "/path/to/mandate"}}
+  },
+  "enabledPlugins": {"mandate@mandate": true}
+}
+```
+
+То же из командной строки:
+
+```bash
+claude plugin marketplace add /path/to/mandate
+claude plugin install mandate@mandate
+```
+
+Компоненты получают префикс имени плагина. Скилл вызывается как `/mandate:review-pack`, агенты
+называются `mandate:cartographer` и `mandate:assumption-auditor`. Агенты находят свои контракты через
+`${CLAUDE_PLUGIN_ROOT}`.
+
+## Разработка
+
+```bash
+uv run python -m unittest discover tests
+claude plugin validate plugin
+claude plugin validate .
+```
