@@ -181,6 +181,13 @@ class PageQueueTests(unittest.TestCase):
 
         self.assertEqual([item["id"] for item in items], ["a1", "c3", "c2", "c1"])
 
+    def test_draft_ranks_scenarios_by_risk_only(self):
+        claims = [self.claim("c1", "high", "unit-test"), self.claim("c2", "high", "none"), self.claim("c3", "medium", "none")]
+
+        items = page.build_items(claims, [], [], {}, draft=True)
+
+        self.assertEqual({item["id"]: item["rank"] for item in items}, {"c1": 1, "c2": 1, "c3": 3})
+
     def test_items_carry_short_title_when_cartographer_gave_one(self):
         claim = {**self.claim("c1", "low", "unit-test"), "title": "Короткое название"}
 

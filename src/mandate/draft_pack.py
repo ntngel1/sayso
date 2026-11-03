@@ -115,8 +115,6 @@ def convert(draft, head):
         options = {option.get("id"): option for option in decision.get("options") or []}
         recommended = options.get(decision.get("recommendation"), {})
         text = sentence(decision.get("question"))
-        if decision.get("raised") == "rebase":
-            text += " Развилка из проверки ребейза."
         if decision.get("recommendation") is None:
             text += " Рекомендации нет."
         decision_items.append({

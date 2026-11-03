@@ -75,7 +75,9 @@ def excerpt(ref, read_file, added):
             "lines": [[n, lines[n - 1], n in marked] for n in range(start, end + 1)]}
 
 
-def claim_rank(claim, mutation):
+def claim_rank(claim, mutation, draft=False):
+    if draft:
+        return {"high": 1, "medium": 3}.get(claim.get("risk"), 6)
     if mutation and mutation.get("status") == "survived":
         return 0
     weak = claim.get("evidence", {}).get("level") in WEAK_EVIDENCE
@@ -114,7 +116,7 @@ def annotate_decisions(decisions, items, step_files, module_dirs=()):
     return decisions
 
 
-def build_items(claims, assumptions, mutations, step_files, module_dirs=()):
+def build_items(claims, assumptions, mutations, step_files, module_dirs=(), draft=False):
     mutation_by_claim = {}
     unlinked = []
     for mutation in mutations:
@@ -127,7 +129,7 @@ def build_items(claims, assumptions, mutations, step_files, module_dirs=()):
     items = []
     for claim in claims:
         mutation = mutation_by_claim.get(claim["id"])
-        items.append({"id": claim["id"], "kind": "claim", "title": claim.get("title"), "text": claim["claim"], "rank": claim_rank(claim, mutation),
+        items.append({"id": claim["id"], "kind": "claim", "title": claim.get("title"), "text": claim["claim"], "rank": claim_rank(claim, mutation, draft),
                       "flows": [claim["flow"]] if claim.get("flow") else flows_by_code(claim.get("code", []), step_files),
                       "code": claim.get("code", []), "claim": claim, "mutation": mutation})
     for assumption in assumptions:
@@ -196,7 +198,7 @@ def main(argv=None, prog=None):
         return validate.read_items(inputs / name)[1] or []
 
     items = build_items(items_of("claims.json"), items_of("assumptions.json"), items_of("mutations.json"), step_files,
-                        settings["module_dirs"])
+                        settings["module_dirs"], args.draft)
     decisions = annotate_decisions(items_of("decisions.json"), items, step_files, settings["module_dirs"])
     for entry in [*items, *decisions]:
         entry["excerpts"] = [excerpt(ref, read_file, added) for ref in entry.get("code", [])]

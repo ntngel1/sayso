@@ -666,15 +666,23 @@ function scrollCurrentIntoView() {
 /* содержимое пункта простыми абзацами */
 const RAISED = { spec: 'Из составления спеки', rebase: 'Из проверки ребейза на новую базу', implementation: 'Открыта агентом при реализации' };
 const ORIGIN = { both: 'нашли оба черновика', a: 'нашёл один черновик из двух', b: 'нашёл один черновик из двух' };
-const raisedText = d => {
-  const raised = (RAISED[d.raised] || d.raised) + (['rebase', 'implementation'].includes(d.raised) && d.cause ? ', ' + d.cause : '');
+const CAUSE_LIMIT = 100;
+const shortCause = cause => {
+  const sha = cause.match(/^[0-9a-f]{7,40}(?=[,:;\s]|$)/);
+  const cut = sha ? cause.slice(0, sha[0].length) : cause.slice(0, CAUSE_LIMIT);
+  return cut.length < cause.length ? cut.trimEnd() + '…' : cause;
+};
+const causeOf = d => ['rebase', 'implementation'].includes(d.raised) && d.cause ? d.cause : '';
+const raisedText = (d, full = false) => {
+  const cause = causeOf(d);
+  const raised = (RAISED[d.raised] || d.raised) + (cause ? ', ' + (full ? cause : shortCause(cause)) : '');
   return [raised, ORIGIN[d.origin] || d.origin].filter(Boolean).join(' · ');
 };
 function paragraphs(e) {
   const out = [];
   if (e.kind === 'decision') {
     const d = e.decision;
-    if (d.options) out.push({ label: 'Откуда развилка', text: raisedText(d) });
+    if (d.options) out.push({ label: 'Откуда развилка', text: raisedText(d), hint: causeOf(d) ? raisedText(d, true) : '' });
     else {
       if (d.consequence) out.push({ label: 'Если так не задумано', text: d.consequence, alarm: e.base === 0 });
       out.push({ label: 'Откуда решение', text: d.source === 'agent' ? 'Ни в задаче, ни в docs его нет.' : d.source_ref || SOURCE[d.source] });
@@ -699,11 +707,11 @@ function paragraphs(e) {
   return out;
 }
 function paragraphsHtml(e, lower = false) {
-  return paragraphs(e).map(p => `<p class="para"><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(lower ? p.label.toLowerCase() : p.label)}:</span> ${esc(p.text)}</p>${p.patch ? `<pre class="patch">${esc(p.patch)}</pre>` : ''}`).join('');
+  return paragraphs(e).map(p => `<p class="para"${p.hint ? ` title="${esc(p.hint)}"` : ''}><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(lower ? p.label.toLowerCase() : p.label)}:</span> ${esc(p.text)}</p>${p.patch ? `<pre class="patch">${esc(p.patch)}</pre>` : ''}`).join('');
 }
 
 function factsHtml(e) {
-  return `<div class="f-facts">${paragraphs(e).map(p => `<div class="f-fact"><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(p.label)}</span><span>${richText(p.text)}</span>${p.patch ? `<pre class="patch">${esc(p.patch)}</pre>` : ''}</div>`).join('')}</div>`;
+  return `<div class="f-facts">${paragraphs(e).map(p => `<div class="f-fact"${p.hint ? ` title="${esc(p.hint)}"` : ''}><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(p.label)}</span><span>${richText(p.text)}</span>${p.patch ? `<pre class="patch">${esc(p.patch)}</pre>` : ''}</div>`).join('')}</div>`;
 }
 
 

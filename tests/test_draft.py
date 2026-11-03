@@ -149,7 +149,7 @@ class DraftPackTests(DraftFixture):
 
         decision = self.items(self.convert(), "decisions.json")["D-1-1"]
 
-        self.assertEqual(decision["decision"], "до какого момента можно вернуть. Развилка из проверки ребейза. Рекомендации нет.")
+        self.assertEqual(decision["decision"], "до какого момента можно вернуть. Рекомендации нет.")
         self.assertIsNone(decision["recommendation"])
         self.assertEqual((decision["raised"], decision["cause"], decision["origin"]), ("rebase", "коммит a3c0ed821", "both"))
         self.assertNotIn("рекомендовано", " ".join(option["title"] for option in decision["options"]))
