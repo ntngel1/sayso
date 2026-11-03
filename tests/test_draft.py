@@ -1,0 +1,260 @@
+from datetime import datetime
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import yaml
+
+from mandate import approvals, draft_pack, rounds, validate
+
+GUARD = Path(__file__).parent.parent / "plugin" / "hooks" / "guard_approvals.py"
+NOW = datetime(2026, 11, 4, 12, 30, 45)
+
+SCENARIOS = '''# Возврат из админки
+- id: S-1-1
+  title: Админ возвращает продажу
+  given: продажа оплачена
+  when: >-
+    админ вызывает
+    возврат
+  then: ответ 200, продажа refunded
+  kind: new
+  risk: high
+  source: jira
+  decisions: [D-1-1]
+  negative_of: null
+  tests: []
+
+# Старые пути
+- id: S-1-2
+  title: Возврат без права отклонён
+  given: админ без права
+  when: админ вызывает возврат
+  then: ответ 403
+  kind: guard
+  risk: medium
+  source: agent-proposal
+  repo: backend
+  origin: draft-a
+  negative_of: S-1-1
+  decisions: []
+  tests:
+    - {repo: online, name: "RefundSpec: отклоняет без права"}
+'''
+
+DECISIONS = [{"id": "D-1-1", "title": "Граница возврата", "question": "до какого момента можно вернуть",
+              "options": [{"id": "a", "text": "до сборки", "consequence": "зависит от кассы"},
+                          {"id": "b", "text": "пять минут", "consequence": "можно вернуть собранный"},
+                          {"id": "c", "text": "всегда", "consequence": "касса может отказать"}],
+              "recommendation": "b", "blocking": True, "scenarios": ["S-1-1"], "assumptions": ["A-1-1"]}]
+
+ASSUMPTIONS = [{"id": "A-1-1", "system": "касса", "assumption": "Касса меняет статус при сборке, сразу",
+                "code": "app/A.kt:2-3,5", "source": "код", "status": "unverified", "evidence": "",
+                "probe": "собрать заказ на стенде", "impact_if_wrong": "вернём собранный", "severity": "high", "verify_by": "probe-stage"}]
+
+
+class DraftFixture(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.git("init", "-q")
+        (self.root / "app").mkdir()
+        (self.root / "app" / "A.kt").write_text("\n".join(f"line {n}" for n in range(1, 11)))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        self.head = self.git("rev-parse", "HEAD").strip()
+        self.draft = self.root / "draft"
+        self.pack = self.root / "pack"
+        self.draft.mkdir()
+        (self.draft / "change.yaml").write_text("task: KO-1\ngoal: Админ возвращает продажу\nrepos: [online]\n")
+        (self.draft / "scenarios.yaml").write_text(SCENARIOS)
+        self.write_draft(DECISIONS, ASSUMPTIONS)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args):
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=self.root,
+                              capture_output=True, text=True, check=True).stdout
+
+    def write_draft(self, decisions, assumptions):
+        (self.draft / "decisions.yaml").write_text(yaml.safe_dump(decisions, allow_unicode=True))
+        (self.draft / "assumptions.yaml").write_text(yaml.safe_dump(assumptions, allow_unicode=True))
+
+    def convert(self):
+        draft_pack.main(["--draft", str(self.draft), "--out", str(self.pack), "--head", self.head])
+        return {name: json.loads((self.pack / name).read_text()) for name in ("tour.json", "claims.json", "decisions.json", "assumptions.json", "pack.json")}
+
+    def items(self, files, name):
+        return {item["id"]: item for item in files[name]["items"]}
+
+
+class DraftPackTests(DraftFixture):
+
+    def test_scenario_becomes_claim_with_code_from_linked_decision(self):
+        claim = self.items(self.convert(), "claims.json")["S-1-1"]
+
+        self.assertEqual(claim["claim"], "Дано продажа оплачена / Когда админ вызывает возврат / Тогда ответ 200, продажа refunded")
+        self.assertEqual(claim["code"], ["app/A.kt:2-3", "app/A.kt:5"])
+        self.assertEqual(claim["evidence"], {"level": "none", "refs": []})
+        self.assertEqual(claim["assumptions"], ["A-1-1"])
+        self.assertEqual(claim["hash"], approvals.item_hash("scenario", approvals.load_draft(self.draft)["scenario"][0]))
+
+    def test_note_describes_kind_source_origin_repo_and_positive_scenario(self):
+        note = self.items(self.convert(), "claims.json")["S-1-2"]["note"]
+
+        self.assertEqual(note, "Существующее поведение, обязано сохраниться; предложение агента; происхождение: draft-a; "
+                               "репозиторий: backend; отказ для S-1-1 «Админ возвращает продажу»; "
+                               "существующие тесты: RefundSpec: отклоняет без права.")
+
+    def test_flows_follow_scenario_sections(self):
+        files = self.convert()
+
+        self.assertEqual([(flow["id"], flow["title"], flow["files"]) for flow in files["tour.json"]["flows"]],
+                         [("f1", "Возврат из админки", ["app/A.kt:2-3", "app/A.kt:5"]), ("f2", "Старые пути", [])])
+        self.assertEqual(self.items(files, "claims.json")["S-1-2"]["flow"], "f2")
+
+    def test_decision_keeps_recommendation_and_lists_other_options(self):
+        decision = self.items(self.convert(), "decisions.json")["D-1-1"]
+
+        self.assertEqual(decision["decision"], "до какого момента можно вернуть. Рекомендация агента: пять минут. Блокирующая развилка.")
+        self.assertEqual(decision["alternatives"], ["до сборки — зависит от кассы", "всегда — касса может отказать"])
+        self.assertEqual(decision["consequence"], "можно вернуть собранный")
+        self.assertEqual((decision["source"], decision["claims"], decision["assumptions"]), ("agent", ["S-1-1"], ["A-1-1"]))
+
+    def test_assumption_gets_title_probe_and_verification_method(self):
+        assumption = self.items(self.convert(), "assumptions.json")["A-1-1"]
+
+        self.assertEqual(assumption["title"], "Касса меняет статус при сборке")
+        self.assertEqual(assumption["probe"], {"query": "собрать заказ на стенде", "result": ""})
+        self.assertEqual(assumption["evidence"], "Как проверить до кода: проба на стенде")
+        self.assertEqual(assumption["verify_by"], "probe-stage")
+
+    def test_pack_summary_counts_every_item(self):
+        summary = self.convert()["pack.json"]
+
+        self.assertEqual((summary["title"], summary["subtitle"], summary["total"]), ("Черновик спеки KO-1", "Админ возвращает продажу", 4))
+
+
+class DraftValidateTests(DraftFixture):
+
+    def errors(self):
+        return validate.validate(self.root, self.pack, "HEAD", self.head, draft=True).errors
+
+    def test_converted_draft_passes_without_diff_and_tests(self):
+        self.convert()
+
+        self.assertEqual(self.errors(), [])
+
+    def test_draft_still_checks_code_lines_and_cross_ids(self):
+        assumptions = [{**ASSUMPTIONS[0], "code": "app/A.kt:40"}]
+        self.write_draft([{**DECISIONS[0], "scenarios": ["S-1-9"]}], assumptions)
+        self.convert()
+
+        errors = self.errors()
+
+        self.assertIn("assumptions.json:A-1-1: app/A.kt:40: в файле всего 10 строк", errors)
+        self.assertIn("decisions.json:D-1-1: утверждения S-1-9 нет в claims.json", errors)
+
+    def test_without_draft_mode_missing_code_is_an_error(self):
+        self.convert()
+
+        errors = validate.validate(self.root, self.pack, "HEAD", self.head).errors
+
+        self.assertIn("claims.json:S-1-2: нет полей code", errors)
+
+
+class ApproveTests(DraftFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.convert()
+
+    def sign(self, verdicts, previous=()):
+        rounds.write_json(self.pack / "verdicts.json", verdicts)
+        entries, skipped = approvals.build(self.pack, approvals.load_draft(self.draft), "kirill", previous, NOW)
+        return {entry["id"]: entry for entry in entries}, skipped
+
+    def decision(self, verdict):
+        return self.sign({"D-1-1": verdict})[0].get("D-1-1")
+
+    def test_scenario_verdicts_become_approved_or_rejected_and_question_is_not_signed(self):
+        signed, _ = self.sign({"S-1-1": {"v": "ok", "choice": "ok", "note": ""},
+                               "S-1-2": {"v": "bad", "choice": "bad", "note": "не 403, а 401"},
+                               "A-1-1": {"v": "ask", "choice": "ask", "note": "откуда?"}})
+
+        self.assertEqual(signed["S-1-1"], {"id": "S-1-1", "hash": approvals.item_hash("scenario", approvals.load_draft(self.draft)["scenario"][0]),
+                                           "by": "kirill", "at": "2026-11-04T12:30", "verdict": "approved"})
+        self.assertEqual((signed["S-1-2"]["verdict"], signed["S-1-2"]["note"]), ("rejected", "не 403, а 401"))
+        self.assertNotIn("A-1-1", signed)
+
+    def test_keep_means_recommended_option(self):
+        signed = self.decision({"v": "ok", "choice": "keep", "note": ""})
+
+        self.assertEqual((signed["chosen"], signed["chosen_via"]), ("b", "recommendation"))
+
+    def test_alternative_maps_to_option_id_skipping_recommendation(self):
+        signed = self.decision({"v": "bad", "choice": "alt1", "choiceText": "всегда — касса может отказать", "note": "так проще"})
+
+        self.assertEqual((signed["chosen"], signed["chosen_via"], signed["note"]), ("c", "manual", "так проще"))
+
+    def test_own_decision_keeps_owner_text(self):
+        signed = self.decision({"v": "bad", "choice": "own", "note": "до начала сеанса"})
+
+        self.assertEqual((signed["chosen"], signed["own"], signed["chosen_via"]), ("own", "до начала сеанса", "manual"))
+
+    def test_ask_is_not_a_signature(self):
+        self.assertIsNone(self.decision({"v": "ask", "choice": "ask", "note": "почему b?"}))
+
+    def test_hash_ignores_line_folding_and_follows_text(self):
+        scenario = approvals.load_draft(self.draft)["scenario"][0]
+        folded = {**scenario, "when": "админ вызывает возврат\n"}
+        changed = {**scenario, "then": "ответ 202"}
+
+        self.assertEqual(approvals.item_hash("scenario", folded), approvals.item_hash("scenario", scenario))
+        self.assertNotEqual(approvals.item_hash("scenario", changed), approvals.item_hash("scenario", scenario))
+        self.assertRegex(approvals.item_hash("scenario", scenario), r"^[0-9a-f]{12}$")
+
+    def test_item_changed_after_pack_is_not_signed(self):
+        self.write_draft(DECISIONS, [{**ASSUMPTIONS[0], "assumption": "касса ничего не меняет"}])
+
+        signed, skipped = self.sign({"A-1-1": {"v": "ok", "choice": "ok"}})
+
+        self.assertEqual(signed, {})
+        self.assertEqual(skipped, ["A-1-1: текст в черновике изменился после сборки пакета, пересобери draft-pack"])
+
+    def test_rerun_rebuilds_file_and_keeps_time_of_unchanged_signatures(self):
+        rounds.write_json(self.pack / "verdicts.json", {"S-1-1": {"v": "ok", "choice": "ok"}, "D-1-1": {"v": "ok", "choice": "keep"}})
+        out = self.root / "approvals.yaml"
+        args = ["--pack", str(self.pack), "--draft", str(self.draft), "--by", "kirill", "--out", str(out)]
+        approvals.main(args)
+        first = out.read_text()
+        rounds.write_json(self.pack / "verdicts.json", {"S-1-1": {"v": "ok", "choice": "ok"}})
+
+        approvals.main(args)
+        approvals.main(args)
+
+        self.assertEqual([entry["id"] for entry in yaml.safe_load(out.read_text())], ["S-1-1"])
+        self.assertEqual(yaml.safe_load(out.read_text())[0], yaml.safe_load(first)[0])
+
+
+class GuardHookTests(unittest.TestCase):
+
+    def run_guard(self, tool, path):
+        event = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {"file_path": path}}
+        result = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(event), capture_output=True, text=True)
+        return result.returncode, json.loads(result.stdout) if result.stdout.strip() else None
+
+    def test_write_to_approvals_is_denied(self):
+        code, output = self.run_guard("Edit", "/repo/spec/changes/KO-1/approvals.yaml")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("mandate approve", output["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_other_files_pass(self):
+        self.assertEqual(self.run_guard("Write", "/repo/spec/changes/KO-1/scenarios.yaml"), (0, None))

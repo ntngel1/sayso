@@ -1,0 +1,124 @@
+import argparse
+from datetime import datetime
+import hashlib
+from pathlib import Path
+import sys
+
+import yaml
+
+from mandate import rounds
+
+DRAFT_FILES = {"scenario": "scenarios.yaml", "decision": "decisions.yaml", "assumption": "assumptions.yaml"}
+PACK_FILES = {"scenario": "claims.json", "decision": "decisions.json", "assumption": "assumptions.json"}
+HASH_LENGTH = 12
+
+
+def flat(value):
+    return " ".join(str(value or "").split())
+
+
+def canonical_text(kind, item):
+    if kind == "scenario":
+        parts = [item.get(field) for field in ("title", "given", "when", "then", "kind")]
+    elif kind == "decision":
+        parts = [item.get("title"), item.get("question"),
+                 *[f"{option.get('id')}: {flat(option.get('text'))} | {flat(option.get('consequence'))}" for option in item.get("options") or []]]
+    else:
+        parts = [item.get("title"), item.get("assumption")]
+    return "\n".join(flat(part) for part in parts)
+
+
+def item_hash(kind, item):
+    return hashlib.sha256(canonical_text(kind, item).encode()).hexdigest()[:HASH_LENGTH]
+
+
+def alternatives(decision):
+    """Варианты кроме рекомендации, в порядке черновика: по этому порядку консоль нумерует alt0, alt1…"""
+    return [option for option in decision.get("options") or [] if option.get("id") != decision.get("recommendation")]
+
+
+def load_draft(draft):
+    draft = Path(draft)
+    loaded = {kind: yaml.safe_load((draft / name).read_text()) or [] if (draft / name).exists() else []
+              for kind, name in DRAFT_FILES.items()}
+    change = draft / "change.yaml"
+    loaded["change"] = (yaml.safe_load(change.read_text()) or {}) if change.exists() else {}
+    return loaded
+
+
+def signature(kind, item, verdict, alternatives_of):
+    choice, note = verdict.get("choice"), (verdict.get("note") or "").strip()
+    if verdict.get("v") not in ("ok", "bad") or choice == "ask":
+        return None
+    if kind != "decision":
+        return {"verdict": "approved" if verdict["v"] == "ok" else "rejected", "note": note}
+    if choice == "own":
+        return {"chosen": "own", "own": note, "chosen_via": "manual"}
+    if choice and choice.startswith("alt"):
+        options = alternatives_of(item)
+        index = int(choice[3:])
+        if index >= len(options):
+            raise ValueError(f"{item.get('id')}: варианта {choice} нет в черновике")
+        return {"chosen": options[index].get("id"), "chosen_via": "manual", "note": note}
+    return {"chosen": item.get("recommendation"), "chosen_via": "recommendation", "note": note}
+
+
+def build(pack, draft, by, previous=(), now=None):
+    """Подписи по оценкам консоли. Пункт, чей текст изменился после сборки пакета, не подписывается:
+    владелец видел другой текст."""
+    pack = Path(pack)
+    verdicts = rounds.read_complete_json(pack / "verdicts.json") or {}
+    packed = {}
+    for name in PACK_FILES.values():
+        data = rounds.read_complete_json(pack / name) or {}
+        packed.update({item["id"]: item for item in (data.get("items", []) if isinstance(data, dict) else data)})
+    previous = {entry.get("id"): entry for entry in previous or []}
+    at = (now or datetime.now()).strftime("%Y-%m-%dT%H:%M")
+    entries, skipped = [], []
+    for kind in DRAFT_FILES:
+        for item in draft[kind]:
+            verdict = verdicts.get(item.get("id"))
+            if not verdict:
+                continue
+            current = item_hash(kind, item)
+            if packed.get(item["id"], {}).get("hash") != current:
+                skipped.append(f"{item['id']}: текст в черновике изменился после сборки пакета, пересобери draft-pack")
+                continue
+            signed = signature(kind, item, verdict, alternatives)
+            if signed is None:
+                continue
+            entry = {"id": item["id"], "hash": current, "by": by, "at": at,
+                     **{key: value for key, value in signed.items() if value != ""}}
+            old = previous.get(item["id"])
+            if old and {**old, "at": at} == entry:
+                entry["at"] = old["at"]
+            entries.append(entry)
+    unknown = sorted(set(verdicts) - {item.get("id") for kind in DRAFT_FILES for item in draft[kind]})
+    skipped += [f"{item_id}: такого пункта в черновике нет" for item_id in unknown]
+    return entries, skipped
+
+
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description="Подписи владельца по оценкам консоли: approvals.yaml для черновика спеки")
+    parser.add_argument("--pack", required=True, help="каталог пакета консоли с verdicts.json")
+    parser.add_argument("--draft", required=True, help="каталог черновика: scenarios.yaml, decisions.yaml, assumptions.yaml")
+    parser.add_argument("--by", required=True, help="кто подписывает")
+    parser.add_argument("--out", help="куда записать; по умолчанию approvals.yaml в каталоге черновика")
+    args = parser.parse_args(argv)
+    out = Path(args.out) if args.out else Path(args.draft) / "approvals.yaml"
+    previous = yaml.safe_load(out.read_text()) if out.exists() else []
+    try:
+        entries, skipped = build(args.pack, load_draft(args.draft), args.by, previous)
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
+    out.write_text(yaml.safe_dump(entries, allow_unicode=True, sort_keys=False, width=1000) if entries else "[]\n")
+    for line in skipped:
+        print(f"Пропущено: {line}")
+    approved = sum(1 for entry in entries if entry.get("verdict") == "approved" or "chosen" in entry)
+    print(f"Подписей: {len(entries)}, из них утверждено или выбрано: {approved}; файл {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

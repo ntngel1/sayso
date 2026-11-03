@@ -1,0 +1,168 @@
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+
+from mandate import approvals, rounds
+
+KIND_WORDS = {"new": "новое поведение", "changed": "меняет существующее поведение", "guard": "существующее поведение, обязано сохраниться"}
+SOURCE_WORDS = {"jira": "из задачи", "owner": "от владельца", "agent-proposal": "предложение агента"}
+VERIFY_WORDS = {"probe-stage": "проба на стенде", "ask-vendor": "вопрос вендору", "docs": "по документации", "accept-risk": "принять риск"}
+GROUP_COMMENT = re.compile(r"^#\s*-*\s*(.*?)\s*-*\s*$")
+ITEM_ID = re.compile(r"^-\s+id:\s*(\S+)")
+TITLE_LIMIT = 60
+
+
+def code_refs(value):
+    """Ссылки черновика: список или строка через «;», строки через запятую — `path:1-5,9` → `path:1-5`, `path:9`."""
+    raw = value if isinstance(value, list) else str(value or "").split(";")
+    refs = []
+    for entry in raw:
+        path, _, lines = str(entry).strip().partition(":")
+        if path:
+            refs += [f"{path}:{part.strip()}" for part in lines.split(",") if part.strip()] if lines else [path]
+    return refs
+
+
+def unique(values):
+    return list(dict.fromkeys(values))
+
+
+def section_groups(path):
+    """Группа сценария — последний комментарий верхнего уровня перед ним в scenarios.yaml."""
+    groups, current = {}, None
+    if not path.exists():
+        return groups
+    for line in path.read_text().split("\n"):
+        comment, item = GROUP_COMMENT.match(line), ITEM_ID.match(line)
+        if comment and comment.group(1):
+            current = comment.group(1)
+        elif item and current:
+            groups[item.group(1)] = current
+    return groups
+
+
+def sentence(text):
+    text = approvals.flat(text)
+    return text if text.endswith((".", "?", "!")) else f"{text}."
+
+
+def short_title(text):
+    first = re.split(r"[.,;:(]", approvals.flat(text), maxsplit=1)[0]
+    if len(first) <= TITLE_LIMIT:
+        return first
+    return first[:TITLE_LIMIT].rsplit(" ", 1)[0]
+
+
+def scenario_note(scenario, by_id):
+    parts = [KIND_WORDS.get(scenario.get("kind"), scenario.get("kind") or ""), SOURCE_WORDS.get(scenario.get("source"), scenario.get("source") or "")]
+    if scenario.get("origin"):
+        parts.append(f"происхождение: {scenario['origin']}")
+    if scenario.get("repo"):
+        parts.append(f"репозиторий: {scenario['repo']}")
+    if scenario.get("negative_of"):
+        positive = by_id.get(scenario["negative_of"], {})
+        parts.append(f"отказ для {scenario['negative_of']}" + (f" «{positive['title']}»" if positive.get("title") else ""))
+    if scenario.get("decisions"):
+        parts.append(f"решения: {', '.join(scenario['decisions'])}")
+    tests = [test.get("name") if isinstance(test, dict) else str(test) for test in scenario.get("tests") or []]
+    if tests:
+        parts.append(f"существующие тесты: {'; '.join(tests)}")
+    text = "; ".join(part for part in parts if part)
+    return text[:1].upper() + text[1:] + "."
+
+
+def flows_of(scenarios, groups, default_repo):
+    """Потоки — по разделам scenarios.yaml; без разделов — по репозиторию и виду сценария."""
+    names = {}
+    for scenario in scenarios:
+        names[scenario["id"]] = groups.get(scenario["id"]) or f"{scenario.get('repo') or default_repo} · {KIND_WORDS.get(scenario.get('kind'), scenario.get('kind'))}"
+    ids = {name: f"f{number}" for number, name in enumerate(unique(names.values()), 1)}
+    return {scenario_id: ids[name] for scenario_id, name in names.items()}, [{"id": flow_id, "title": name} for name, flow_id in ids.items()]
+
+
+def convert(draft, head):
+    scenarios, decisions, assumptions = draft["scenario"], draft["decision"], draft["assumption"]
+    by_id = {item["id"]: item for item in [*scenarios, *decisions, *assumptions]}
+    assumption_code = {item["id"]: code_refs(item.get("code")) for item in assumptions}
+    decision_assumptions = {item["id"]: list(item.get("assumptions") or []) for item in decisions}
+    repos = draft["change"].get("repos") or ["online"]
+    flow_by_scenario, flows = flows_of(scenarios, draft.get("groups", {}), repos[0])
+
+    claims = []
+    for scenario in scenarios:
+        linked = unique(a for d in scenario.get("decisions") or [] for a in decision_assumptions.get(d, []))
+        code = unique([*code_refs(scenario.get("code")), *[ref for a in linked for ref in assumption_code.get(a, [])]])
+        claims.append({
+            "id": scenario["id"], "title": scenario.get("title"), "flow": flow_by_scenario[scenario["id"]],
+            "claim": f"Дано {approvals.flat(scenario.get('given'))} / Когда {approvals.flat(scenario.get('when'))} / Тогда {approvals.flat(scenario.get('then'))}",
+            "code": code, "evidence": {"level": "none", "refs": []}, "risk": scenario.get("risk"),
+            "assumptions": linked, "note": scenario_note(scenario, by_id), "hash": approvals.item_hash("scenario", scenario)})
+
+    decision_items = []
+    for decision in decisions:
+        options = {option.get("id"): option for option in decision.get("options") or []}
+        recommended = options.get(decision.get("recommendation"), {})
+        text = sentence(decision.get("question"))
+        text += f" Рекомендация агента: {approvals.flat(recommended.get('text') or decision.get('recommendation'))}"
+        if decision.get("blocking"):
+            text += ". Блокирующая развилка"
+        text += "."
+        decision_items.append({
+            "id": decision["id"], "title": decision.get("title"), "decision": text,
+            "alternatives": [f"{approvals.flat(option.get('text'))} — {approvals.flat(option.get('consequence'))}" for option in approvals.alternatives(decision)],
+            "consequence": approvals.flat(recommended.get("consequence")), "source": "agent",
+            "claims": list(decision.get("scenarios") or []), "assumptions": list(decision.get("assumptions") or []),
+            "code": unique([*code_refs(decision.get("code")), *[ref for a in decision.get("assumptions") or [] for ref in assumption_code.get(a, [])]]),
+            "hash": approvals.item_hash("decision", decision)})
+
+    assumption_items = []
+    for assumption in assumptions:
+        verify = assumption.get("verify_by")
+        evidence = approvals.flat(assumption.get("evidence"))
+        if verify:
+            evidence = f"{evidence}. " if evidence else ""
+            evidence += f"Как проверить до кода: {VERIFY_WORDS.get(verify, verify)}"
+        probe = assumption.get("probe")
+        assumption_items.append({
+            **{key: value for key, value in assumption.items() if key not in ("code", "probe", "evidence")},
+            "title": assumption.get("title") or short_title(assumption.get("assumption")),
+            "assumption": approvals.flat(assumption.get("assumption")), "code": code_refs(assumption.get("code")),
+            "evidence": evidence, "probe": probe if isinstance(probe, dict) else {"query": approvals.flat(probe), "result": ""},
+            "hash": approvals.item_hash("assumption", assumption)})
+
+    for flow in flows:
+        flow["files"] = unique(ref for claim in claims if claim["flow"] == flow["id"] for ref in claim["code"])
+    tour = {"head": head, "flows": flows, "mechanical": [], "uncovered": []}
+    return {"tour.json": tour, "claims.json": {"head": head, "items": claims},
+            "decisions.json": {"head": head, "items": decision_items}, "assumptions.json": {"head": head, "items": assumption_items}}
+
+
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description="Черновик спеки в пакет консоли: сценарии — утверждения, развилки — решения")
+    parser.add_argument("--draft", required=True, help="каталог черновика: change.yaml, scenarios.yaml, decisions.yaml, assumptions.yaml")
+    parser.add_argument("--out", required=True, help="каталог пакета")
+    parser.add_argument("--head", required=True, help="коммит, по которому даны ссылки на код")
+    parser.add_argument("--title", help="название страницы; по умолчанию «Черновик спеки <задача>»")
+    parser.add_argument("--subtitle", help="подзаголовок; по умолчанию цель из change.yaml")
+    args = parser.parse_args(argv)
+    draft = approvals.load_draft(args.draft)
+    draft["groups"] = section_groups(Path(args.draft) / "scenarios.yaml")
+    out = Path(args.out)
+    files = convert(draft, args.head)
+    for name, data in files.items():
+        rounds.write_json(out / name, data)
+    change = draft["change"]
+    title = args.title or f"Черновик спеки {change.get('task', '')}".strip()
+    total = sum(len(files[name]["items"]) for name in ("claims.json", "decisions.json", "assumptions.json"))
+    summary = {"title": title, "subtitle": args.subtitle if args.subtitle is not None else approvals.flat(change.get("goal")),
+               "head": args.head, "branch": "", "total": total}
+    (out / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
+    print(f"Пакет {out}: сценариев {len(files['claims.json']['items'])}, решений {len(files['decisions.json']['items'])}, "
+          f"допущений {len(files['assumptions.json']['items'])}, потоков {len(files['tour.json']['flows'])}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

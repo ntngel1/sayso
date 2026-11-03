@@ -161,6 +161,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--branch", default="", help="ветка проверяемого кода; по умолчанию текущая, если проверяется HEAD")
     parser.add_argument("--browse-url", help="префикс ссылок на файлы в репозитории; по умолчанию browse_url из конфига")
     parser.add_argument("--out", required=True, help="куда записать HTML")
+    parser.add_argument("--draft", action="store_true", help="пакет из черновика спеки: без diff и базы")
     parser.add_argument("--force", action="store_true", help="собрать страницу, даже если проверка пакета нашла ошибки")
     config.add_argument(parser)
     args = parser.parse_args(argv)
@@ -168,8 +169,7 @@ def main(argv=None, prog=None):
     settings = config.load(args.config, root)
     inputs = Path(args.inputs)
     head = git(root, "rev-parse", args.head).strip()
-    base = git(root, "merge-base", args.base, head).strip()
-    hunks = parse_hunks(git(root, "diff", base, head))
+    hunks = {} if args.draft else parse_hunks(git(root, "diff", git(root, "merge-base", args.base, head).strip(), head))
     added = added_lines(hunks)
     sources = {}
 
@@ -181,7 +181,7 @@ def main(argv=None, prog=None):
                 sources[path] = None
         return sources[path]
 
-    report = validate.validate(root, inputs, args.base, head, validate.test_path(settings))
+    report = validate.validate(root, inputs, args.base, head, validate.test_path(settings), args.draft)
     print(report.text())
     if report.errors and not args.force:
         print("Страница не собрана: исправь пакет или запусти с --force, понимая, что карточки могут врать")

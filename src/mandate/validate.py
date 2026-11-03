@@ -125,11 +125,11 @@ def test_matcher(tests):
     return matches
 
 
-def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH):
+def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False):
+    """draft — пакет из черновика спеки до кода: diff и тестов ещё нет, ссылки на код необязательны."""
     report = Report()
     inputs = Path(inputs)
     head = git(root, "rev-parse", head).strip()
-    base = git(root, "merge-base", base, head).strip()
     tree = Tree(root, head)
 
     loaded = {}
@@ -170,7 +170,8 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH):
             else:
                 ids[item_id] = kind
 
-    changed = [path for path in git(root, "diff", "--name-only", base, head).split() if not test_path.search(path)]
+    changed = [] if draft else [path for path in git(root, "diff", "--name-only", git(root, "merge-base", base, head).strip(), head).split()
+                                if not test_path.search(path)]
     flow_ids = {flow.get("id") for flow in tour.get("flows", [])}
     covered, step_claims = set(), set()
     uses_steps = any(flow.get("steps") for flow in tour.get("flows", []))
@@ -194,7 +195,7 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH):
     matches = test_matcher(loaded.get("tests.json"))
     for claim in claims:
         where = f"claims.json:{claim.get('id')}"
-        require(report, where, claim, ["claim", "flow", "code", "evidence", "risk"])
+        require(report, where, claim, ["claim", "flow", "evidence", "risk", *([] if draft else ["code"])])
         check_title(report, where, claim)
         if claim.get("flow") and claim["flow"] not in flow_ids:
             report.error(where, f"потока {claim['flow']} нет в tour.json")
@@ -207,7 +208,7 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH):
         if level in TESTED_LEVELS:
             if not evidence.get("refs"):
                 report.error(where, f"уровень {level}, но не назван ни один тест")
-            for ref in evidence.get("refs", []):
+            for ref in [] if draft else evidence.get("refs", []):
                 problem = matches(ref)
                 if problem:
                     report.error(where, problem)
@@ -223,7 +224,7 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH):
 
     for assumption in assumptions:
         where = f"assumptions.json:{assumption.get('id')}"
-        require(report, where, assumption, ["assumption", "system", "status", "severity", "code"])
+        require(report, where, assumption, ["assumption", "system", "status", "severity", *([] if draft else ["code"])])
         check_title(report, where, assumption)
         if assumption.get("status") not in ASSUMPTION_STATUSES:
             report.error(where, f"статус {assumption.get('status')!r}")
@@ -234,7 +235,7 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH):
 
     for decision in decisions:
         where = f"decisions.json:{decision.get('id')}"
-        require(report, where, decision, ["decision", "source", "code"])
+        require(report, where, decision, ["decision", "source", *([] if draft else ["code"])])
         check_title(report, where, decision)
         if decision.get("source") not in SOURCES:
             report.error(where, f"источник {decision.get('source')!r}")
@@ -286,6 +287,7 @@ def main(argv=None, prog=None):
     check.add_argument("--inputs", required=True)
     check.add_argument("--base", default="origin/master")
     check.add_argument("--head", default="HEAD")
+    check.add_argument("--draft", action="store_true", help="пакет из черновика спеки: без diff, покрытия файлов и индекса тестов")
     config.add_argument(check)
     stale = commands.add_parser("stale", help="пункты, чей код изменился после разбора")
     stale.add_argument("--inputs", required=True)
@@ -295,7 +297,7 @@ def main(argv=None, prog=None):
     root = config.repo_root()
 
     if args.command == "check":
-        report = validate(root, args.inputs, args.base, args.head, test_path(config.load(args.config, root)))
+        report = validate(root, args.inputs, args.base, args.head, test_path(config.load(args.config, root)), args.draft)
         print(report.text())
         return 1 if report.errors else 0
 

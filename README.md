@@ -35,6 +35,15 @@ mandate --help
 | `mandate serve --inputs <пакет>` | общий сервер проверок на `127.0.0.1:8765` |
 | `mandate rounds pending\|release\|check …` | пачки замечаний |
 | `mandate mutations --mutations plan.json [--head <sha>]` | мутационная проверка |
+| `mandate draft-pack --draft <черновик> --out <пакет> --head <sha>` | черновик спеки в пакет консоли для подписи |
+| `mandate approve --pack <пакет> --draft <черновик> --by <имя>` | подписи по оценкам консоли в `approvals.yaml` черновика |
+
+Черновик спеки подписывается в той же консоли: `draft-pack` превращает сценарии в утверждения, развилки — в
+решения, допущения переносит как есть; id пунктов сохраняются. Затем `validate check --draft` и `page --draft`
+проверяют и собирают пакет без diff и индекса тестов, но со ссылками на код по `--head`. Оценки владельца
+`approve` переводит в подписи с хэшем текста пункта: «верно» — `approved`, «ошибка» — `rejected`,
+«оставить» — рекомендация, альтернатива или своё — выбор владельца, вопросы подписью не считаются.
+Пункт, чей текст в черновике изменился после сборки пакета, не подписывается.
 
 У команд, которым нужен конфиг проекта, есть флаг `--config`. По умолчанию это `spec/config.yaml` в корне репозитория.
 
@@ -95,6 +104,9 @@ claude --plugin-dir /path/to/mandate/plugin
 claude plugin marketplace add /path/to/mandate
 claude plugin install mandate@mandate
 ```
+
+Хук плагина запрещает агенту инструменты `Write`, `Edit` и `MultiEdit` для файла `approvals.yaml`:
+подписи пишет только `mandate approve`. Запись через shell хук не перехватывает.
 
 Компоненты получают префикс имени плагина. Скилл вызывается как `/mandate:review-pack`, агенты
 называются `mandate:cartographer` и `mandate:assumption-auditor`. Агенты находят свои контракты через

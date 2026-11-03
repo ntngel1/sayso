@@ -8,6 +8,8 @@ COMMANDS = {
     "serve": ("mandate.serve", "общий локальный сервер проверок"),
     "rounds": ("mandate.rounds", "пачки замечаний: ожидание, захват, проверка ответа"),
     "mutations": ("mandate.mutations", "мутационная проверка правил тестами"),
+    "draft-pack": ("mandate.draft_pack", "черновик спеки в пакет консоли для подписи"),
+    "approve": ("mandate.approvals", "подписи владельца по оценкам консоли в approvals.yaml"),
 }
 
 
