@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+import argparse
+import html
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+import validate
+
+HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
+DEFAULT_BROWSE_URL = "https://bitbucket.kinoplan.tech/projects/CASH/repos/online/browse/"
+MODULE_ORDER = ["cashbox_online", "ok_admin", "kinokassa_online", "ucs_cashbox_adapter", "kinokassa_cashbox_adapter",
+                "sales_worker", "notifications_worker", "sales_agg_manager", "receipt", "base"]
+WEAK_EVIDENCE = {"none", "assumption"}
+EXCERPT_BEFORE, EXCERPT_AFTER, EXCERPT_MAX = 6, 12, 40
+
+
+def git(root, *args):
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout
+
+
+def parse_hunks(diff_text):
+    hunks, current, body = {}, None, None
+    for line in diff_text.split("\n"):
+        if line.startswith("diff --git"):
+            current, body = None, None
+        elif line.startswith("+++ "):
+            current = line[6:] if line.startswith("+++ b/") else None
+        elif line.startswith("@@") and current:
+            match = HUNK.match(line)
+            start, count = int(match.group(1)), int(match.group(2) or 1)
+            body = [line]
+            hunks.setdefault(current, []).append({"start": start, "end": start + max(count, 1) - 1, "lines": body})
+        elif body is not None:
+            body.append(line)
+    return {path: [{**h, "text": "\n".join(h.pop("lines"))} for h in items] for path, items in hunks.items()}
+
+
+def added_lines(hunks):
+    added = {}
+    for path, items in hunks.items():
+        numbers = added.setdefault(path, set())
+        for hunk in items:
+            number = hunk["start"]
+            for line in hunk["text"].split("\n")[1:]:
+                if line.startswith("+"):
+                    numbers.add(number)
+                    number += 1
+                elif not line.startswith("-"):
+                    number += 1
+    return added
+
+
+def module_of(path):
+    parts = path.split("/")
+    if parts[0] == "base":
+        return "base"
+    if parts[0] in ("gateway", "service", "daemon") and len(parts) > 1:
+        return parts[1]
+    return parts[0]
+
+
+def excerpt(ref, read_file, added):
+    match = CODE_REF.match(ref)
+    path = match.group(1)
+    if not match.group(2):
+        return {"ref": ref, "path": path, "lines": []}
+    first = int(match.group(2))
+    last = int(match.group(3) or first)
+    source = read_file(path)
+    if source is None:
+        return {"ref": ref, "path": path, "lines": []}
+    lines = source.split("\n")
+    start = max(1, first - EXCERPT_BEFORE)
+    end = min(len(lines), max(last, first) + EXCERPT_AFTER, start + EXCERPT_MAX - 1)
+    marked = added.get(path, set())
+    return {"ref": ref, "path": path, "focus": [first, last],
+            "lines": [[n, lines[n - 1], n in marked] for n in range(start, end + 1)]}
+
+
+def claim_rank(claim, mutation):
+    if mutation and mutation.get("status") == "survived":
+        return 0
+    weak = claim.get("evidence", {}).get("level") in WEAK_EVIDENCE
+    table = {("high", True): 1, ("medium", True): 3, ("high", False): 4,
+             ("medium", False): 6, ("low", True): 6, ("low", False): 8}
+    return table.get((claim.get("risk"), weak), 6)
+
+
+def assumption_rank(assumption):
+    if assumption.get("status") == "contradicted":
+        return 0
+    if assumption.get("status") == "confirmed":
+        return 8
+    return {"high": 1, "medium": 3}.get(assumption.get("severity"), 6)
+
+
+def mutation_rank(mutation):
+    return {"survived": 0, "killed": 9}.get(mutation.get("status"), 6)
+
+
+def flows_by_code(code, step_files):
+    return sorted({flow for ref in code for flow in step_files.get(CODE_REF.match(ref).group(1), [])})
+
+
+def modules_by_code(code):
+    return sorted({module_of(CODE_REF.match(ref).group(1)) for ref in code})
+
+
+def annotate_decisions(decisions, items, step_files):
+    flows_by_item = {item["id"]: item["flows"] for item in items}
+    for decision in decisions:
+        linked = [*decision.get("claims", []), *decision.get("assumptions", [])]
+        flows = sorted({flow for item_id in linked for flow in flows_by_item.get(item_id, [])})
+        decision["flows"] = flows or flows_by_code(decision.get("code", []), step_files)
+        decision["modules"] = modules_by_code(decision.get("code", []))
+    return decisions
+
+
+def build_items(claims, assumptions, mutations, step_files):
+    mutation_by_claim = {}
+    unlinked = []
+    for mutation in mutations:
+        linked = mutation.get("claims") or []
+        for claim_id in linked:
+            mutation_by_claim.setdefault(claim_id, mutation)
+        if not linked:
+            unlinked.append(mutation)
+
+    items = []
+    for claim in claims:
+        mutation = mutation_by_claim.get(claim["id"])
+        items.append({"id": claim["id"], "kind": "claim", "title": claim.get("title"), "text": claim["claim"], "rank": claim_rank(claim, mutation),
+                      "flows": [claim["flow"]] if claim.get("flow") else flows_by_code(claim.get("code", []), step_files),
+                      "code": claim.get("code", []), "claim": claim, "mutation": mutation})
+    for assumption in assumptions:
+        items.append({"id": assumption["id"], "kind": "assumption", "title": assumption.get("title"), "text": assumption["assumption"],
+                      "rank": assumption_rank(assumption), "flows": flows_by_code(assumption.get("code", []), step_files),
+                      "code": assumption.get("code", []), "assumption": assumption})
+    for mutation in unlinked:
+        code = [mutation["file"]]
+        items.append({"id": mutation["id"], "kind": "mutation", "title": None, "text": mutation["claim"], "rank": mutation_rank(mutation),
+                      "flows": flows_by_code(code, step_files), "code": code, "mutation": mutation})
+    for item in items:
+        item["modules"] = modules_by_code(item["code"])
+    items.sort(key=lambda item: (item["rank"], item["kind"] != "assumption", item["id"]))
+    return items
+
+
+def order_modules(items):
+    present = {module for item in items for module in item["modules"]}
+    known = [module for module in MODULE_ORDER if module in present]
+    return known + sorted(present - set(known))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Собирает страницу разбора изменения из результатов review-pack")
+    parser.add_argument("--inputs", required=True,
+                        help="каталог с tour.json, claims.json, assumptions.json, decisions.json, mutations.json")
+    parser.add_argument("--base", default="origin/master", help="ревизия, от общего предка с которой строится diff")
+    parser.add_argument("--head", default="HEAD", help="проверяемая ревизия")
+    parser.add_argument("--title", required=True, help="название страницы, например «Разбор PR #1740»")
+    parser.add_argument("--subtitle", default="", help="подзаголовок: задача и тема")
+    parser.add_argument("--branch", default="", help="ветка проверяемого кода; по умолчанию текущая, если проверяется HEAD")
+    parser.add_argument("--browse-url", default=DEFAULT_BROWSE_URL, help="префикс ссылок на файлы в Bitbucket")
+    parser.add_argument("--out", required=True, help="куда записать HTML")
+    parser.add_argument("--force", action="store_true", help="собрать страницу, даже если проверка пакета нашла ошибки")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[2]
+    inputs = Path(args.inputs)
+    head = git(root, "rev-parse", args.head).strip()
+    base = git(root, "merge-base", args.base, head).strip()
+    hunks = parse_hunks(git(root, "diff", base, head))
+    added = added_lines(hunks)
+    sources = {}
+
+    def read_file(path):
+        if path not in sources:
+            try:
+                sources[path] = git(root, "show", f"{head}:{path}")
+            except subprocess.CalledProcessError:
+                sources[path] = None
+        return sources[path]
+
+    report = validate.validate(root, inputs, args.base, head)
+    print(report.text())
+    if report.errors and not args.force:
+        print("Страница не собрана: исправь пакет или запусти с --force, понимая, что карточки могут врать")
+        return 1
+    tour = validate.read_tour(inputs / "tour.json")[1] or {"flows": [], "mechanical": []}
+    step_files = {}
+    for flow in tour.get("flows", []):
+        for ref in validate.flow_files(flow):
+            step_files.setdefault(ref.split(":", 1)[0], set()).add(flow["id"])
+    step_files = {path: sorted(flows) for path, flows in step_files.items()}
+    def items_of(name):
+        return validate.read_items(inputs / name)[1] or []
+
+    items = build_items(items_of("claims.json"), items_of("assumptions.json"), items_of("mutations.json"), step_files)
+    decisions = annotate_decisions(items_of("decisions.json"), items, step_files)
+    for entry in [*items, *decisions]:
+        entry["excerpts"] = [excerpt(ref, read_file, added) for ref in entry.get("code", [])]
+    data = {
+        "title": args.title,
+        "subtitle": args.subtitle,
+        "head": head,
+        "browseUrl": args.browse_url,
+        "storageKey": f"review:{head[:12]}",
+        "inputs": args.inputs,
+        "flows": [{"id": flow["id"], "title": flow["title"]} for flow in tour.get("flows", [])],
+        "items": items,
+        "decisions": decisions,
+        "modules": order_modules(items),
+    }
+    template = (Path(__file__).parent / "page_template.html").read_text()
+    payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+    page = (template
+            .replace("__TITLE__", html.escape(args.title))
+            .replace("/*__DATA__*/null", payload))
+    Path(args.out).write_text(page)
+    branch = args.branch or (git(root, "rev-parse", "--abbrev-ref", "HEAD").strip() if git(root, "rev-parse", "HEAD").strip() == head else "")
+    reviewable = len(items) + sum(1 for decision in decisions if decision.get("source") != "owner")
+    summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": branch, "total": reviewable}
+    (Path(args.out).parent / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
+    print(f"Страница: {args.out} ({Path(args.out).stat().st_size // 1024} КБ, коммит {head[:9]})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

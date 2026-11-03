@@ -1,0 +1,1055 @@
+<title>__TITLE__</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Golos+Text:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&family=Onest:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Тихий инструмент: список и детали рядом, цвет только у проблем, риск — местом в очереди и одним знаком */
+:root {
+  --bg: #F4F5F7;
+  --panel: #FFFFFF;
+  --ink: #16181D;
+  --muted: #5B6170;
+  --faint: #8A909C;
+  --line: #E3E5EA;
+  --hover: #EEF0F3;
+  --sel: #EEF2FD;
+  --accent: #2F5BD3;
+  --bad: #C2410C;
+  --bad-soft: #FFF4EC;
+  --bad-mid: #F0A47A;
+  --look: #9AA0AC;
+  --done: #D5D8DE;
+  --code-bg: #F7F8FA;
+  --add: #EAF6EE;
+  --add-mark: #2E7D4F;
+  --focus: #FFF1DC;
+  --focus-mark: #D98A1E;
+  --del: #FBEAEA;
+  --btn: #16181D;
+  --btn-ink: #FFFFFF;
+  --ground: #E8E9EC;
+  --paper: #FAFAF8;
+  --rule: #D9D9D4;
+  --ask-on-ink: #A9C0FF;
+  --hl-kw: #7A3E9D;
+  --hl-str: #2F6F3E;
+  --hl-num: #A0560B;
+  --hl-type: #1F5BA8;
+  --hl-fn: #7A4A12;
+  --hl-com: #8A909C;
+  --hl-meta: #7A6A00;
+  --font-body: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111317; --panel: #181B20; --ink: #E6E8EC; --muted: #A0A6B2; --faint: #6B717C; --line: #2A2E35;
+    --hover: #22262C; --sel: #1D2740; --accent: #7C9BFF; --bad: #FF8A5B; --bad-soft: #3A2218; --bad-mid: #A8572F;
+    --look: #6B717C; --done: #3A3F47; --code-bg: #14171B; --add: #16291D; --add-mark: #4CB97A; --focus: #3A2F17;
+    --focus-mark: #E0A64A; --del: #3A1C1C; --btn: #E6E8EC; --btn-ink: #111317; --ground: #0E1013; --paper: #121416; --rule: #2E3238; --ask-on-ink: #2F5BD3; --hl-kw: #C59BF0; --hl-str: #9CCF8A; --hl-num: #F0B37E; --hl-type: #82AAFF; --hl-fn: #E8C27A; --hl-com: #6B717C; --hl-meta: #D7BA7D; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111317; --panel: #181B20; --ink: #E6E8EC; --muted: #A0A6B2; --faint: #6B717C; --line: #2A2E35;
+  --hover: #22262C; --sel: #1D2740; --accent: #7C9BFF; --bad: #FF8A5B; --bad-soft: #3A2218; --bad-mid: #A8572F;
+  --look: #6B717C; --done: #3A3F47; --code-bg: #14171B; --add: #16291D; --add-mark: #4CB97A; --focus: #3A2F17;
+  --focus-mark: #E0A64A; --del: #3A1C1C; --btn: #E6E8EC; --btn-ink: #111317; --ground: #0E1013; --paper: #121416; --rule: #2E3238; --ask-on-ink: #2F5BD3; --hl-kw: #C59BF0; --hl-str: #9CCF8A; --hl-num: #F0B37E; --hl-type: #82AAFF; --hl-fn: #E8C27A; --hl-com: #6B717C; --hl-meta: #D7BA7D; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font-body); }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--panel); }
+a { color: var(--accent); }
+h1, h2, h3 { margin: 0; line-height: 1.3; text-wrap: balance; }
+code, pre, .mono { font-family: var(--font-mono); }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.label { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.muted { color: var(--muted); }
+.hint { font-size: 12px; color: var(--muted); }
+.hint .k { font-family: var(--font-mono); color: var(--ink); }
+.sr { position: absolute; left: -9999px; }
+.empty { color: var(--muted); font-style: italic; padding: 12px; }
+
+.btn { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 6px; padding: 0 14px; min-height: 36px; cursor: pointer; font-weight: 500; }
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--btn); border-color: var(--btn); color: var(--btn-ink); }
+.btn.big { min-height: 44px; }
+
+.glyph { flex: none; display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; box-sizing: border-box; }
+.g0 { background: var(--bad); }
+.g1 { border: 2px solid var(--bad); }
+.g2 { border: 2px solid var(--look); }
+.g3 { background: var(--done); }
+.gd { border-radius: 2px; border: 2px solid var(--bad); }
+.linkish { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font: inherit; }
+.code { margin: 0; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; overflow: auto; max-height: 460px; padding: 6px 0; font: 12.5px/1.65 var(--font-mono); }
+.code > span { display: block; white-space: pre; padding-right: 16px; }
+.code > span > b { display: inline-block; width: 52px; padding-right: 12px; text-align: right; color: var(--faint); font-weight: 400; user-select: none; }
+.code > span.f { background: var(--focus); }
+.para { margin: 0; max-width: 80ch; line-height: 1.6; }
+.para .lbl { font-weight: 600; color: var(--muted); }
+.para .lbl.alarm { color: var(--bad); }
+.patch { margin: 0; font: 12.5px/1.6 var(--font-mono); white-space: pre-wrap; word-break: break-word; background: var(--code-bg); padding: 8px 12px; border-radius: 6px; }
+.note-box { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
+.note-box textarea { font: inherit; font-size: 14px; width: 100%; min-height: 64px; border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; resize: vertical; color: var(--ink); background: var(--panel); }
+.note-box textarea.bad { border-color: var(--bad); }
+.note-box textarea.ask { border-color: var(--accent); }
+.mono { font-family: var(--font-mono); }
+.push { margin-left: auto; }
+
+.vswitch { display: inline-flex; gap: 2px; padding: 2px; border-radius: 7px; background: var(--hover); }
+.vswitch button { font: inherit; font-size: 12.5px; border: 0; border-radius: 5px; padding: 3px 9px; background: transparent; color: var(--muted); cursor: pointer; }
+.vswitch button:hover { color: var(--ink); }
+.vswitch button[aria-pressed="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+.t-status .vswitch { background: transparent; padding: 0; gap: 10px; border-radius: 0; }
+.t-status .vswitch button { padding: 0 2px; border-radius: 0; color: var(--paper); opacity: .6; font-size: 13px; }
+.t-status .vswitch button[aria-pressed="true"] { background: var(--paper); color: var(--ink); opacity: 1; box-shadow: none; }
+.t-status .vswitch button:hover { opacity: 1; }
+.c-head .vswitch { background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
+
+.thread { display: flex; flex-direction: column; gap: 8px; max-width: 900px; }
+.msg { border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; background: var(--code-bg); min-width: 0; }
+.msg .who { font-size: 12px; font-weight: 600; color: var(--muted); }
+.msg.agent { background: var(--sel); }
+.msg.agent.disagree .who, .msg.agent.needs-owner .who { color: var(--bad); }
+.msg.agent.wait { background: transparent; border: 1px dashed var(--line); }
+.msg .txt { white-space: pre-wrap; }
+.diffview { max-height: 320px; margin-top: 4px; }
+.diffview > span.a { background: var(--add); }
+.diffview > span.d { background: var(--del); }
+.diffview > span.h { color: var(--muted); }
+.diffview > span { padding-left: 12px; }
+.f-send .cnt, .c-send .cnt { font: 12px var(--font-mono); background: rgb(255 255 255 / .16); border-radius: 4px; padding: 0 5px; margin-left: 4px; }
+.c-send .cnt { background: rgb(0 0 0 / .14); }
+.badge { padding: 1px 8px; border-radius: 999px; background: var(--hover); color: var(--muted); font-weight: 500; }
+.badge.hot { background: var(--bad-soft); color: var(--bad); }
+.f-desc code, .c-desc code, .f-fact code { font: .92em var(--font-mono); background: var(--hover); padding: 0 4px; border-radius: 4px; }
+.f-send, .c-send { font: inherit; font-size: 13px; font-weight: 500; border: 0; border-radius: 7px; padding: 6px 12px; cursor: pointer; background: var(--btn); color: var(--btn-ink); }
+.c-send { background: var(--accent); }
+.f-wait, .c-wait { font-size: 13px; color: var(--muted); }
+.t-batch { font: inherit; border: 0; padding: 0 4px; cursor: pointer; background: var(--paper); color: var(--ink); }
+.t-batch.wait { background: transparent; color: var(--paper); opacity: .7; cursor: default; }
+.send-error { color: var(--bad); font-size: 12.5px; }
+.f-segs i.answer { background: var(--accent); opacity: .5; }
+.f-segs i.wait { background: var(--muted); }
+.t-row.ans { color: var(--accent); }
+.c-dot.ans i { background: var(--accent); }
+
+.no-server { max-width: 640px; margin: 15vh auto 0; padding-inline: max(20px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 12px; }
+.no-server h1 { font-size: 22px; font-weight: 600; }
+.no-server p { margin: 0; color: var(--muted); }
+
+.dlg-back { position: fixed; inset: 0; z-index: 25; background: rgb(10 12 16 / .38); display: flex; justify-content: center; align-items: flex-start; padding: calc(64px + env(safe-area-inset-top, 0px)) 16px 16px; overflow-y: auto; }
+.dlg-back[hidden] { display: none; }
+.dlg { width: min(680px, 100%); background: var(--panel); color: var(--ink); border-radius: 14px; box-shadow: 0 24px 60px rgb(0 0 0 / .3); display: flex; flex-direction: column; font-family: "Golos Text", var(--font-body); font-size: 14px; }
+.dlg-head { padding: 24px 28px 8px; display: flex; flex-direction: column; gap: 6px; }
+.dlg-head h1 { font-size: 22px; font-weight: 600; }
+.dlg-head p { margin: 0; color: var(--muted); line-height: 1.5; }
+.dlg-body { padding: 12px 28px; display: flex; flex-direction: column; gap: 18px; }
+.dlg-sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12.5px; color: var(--muted); flex-wrap: wrap; }
+.dlg-sec-name { font-size: 12px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
+.dlg-sec.fix .dlg-sec-name { color: var(--bad); }
+.dlg-sec.ask .dlg-sec-name { color: var(--accent); }
+.dlg-row { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 2px 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.dlg-row .mono { font-size: 12.5px; color: var(--muted); padding-top: 1px; }
+.dlg-row .t { font-weight: 500; }
+.dlg-row .w, .dlg-attach .w { color: var(--muted); font-size: 13.5px; }
+.dlg-attach { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 10px; background: var(--code-bg); cursor: pointer; }
+.dlg-attach input { margin: 3px 0 0; width: 16px; height: 16px; accent-color: var(--ink); flex: none; }
+.dlg-attach > span { display: flex; flex-direction: column; gap: 2px; }
+.dlg-attach .t { font-weight: 500; }
+.dlg-left { font-size: 13px; color: var(--muted); }
+.dlg-foot { padding: 16px 28px 22px; display: flex; gap: 10px; justify-content: flex-end; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); }
+.dlg-foot .keys { margin-right: auto; font-size: 12.5px; color: var(--muted); }
+.dlg-foot .k { font-family: var(--font-mono); color: var(--ink); }
+.dlg-btn { font: inherit; font-weight: 500; min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+.dlg-btn.primary { border: 0; background: var(--btn); color: var(--btn-ink); }
+.dlg-btn[disabled] { opacity: .45; cursor: default; }
+
+.back { display: inline-flex; gap: 6px; align-items: center; text-decoration: none; color: var(--muted); font-size: 13px; }
+.back:hover { color: var(--ink); }
+.back-cnt { font-size: 11.5px; font-weight: 600; color: var(--btn-ink); background: var(--accent); border-radius: 999px; padding: 0 6px; }
+.t-back { color: var(--paper); text-decoration: none; }
+
+/* ⌘K */
+.palette { position: fixed; inset: 0; z-index: 30; background: rgb(10 12 16 / .35); display: flex; justify-content: center; align-items: flex-start; padding: calc(80px + env(safe-area-inset-top, 0px)) 16px 16px; }
+.palette[hidden] { display: none; }
+.p-box { width: min(640px, 100%); background: var(--panel); color: var(--ink); border-radius: 12px; box-shadow: 0 20px 50px rgb(0 0 0 / .3); overflow: hidden; display: flex; flex-direction: column; max-height: 70vh; font-family: var(--font-body); }
+.p-box input { font: inherit; font-size: 16px; border: 0; border-bottom: 1px solid var(--line); padding: 14px 16px; background: transparent; color: var(--ink); outline: none; }
+.p-list { overflow-y: auto; padding: 6px; }
+.p-sec { padding: 8px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.p-item { display: flex; gap: 10px; align-items: flex-start; width: 100%; border: 0; background: transparent; text-align: left; padding: 8px 10px; border-radius: 8px; cursor: pointer; color: var(--ink); font-size: 14px; }
+.p-item.active { background: var(--sel); }
+.p-item .id { font: 12px var(--font-mono); color: var(--muted); flex: none; width: 34px; padding-top: 2px; }
+.p-item .t { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.p-item .n { margin-left: auto; font: 12px var(--font-mono); color: var(--muted); flex: none; }
+.p-foot { border-top: 1px solid var(--line); padding: 8px 14px; }
+
+/* C. Фокус: одна карточка и ⌘K */
+.qv-focus { --fq: "Golos Text", var(--font-body); --fm: "IBM Plex Mono", var(--font-mono); background: var(--ground); color: var(--ink); min-height: 100dvh; display: flex; flex-direction: column; align-items: center; gap: 16px; padding-block: 20px 32px; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); font-family: var(--fq); font-size: 14px; }
+.qv-focus .code, .qv-focus .k { font-family: var(--fm); }
+.f-top, .f-foot { width: 100%; max-width: 1040px; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.f-foot { justify-content: space-between; }
+.f-foot .k { color: var(--ink); }
+.f-search { font: inherit; font-size: 13px; display: inline-flex; gap: 10px; align-items: center; border: 1px solid var(--line); background: var(--code-bg); border-radius: 8px; padding: 7px 12px; color: var(--muted); cursor: pointer; }
+.f-search .k { font-size: 12px; color: var(--faint); }
+.f-segs { flex: 1 1 240px; display: flex; gap: 3px; align-items: center; min-width: 120px; }
+.f-segs i { flex: 1; height: 4px; border-radius: 2px; background: var(--line); }
+.f-segs i.ok { background: var(--ink); }
+.f-segs i.bad { background: var(--bad); }
+.f-segs i.ask, .f-segs i.cur { background: var(--accent); }
+.f-segs.bar { display: block; height: 4px; border-radius: 2px; background: var(--line); position: relative; overflow: hidden; }
+.f-segs.bar b { position: absolute; inset: 0 auto 0 0; background: var(--ink); }
+.f-pos { font-variant-numeric: tabular-nums; }
+.muted-link { color: var(--muted); font-size: 13px; }
+.f-card { width: 100%; max-width: 1040px; background: var(--panel); border-radius: 14px; box-shadow: 0 1px 2px rgb(20 22 28 / .06), 0 8px 28px rgb(20 22 28 / .06); padding: 36px 44px 32px; display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+@media (max-width: 640px) { .f-card { padding: 22px 18px; } }
+.f-head { display: flex; flex-direction: column; gap: 10px; max-width: 880px; }
+.f-meta { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 12.5px; color: var(--muted); }
+.f-meta .id { font-family: var(--fm); color: var(--ink); }
+.f-meta .mono { font-family: var(--fm); }
+.f-desc { margin: 0; font-size: 16px; line-height: 1.6; color: var(--ink); opacity: .82; }
+.f-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px 20px; }
+.f-fact { display: flex; flex-direction: column; gap: 4px; font-size: 14.5px; line-height: 1.55; min-width: 0; }
+.f-fact .lbl { font-size: 12px; font-weight: 600; color: var(--muted); }
+.f-fact .lbl.alarm { color: var(--bad); }
+.f-card h1 { font-size: 30px; line-height: 1.2; font-weight: 600; letter-spacing: -.015em; }
+.f-card .para { font-size: 16px; color: var(--ink); opacity: .85; max-width: 760px; }
+.f-code { background: var(--code-bg); border-radius: 10px; padding: 12px 0; min-width: 0; }
+.f-code .code { border: 0; border-radius: 0; background: transparent; padding: 0; font-size: 13px; line-height: 1.7; max-height: 360px; }
+.f-code .code > span { padding-right: 20px; }
+.f-code-links { padding: 6px 0 0 66px; font-size: 12.5px; color: var(--muted); }
+.f-code-links .linkish { font-size: 12.5px; }
+.f-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.f-options.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 720px) { .f-options, .f-options.three { grid-template-columns: minmax(0, 1fr); } }
+.f-opt { font: inherit; font-size: 15px; display: flex; gap: 12px; align-items: center; text-align: left; border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; min-height: 56px; cursor: pointer; color: var(--ink); background: var(--panel); }
+.f-opt:hover { border-color: var(--muted); }
+.f-opt .k { flex: none; width: 24px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; background: var(--hover); color: var(--muted); }
+.f-opt[aria-pressed="true"] { border-color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); font-weight: 500; }
+.f-opt[aria-pressed="true"] .k { background: var(--btn); color: var(--btn-ink); }
+.f-opt[aria-pressed="true"][data-v="bad"] { border-color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad); }
+.f-opt[aria-pressed="true"][data-v="bad"] .k { background: var(--bad); }
+.f-opt[aria-pressed="true"][data-v="ask"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.f-opt[aria-pressed="true"][data-v="ask"] .k { background: var(--accent); }
+
+/* D. Терминал: всё с клавиатуры */
+.qv-term { --tm: "IBM Plex Mono", var(--font-mono); font-family: var(--tm); font-size: 13px; line-height: 1.6; display: grid; grid-template-columns: 300px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; background: var(--paper); color: var(--ink); min-height: 100dvh; }
+@media (min-width: 1000px) { .qv-term { height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); min-height: 0; } .t-list, .t-main { overflow-y: auto; } }
+@media (max-width: 999px) { .qv-term { grid-template-columns: minmax(0, 1fr); } .t-list { max-height: 40vh; overflow-y: auto; border-right: 0 !important; border-bottom: 1px solid var(--rule); } }
+.qv-term .code, .qv-term .patch { font-family: var(--tm); }
+.t-status { grid-column: 1 / -1; background: var(--ink); color: var(--paper); padding: 3px max(14px, env(safe-area-inset-right, 0px)) 3px max(14px, env(safe-area-inset-left, 0px)); display: flex; gap: 24px; flex-wrap: wrap; white-space: pre; }
+.t-status .t-bad { color: var(--bad-mid); }
+.t-status .t-ask { color: var(--ask-on-ink); }
+.t-list { border-right: 1px solid var(--rule); padding: 8px 0 20px; min-width: 0; }
+.t-head { color: var(--muted); padding: 6px 12px 0; white-space: pre; overflow: hidden; }
+.t-row { font: inherit; display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 0 12px; white-space: pre; overflow: hidden; text-overflow: ellipsis; cursor: pointer; color: var(--ink); }
+.t-row:hover { background: var(--hover); }
+.t-row.bad { color: var(--bad); }
+.t-row.done { color: var(--faint); }
+.t-row.current { background: var(--accent); color: var(--btn-ink); }
+.t-main { padding: 18px 28px 28px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+@media (max-width: 640px) { .t-main { padding: 16px; } }
+.t-meta { color: var(--muted); }
+.t-desc { margin: 0; max-width: 92ch; }
+.t-main h1 { font-size: 22px; line-height: 1.35; font-weight: 600; max-width: 88ch; }
+.qv-term .para { max-width: 88ch; }
+.qv-term .para .lbl { font-weight: 600; color: var(--ink); }
+.qv-term .para .lbl.alarm { color: var(--bad); }
+.t-code { border: 1px solid var(--rule); padding: 8px 0; min-width: 0; }
+.t-code-head { padding: 0 12px 6px; color: var(--muted); white-space: pre; overflow: hidden; }
+.t-code-head a { color: var(--muted); }
+.t-code .code { border: 0; border-radius: 0; background: transparent; padding: 0; max-height: 380px; font-size: 13px; line-height: 1.6; }
+.t-code .code > span > b { width: 48px; color: var(--faint); }
+.t-options { display: flex; flex-direction: column; align-items: flex-start; }
+.t-q { color: var(--muted); padding-bottom: 4px; }
+.t-opt { font: inherit; text-align: left; border: 0; padding: 2px 8px; margin-left: -8px; cursor: pointer; background: transparent; color: var(--ink); white-space: pre-wrap; }
+.t-opt:hover { background: var(--hover); }
+.t-opt[aria-pressed="true"] { background: var(--accent); color: var(--btn-ink); }
+.t-opt[aria-pressed="true"][data-v="bad"] { background: var(--bad); }
+.qv-term .note-box textarea { font-family: var(--tm); border-radius: 0; }
+.t-keys { grid-column: 1 / -1; border-top: 1px solid var(--rule); padding: 4px 14px calc(4px + env(safe-area-inset-bottom, 0px)); display: flex; gap: 18px; flex-wrap: wrap; white-space: pre; color: var(--muted); }
+.t-keys b { color: var(--ink); font-weight: 600; }
+
+/* B. Код в центре: всегда тёмный */
+:root[data-mode="code"] {
+  --bg: #15171C; --panel: #1C1F26; --ink: #E4E6EB; --muted: #9298A3; --faint: #5D636E; --line: #262A33;
+  --hover: #23272F; --sel: #22304F; --accent: #8AB4FF; --bad: #F0A35E; --bad-soft: #3A2A1A; --bad-mid: #8A5A30;
+  --look: #5D636E; --done: #3A3F4A; --code-bg: #1C1F26; --add: #17291E; --add-mark: #4CB97A; --focus: #3A2F1A;
+  --focus-mark: #F0A35E; --del: #3A1C1C; --btn: #E4E6EB; --btn-ink: #15171C; --hl-kw: #C59BF0; --hl-str: #9CCF8A; --hl-num: #F0B37E; --hl-type: #82AAFF; --hl-fn: #E8C27A; --hl-com: #6B717C; --hl-meta: #D7BA7D; color-scheme: dark;
+}
+:root[data-mode="code"] body { background: var(--bg); }
+.qv-code { --fc: "Onest", var(--font-body); --mc: "JetBrains Mono", var(--font-mono); font-family: var(--fc); font-size: 14px; display: grid; grid-template-columns: 36px minmax(0, 1fr) minmax(360px, 480px); grid-template-rows: auto minmax(0, 1fr); background: var(--bg); color: var(--ink); min-height: 100dvh; }
+@media (min-width: 1000px) { .qv-code { height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); min-height: 0; } .c-strip, .c-side, .c-body { overflow-y: auto; } }
+@media (max-width: 999px) { .qv-code { grid-template-columns: minmax(0, 1fr); } .c-strip { flex-direction: row !important; flex-wrap: wrap; border-right: 0 !important; border-bottom: 1px solid var(--line); } }
+.qv-code .code, .qv-code .k, .qv-code .mono, .qv-code .patch { font-family: var(--mc); }
+.c-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 18px; padding: 0 max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px)); min-height: 40px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+.c-head b { color: var(--ink); font-weight: 500; }
+.c-head .mono { font-size: 12px; }
+.c-head a, .c-head .linkish { color: var(--muted); text-decoration: none; font-size: 13px; }
+.c-head .linkish { color: var(--ink); }
+.c-strip { border-right: 1px solid var(--line); padding: 10px 0; display: flex; flex-direction: column; align-items: center; gap: 5px; }
+.c-dot { flex: none; width: 16px; height: 8px; border: 0; padding: 0; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.c-dot i { display: block; width: 6px; height: 6px; border-radius: 3px; background: var(--done); }
+.c-dot.hot i { background: var(--muted); }
+.c-dot.current i { width: 14px; background: var(--accent); }
+.c-pane { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.c-tabs { display: flex; gap: 2px; padding: 0 12px; min-height: 36px; align-items: flex-end; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.c-tab { font: 12px var(--mc); border: 0; background: transparent; color: var(--muted); padding: 7px 12px; border-radius: 6px 6px 0 0; cursor: pointer; }
+.c-tab[aria-selected="true"] { background: var(--panel); color: var(--ink); }
+.c-body { flex: 1; background: var(--panel); min-height: 0; }
+.c-body .code { border: 0; border-radius: 0; max-height: none; background: transparent; font-size: 13.5px; line-height: 1.75; padding: 12px 0; }
+.c-body .code > span > b { width: 60px; padding-right: 18px; }
+.c-body .code > span.f { box-shadow: inset 3px 0 0 var(--focus-mark); }
+.c-empty { padding: 24px; color: var(--muted); }
+.c-side { display: flex; flex-direction: column; min-width: 0; }
+.c-side-body { padding: 22px 24px; display: flex; flex-direction: column; gap: 14px; flex: 1; }
+.c-meta { font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.c-desc { margin: 0; line-height: 1.6; color: var(--ink); opacity: .78; }
+.c-meta .mono { color: var(--ink); }
+.c-side h1 { font-size: 21px; line-height: 1.3; font-weight: 600; }
+.qv-code .para { color: var(--muted); }
+.qv-code .para .lbl { color: var(--ink); }
+.qv-code .para .lbl.alarm { color: var(--bad); }
+.c-options { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.c-opt { font: inherit; display: flex; gap: 10px; align-items: baseline; text-align: left; border: 0; border-radius: 6px; padding: 9px 10px; cursor: pointer; color: var(--ink); background: transparent; }
+.c-opt:hover { background: var(--hover); }
+.c-opt .k { color: var(--faint); width: 16px; flex: none; }
+.c-opt[aria-pressed="true"] { background: var(--accent); color: var(--btn-ink); font-weight: 600; }
+.c-opt[aria-pressed="true"][data-v="bad"] { background: var(--bad); }
+.c-opt[aria-pressed="true"] .k { color: inherit; opacity: .7; }
+.c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
+.c-foot .k { color: var(--ink); }
+
+@media (prefers-reduced-motion: no-preference) { .f-opt, .t-row, .c-opt, .c-dot i { transition: background .15s, box-shadow .15s, border-color .15s; } }
+.hljs-keyword, .hljs-built_in.hljs-keyword, .hljs-selector-tag { color: var(--hl-kw); }
+.hljs-string, .hljs-regexp, .hljs-char.escape_ { color: var(--hl-str); }
+.hljs-number, .hljs-literal, .hljs-symbol { color: var(--hl-num); }
+.hljs-type, .hljs-title.class_, .hljs-class .hljs-title, .hljs-built_in { color: var(--hl-type); }
+.hljs-title.function_, .hljs-function .hljs-title { color: var(--hl-fn); }
+.hljs-comment, .hljs-quote { color: var(--hl-com); font-style: italic; }
+.hljs-meta, .hljs-attr, .hljs-variable.language_ { color: var(--hl-meta); }
+.hljs-subst, .hljs-params { color: inherit; }
+</style>
+
+<main id="view-queue"></main>
+
+<div class="dlg-back" id="dispatch" hidden></div>
+
+<div class="palette" id="palette" hidden>
+  <div class="p-box" role="dialog" aria-label="Переход к пункту">
+    <label for="p-q" class="sr">Найти пункт, группу, поток или действие</label>
+    <input id="p-q" type="text" placeholder="Пункт, группа или поток" autocomplete="off">
+    <div class="p-list" id="p-list"></div>
+    <div class="p-foot hint">↑ ↓ выбрать · Enter открыть · Esc закрыть</div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/scala.min.js"></script>
+<script>
+const DATA = /*__DATA__*/null;
+const REPO = DATA.browseUrl;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store = {
+  get(k) { try { return JSON.parse(localStorage.getItem(DATA.storageKey + ':' + k) || 'null'); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(DATA.storageKey + ':' + k, JSON.stringify(v)); } catch (e) {} }
+};
+const verdicts = {};
+const server = { rounds: [], saveTimer: null, pack: null, others: 0 };
+const api = (method, path, body) => fetch(path, { method, headers: { 'X-Review-Pack': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+const pushVerdicts = () => api('PUT', 'api/verdicts', verdicts).catch(() => {});
+const saveVerdicts = () => { clearTimeout(server.saveTimer); server.saveTimer = setTimeout(pushVerdicts, 300); };
+
+const GROUPS = [
+  { name: 'Ответы', why: 'агент ответил на пачку' },
+  { name: 'Решения', why: 'поведение выбрал не ты' },
+  { name: 'Сломано', why: 'тест или данные против' },
+  { name: 'Проверить', why: 'риск без проверки' },
+  { name: 'Посмотреть', why: 'есть тест или риск средний' },
+  { name: 'Подтверждено', why: 'проверено или решил ты' }
+];
+const tierOf = rank => rank === 0 ? 0 : rank <= 3 ? 1 : rank <= 6 ? 2 : 3;
+const KIND = { claim: 'утверждение', assumption: 'допущение', mutation: 'мутация', decision: 'решение' };
+const EVIDENCE = { 'route-test': 'Покрыто route-тестом', 'unit-test': 'Покрыто unit-тестом', 'live-smoke': 'Проверено вживую', none: 'Без проверки', assumption: 'Держится на допущении' };
+const STATUS = { confirmed: 'Подтверждено данными', contradicted: 'Опровергнуто данными', unverified: 'Не проверено' };
+const MSTATUS = { killed: 'Мутацию поймали тесты', survived: 'Мутация выжила', broken: 'Мутация не скомпилировалась', 'no-tests': 'Тесты мутации не запустились' };
+const SOURCE = { agent: 'решил агент', docs: 'записано в docs, автор неясен', owner: 'решил ты' };
+const VLABEL = { ok: '✓', bad: 'ошибка', ask: 'вопрос', answer: 'ответ', wait: 'в пачке' };
+const ASTATUS = { fixed: 'Исправлено', answered: 'Ответ', disagree: 'Агент не согласен', 'needs-owner': 'Нужно твоё решение' };
+
+const flows = DATA.flows;
+const flowTitle = Object.fromEntries(flows.map(f => [f.id, f.title]));
+const decisionOrder = { agent: 0, docs: 1, owner: 2 };
+const decisionEntries = [...DATA.decisions]
+  .sort((a, b) => (decisionOrder[a.source] ?? 0) - (decisionOrder[b.source] ?? 0))
+  .map(d => ({ id: d.id, kind: 'decision', text: d.decision, decision: d, title: d.title || null, base: d.source === 'owner' ? 4 : 0, tier: d.source === 'owner' ? 3 : 1,
+    flows: d.flows || [], modules: d.modules || [], code: d.code || [], excerpts: d.excerpts || [] }));
+DATA.items.forEach(i => { i.tier = tierOf(i.rank); i.base = i.tier + 1; });
+const entries = [...decisionEntries.filter(e => e.base === 0), ...DATA.items, ...decisionEntries.filter(e => e.base === 4)];
+entries.forEach(e => { e.flowKeys = e.flows.length ? e.flows : ['—']; });
+const entryById = Object.fromEntries(entries.map(e => [e.id, e]));
+const counted = entries.filter(e => !(e.kind === 'decision' && e.base === 4));
+const codeHref = ref => { const m = String(ref).match(/^(.+?)(?::(\d+(?:-\d+)?))?$/); return `${REPO}${m[1]}?at=${DATA.head}${m[2] ? '#' + m[2] : ''}`; };
+const vOf = id => verdicts[id]?.v;
+const latestRoundWith = id => [...server.rounds].reverse().find(r => r.request.items.some(i => i.id === id));
+const answerOf = id => {
+  const r = latestRoundWith(id);
+  const answer = r?.response?.items?.find(i => i.id === id);
+  return answer ? { round: r.round, ...answer } : null;
+};
+const waitingRound = id => { const r = latestRoundWith(id); return r && !r.response ? r.round : null; };
+const replyOf = id => { const a = answerOf(id), reply = verdicts[id]?.reply; return a && reply?.round === a.round ? reply : null; };
+const answerPending = id => !!answerOf(id) && !replyOf(id);
+const reviewed = id => answerOf(id) ? !answerPending(id) : !!vOf(id);
+const markOf = id => {
+  if (answerPending(id)) return 'answer';
+  if (waitingRound(id)) return 'wait';
+  const reply = replyOf(id);
+  if (reply) return reply.v === 'accept' ? 'ok' : 'bad';
+  return vOf(id);
+};
+const regroup = () => entries.forEach(e => { e.group = answerPending(e.id) ? 0 : e.base + 1; });
+regroup();
+const titleOf = e => e.title || e.text;
+const descOf = e => e.title ? e.text : '';
+const kindLabel = e => e.kind === 'decision'
+  ? ({ agent: 'решение агента', docs: 'решение из docs', owner: 'твоё решение' })[e.decision.source] || 'решение'
+  : e.kind === 'assumption' ? `допущение · ${e.assumption.system}` : KIND[e.kind];
+const kindHot = e => (e.kind === 'decision' && e.base === 0) || e.tier === 0;
+const flowLabel = e => { const names = e.flows.map(f => flowTitle[f]).filter(Boolean); return names.length ? names[0] + (names.length > 1 ? ` +${names.length - 1}` : '') : ''; };
+const IDENT = /\b([a-z][a-z0-9]*[A-Z][A-Za-z0-9]*|[a-z0-9]+(?:_[a-z0-9]+)+)\b/g;
+const richText = text => esc(text).replace(IDENT, '<code>$1</code>');
+const glyphClass = e => e.kind === 'decision' && e.base === 0 ? 'gd' : 'g' + e.tier;
+
+function optionsOf(e) {
+  if (answerOf(e.id)) return [
+    { key: 'accept', v: 'ok', title: 'Принять ответ' },
+    { key: 'reject', v: 'bad', title: 'Не так — ещё раз' }
+  ];
+  if (e.kind !== 'decision') return [
+    { key: 'ok', v: 'ok', title: 'Верно' },
+    { key: 'bad', v: 'bad', title: 'Ошибка' },
+    { key: 'ask', v: 'ask', title: 'Вопрос' }
+  ];
+  return [
+    { key: 'keep', v: 'ok', title: 'Оставить как есть' },
+    ...(e.decision.alternatives || []).map((a, n) => ({ key: 'alt' + n, v: 'bad', title: a })),
+    { key: 'own', v: 'bad', title: 'Своё решение — опишу' },
+    { key: 'ask', v: 'ask', title: 'Спросить агента, почему так' }
+  ];
+}
+const pressed = (e, o) => {
+  if (answerOf(e.id)) return replyOf(e.id)?.v === o.key;
+  const v = verdicts[e.id];
+  return !!v?.v && (v.choice ? v.choice === o.key : v.v === o.v);
+};
+
+/* ---------- очередь ---------- */
+const filter = { group: null, flow: null, module: null, hideDone: !!store.get('hideDone') };
+let currentId = store.get('current');
+if (!entryById[currentId]) currentId = (entries.find(e => !reviewed(e.id)) || entries[0])?.id;
+const MODES = { focus: 'Фокус', term: 'Терминал', code: 'Код' };
+let mode = MODES[store.get('mode')] ? store.get('mode') : 'focus';
+let codeTab = 0;
+const PAGE_TITLE = DATA.title;
+const PAGE_SUB = DATA.subtitle;
+
+const visibleEntries = () => entries.filter(e => (!filter.flow || e.flowKeys.includes(filter.flow)) && (!filter.module || e.modules.includes(filter.module))
+  && (filter.group === null || e.group === filter.group) && (!filter.hideDone || !reviewed(e.id) || e.id === currentId))
+  .sort((a, b) => a.group - b.group);
+const filterLabel = () => [
+  filter.group !== null ? GROUPS[filter.group].name.toLowerCase() : '',
+  filter.flow ? (filter.flow === '—' ? 'вне потоков' : flowTitle[filter.flow]) : '',
+  filter.module || ''
+].filter(Boolean).join(' · ');
+const clearFilters = () => { filter.group = null; filter.flow = null; filter.module = null; };
+const counts = () => {
+  const n = k => counted.filter(e => vOf(e.id) === k).length;
+  return { done: counted.filter(e => reviewed(e.id)).length, total: counted.length, bad: n('bad'), ask: n('ask') };
+};
+
+const draftItems = () => entries.filter(e => {
+  const v = verdicts[e.id];
+  if (!v) return false;
+  if (answerOf(e.id)) { const reply = replyOf(e.id); return reply?.v === 'reject' && !reply.sent; }
+  return (v.v === 'bad' || v.v === 'ask') && !v.sent && !waitingRound(e.id);
+});
+const roundInProgress = () => server.rounds.find(r => !r.response);
+
+const confirmedItems = () => entries.filter(e => vOf(e.id) === 'ok' && !verdicts[e.id].sent && !answerOf(e.id) && !waitingRound(e.id));
+
+function batchHtml(style) {
+  const busy = roundInProgress();
+  if (busy) return `<span class="${style.wait}">Пачка ${busy.round} у агента…</span>`;
+  const n = draftItems().length;
+  if (!n && !confirmedItems().length) return `<span class="${style.wait}">Нечего отправлять</span>`;
+  return style.term
+    ? `<button type="button" class="t-batch" data-dispatch>[s] отправить агенту · ${n}</button>`
+    : `<button type="button" class="${style.send}" data-dispatch>Отправить агенту <span class="cnt">${n}</span></button>`;
+}
+
+const plural = (n, one, few, many) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many; };
+let attachConfirmed = true;
+
+function draftKind(e) {
+  const reply = replyOf(e.id);
+  if (reply) return { kind: 'fix', what: `Ответ из пачки ${reply.round} не принят${reply.note ? ': ' + reply.note : ''}` };
+  const v = verdicts[e.id];
+  if (v.v === 'ask') return { kind: 'ask', what: v.note || 'Объясни, почему так' };
+  const want = v.choice?.startsWith('alt') ? `Как должно быть: ${v.choiceText}` : '';
+  return { kind: 'fix', what: [want, v.note].filter(Boolean).join(' — ') || 'Без комментария' };
+}
+
+function openDispatch() {
+  if (roundInProgress()) return;
+  renderDispatch();
+  $('dispatch').hidden = false;
+  $('dispatch').querySelector('[data-dsend]')?.focus();
+}
+const closeDispatch = () => { $('dispatch').hidden = true; };
+
+function renderDispatch() {
+  const draft = draftItems().map(e => ({ e, ...draftKind(e) }));
+  const confirmed = confirmedItems();
+  const confirmedDecisions = confirmed.filter(e => e.kind === 'decision').length;
+  const queued = new Set([...draft.map(d => d.e.id), ...confirmed.map(e => e.id)]);
+  const left = counted.filter(e => !reviewed(e.id) && !queued.has(e.id)).length;
+  const section = (kind, name, why) => {
+    const rows = draft.filter(d => d.kind === kind);
+    return rows.length ? `<div class="dlg-sec ${kind}"><div class="dlg-sec-head"><span class="dlg-sec-name">${name} · ${rows.length}</span><span>${why}</span></div>
+      ${rows.map(d => `<div class="dlg-row"><span class="mono">${esc(d.e.id)}</span><span class="t">${esc(titleOf(d.e))}</span><span></span><span class="w">${esc(d.what)}</span></div>`).join('')}</div>` : '';
+  };
+  const n = draft.length, m = attachConfirmed ? confirmed.length : 0;
+  const label = n ? `Отправить · ${n} ${plural(n, 'замечание', 'замечания', 'замечаний')}` : `Отправить подтверждённое · ${confirmed.length}`;
+  $('dispatch').innerHTML = `<section class="dlg" role="dialog" aria-modal="true" aria-labelledby="dispatch-title">
+    <header class="dlg-head"><h1 id="dispatch-title">Отправить агенту сейчас</h1>
+      <p>Агент разберёт то, что ты уже отметил. Неразобранное останется в очереди — его можно отправить следующей пачкой.</p></header>
+    <div class="dlg-body">
+      ${section('fix', 'Переделать', 'агент исправит и покажет diff')}
+      ${section('ask', 'Ответить', 'агент объяснит, код не меняет')}
+      ${confirmed.length ? `<label class="dlg-attach"><input type="checkbox" id="attach-confirmed" ${attachConfirmed ? 'checked' : ''}>
+        <span><span class="t">Приложить подтверждённое — ${confirmed.length} ${plural(confirmed.length, 'пункт', 'пункта', 'пунктов')}</span>
+        <span class="w">${confirmedDecisions ? `Из них ${confirmedDecisions} ${plural(confirmedDecisions, 'решение агента', 'решения агента', 'решений агента')}, которые ты оставил как есть. ` : ''}Агент будет знать, что их трогать не нужно.</span></span></label>` : ''}
+      <span class="dlg-left">Не разобрано ${left} — ${plural(left, 'останется', 'останутся', 'останутся')} в очереди.</span>
+    </div>
+    <footer class="dlg-foot"><span class="keys"><span class="k">Enter</span> отправить · <span class="k">Esc</span> вернуться</span>
+      <button type="button" class="dlg-btn" data-dclose>Вернуться к проверке</button>
+      <button type="button" class="dlg-btn primary" data-dsend ${n || m ? '' : 'disabled'}>${label}</button></footer>
+  </section>`;
+}
+
+async function sendBatch() {
+  const items = draftItems();
+  const confirmed = attachConfirmed ? confirmedItems() : [];
+  if ((!items.length && !confirmed.length) || roundInProgress()) return;
+  const payload = items.map(e => {
+    const v = verdicts[e.id], reply = replyOf(e.id);
+    const base = { id: e.id, kind: e.kind, title: titleOf(e), text: e.text, code: e.code };
+    return reply ? { ...base, followup_of: reply.round, note: reply.note || '' } : { ...base, verdict: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '' };
+  });
+  const confirmedPayload = confirmed.map(e => ({ id: e.id, kind: e.kind, title: titleOf(e), choice: verdicts[e.id].choice, choiceText: verdicts[e.id].choiceText }));
+  let response;
+  try { response = await api('POST', 'api/rounds', { head: DATA.head, items: payload, confirmed: confirmedPayload }); } catch (err) { response = null; }
+  if (!response?.ok) { closeDispatch(); alertBar('Не отправить: сервер не ответил или прошлая пачка ещё без ответа'); return; }
+  const { round } = await response.json();
+  items.forEach(e => { const reply = replyOf(e.id); if (reply) reply.sent = round; else verdicts[e.id].sent = round; });
+  confirmed.forEach(e => { verdicts[e.id].sent = round; });
+  saveVerdicts();
+  closeDispatch();
+  await syncRounds();
+  refreshQueue();
+}
+
+function alertBar(text) {
+  const bar = $('bar');
+  if (bar) bar.insertAdjacentHTML('beforeend', `<span class="send-error">${esc(text)}</span>`);
+}
+
+async function syncRounds() {
+  try {
+    const state = await (await api('GET', 'api/state')).json();
+    const before = JSON.stringify(server.rounds.map(r => [r.round, !!r.response]));
+    server.rounds = state.rounds || [];
+    return before !== JSON.stringify(server.rounds.map(r => [r.round, !!r.response]));
+  } catch (err) { return false; }
+}
+
+async function connect() {
+  let state = null;
+  try {
+    const response = await api('GET', 'api/state');
+    state = response.ok ? await response.json() : null;
+  } catch (err) { state = null; }
+  if (!state?.reviewPack) { showNoServer(); return; }
+  Object.assign(verdicts, state.verdicts || {});
+  server.rounds = state.rounds || [];
+  server.pack = state.pack || null;
+  await syncOthers();
+  regroup();
+  if (!entryById[currentId]) currentId = (entries.find(e => !reviewed(e.id)) || entries[0])?.id;
+  renderQueueShell();
+  refreshQueue();
+  scrollCurrentIntoView();
+  setInterval(async () => { if (roundInProgress() && await syncRounds()) refreshQueue(); }, 4000);
+  setInterval(async () => { if (await syncOthers()) refreshQueue(); }, 10000);
+}
+
+async function syncOthers() {
+  try {
+    const packs = await (await api('GET', '/api/packs')).json();
+    const others = packs.filter(p => p.name !== server.pack).reduce((n, p) => n + p.answers, 0);
+    const changed = others !== server.others;
+    server.others = others;
+    return changed;
+  } catch (err) { return false; }
+}
+
+const backHtml = style => style === 'term'
+  ? `<a class="t-back" href="/">← проверки${server.others ? ` <span class="t-ask">(${server.others})</span>` : ''}</a>`
+  : `<a class="back ${style}" href="/">← Проверки${server.others ? ` <span class="back-cnt">${server.others}</span>` : ''}</a>`;
+
+function showNoServer() {
+  document.documentElement.dataset.mode = '';
+  $('view-queue').innerHTML = `<div class="no-server"><h1>Страница работает через локальный сервер</h1>
+    <p>Оценки и пачки замечаний хранятся в каталоге пакета, поэтому открой её с сервера:</p>
+    <pre class="patch">python3 build/review_pack/serve.py --inputs ${esc(DATA.inputs)}</pre>
+    <p>и перейди на <span class="mono">http://127.0.0.1:8765/</span>.</p></div>`;
+}
+
+function setMode(next) {
+  mode = next;
+  store.set('mode', mode);
+  renderQueueShell();
+  refreshQueue();
+}
+
+function renderQueueShell() {
+  document.documentElement.dataset.mode = mode;
+  const shells = {
+    focus: `<div class="qv-focus"><div class="f-top" id="bar"></div><article class="f-card" id="detail" aria-live="polite"></article><div class="f-foot" id="foot"></div></div>`,
+    term: `<div class="qv-term"><div class="t-status" id="bar"></div><nav class="t-list" id="nav" aria-label="Пункты"></nav><main class="t-main" id="detail" aria-live="polite"></main><div class="t-keys" id="foot"></div></div>`,
+    code: `<div class="qv-code"><header class="c-head" id="bar"></header><nav class="c-strip" id="nav" aria-label="Пункты"></nav><section class="c-pane" id="code-pane"></section><aside class="c-side" id="detail" aria-live="polite"></aside></div>`
+  };
+  $('view-queue').innerHTML = shells[mode];
+}
+
+function refreshQueue() {
+  regroup();
+  const answers = entries.filter(e => e.group === 0).length;
+  document.title = (answers ? `(${answers}) ` : '') + PAGE_TITLE;
+  const visible = visibleEntries();
+  if (visible.length && !visible.some(e => e.id === currentId)) {
+    currentId = (visible.find(e => !reviewed(e.id)) || visible[0]).id;
+    store.set('current', currentId);
+  }
+  ({ focus: focusBar, term: termBar, code: codeBar })[mode](visible);
+  if (mode === 'term') termNav(visible);
+  if (mode === 'code') codeNav(visible);
+  const e = entryById[currentId];
+  if (!e) { $('detail').innerHTML = '<p class="empty">Под фильтр ничего не попало. <button type="button" class="linkish" data-clear>Сбросить фильтр</button></p>'; return; }
+  ({ focus: focusDetail, term: termDetail, code: codeDetail })[mode](e, visible);
+}
+
+function scrollCurrentIntoView() {
+  document.querySelector(`[data-item="${currentId}"]`)?.scrollIntoView({ block: 'nearest' });
+}
+
+/* содержимое пункта простыми абзацами */
+function paragraphs(e) {
+  const out = [];
+  if (e.kind === 'decision') {
+    const d = e.decision;
+    if (d.consequence) out.push({ label: 'Если так не задумано', text: d.consequence, alarm: e.base === 0 });
+    out.push({ label: 'Откуда решение', text: d.source === 'agent' ? 'Ни в задаче, ни в docs его нет.' : d.source_ref || SOURCE[d.source] });
+  }
+  if (e.assumption) {
+    const a = e.assumption;
+    out.push({ label: STATUS[a.status] || a.status, text: a.evidence, alarm: a.status === 'contradicted' });
+    out.push({ label: 'Если неверно', text: a.impact_if_wrong });
+  }
+  if (e.claim) {
+    const c = e.claim, refs = c.evidence?.refs || [];
+    const weak = ['none', 'assumption'].includes(c.evidence?.level);
+    out.push({ label: EVIDENCE[c.evidence?.level] || c.evidence?.level, text: refs.length ? refs.join('; ') : 'Теста на это нет.', alarm: weak && c.risk === 'high' });
+    if (c.note) out.push({ label: 'Что смущает', text: c.note });
+  }
+  if (e.mutation) {
+    const m = e.mutation;
+    out.push({ label: MSTATUS[m.status] || m.status, text: m.killers?.length ? 'Поймали: ' + m.killers.join('; ') : 'Ни один тест не упал: правило есть, теста на него нет.', alarm: m.status === 'survived', patch: `- ${m.old}\n+ ${m.new}` });
+  }
+  return out;
+}
+function paragraphsHtml(e, lower = false) {
+  return paragraphs(e).map(p => `<p class="para"><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(lower ? p.label.toLowerCase() : p.label)}:</span> ${esc(p.text)}</p>${p.patch ? `<pre class="patch">${esc(p.patch)}</pre>` : ''}`).join('');
+}
+
+function factsHtml(e) {
+  return `<div class="f-facts">${paragraphs(e).map(p => `<div class="f-fact"><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(p.label)}</span><span>${richText(p.text)}</span>${p.patch ? `<pre class="patch">${esc(p.patch)}</pre>` : ''}</div>`).join('')}</div>`;
+}
+
+
+const LANG_BY_EXT = { scala: 'scala', sbt: 'scala', sc: 'scala', json: 'json', yml: 'yaml', yaml: 'yaml', sql: 'sql', js: 'javascript', ts: 'typescript', html: 'xml', xml: 'xml', py: 'python', sh: 'bash' };
+const highlighted = new Map();
+function splitHighlighted(markup) {
+  const lines = [], open = [];
+  let line = '';
+  for (const [, tag, close, newline, text] of markup.matchAll(/(<span[^>]*>)|(<\/span>)|(\n)|([^<\n]+)/g)) {
+    if (tag) { open.push(tag); line += tag; }
+    else if (close) { open.pop(); line += close; }
+    else if (newline) { lines.push(line + '</span>'.repeat(open.length)); line = open.join(''); }
+    else line += text;
+  }
+  lines.push(line + '</span>'.repeat(open.length));
+  return lines;
+}
+function highlightLines(x) {
+  if (highlighted.has(x)) return highlighted.get(x);
+  const source = x.lines.map(([, text]) => text).join('\n');
+  const lang = LANG_BY_EXT[x.path.split('.').pop()];
+  let lines;
+  try {
+    lines = window.hljs && lang && hljs.getLanguage(lang) ? splitHighlighted(hljs.highlight(source, { language: lang, ignoreIllegals: true }).value) : null;
+  } catch (err) { lines = null; }
+  if (!lines || lines.length !== x.lines.length) lines = x.lines.map(([, text]) => esc(text));
+  highlighted.set(x, lines);
+  return lines;
+}
+function codeLines(x) {
+  if (!x?.lines?.length) return '';
+  const [f1, f2] = x.focus;
+  const html = highlightLines(x);
+  return x.lines.map(([n], i) => `<span class="${n >= f1 && n <= f2 ? 'f' : ''}"><b>${n}</b>${html[i] || ' '}</span>`).join('');
+}
+const refLabel = ref => { const m = String(ref).match(/^(.+?)(?::(\d+(?:-\d+)?))?$/); return { file: m[1].split('/').pop(), line: m[2] ? ':' + m[2] : '' }; };
+
+function optionButtons(e, cls, label) {
+  const options = optionsOf(e);
+  return options.map((o, n) => `<button type="button" class="${cls}" data-choose="${o.key}" data-v="${o.v}" aria-pressed="${pressed(e, o)}">${label(o, n + 1)}</button>`).join('');
+}
+
+function threadHtml(e) {
+  const rounds = server.rounds.filter(r => r.request.items.some(i => i.id === e.id));
+  if (!rounds.length) return '';
+  const diffHtml = text => `<pre class="code diffview">${String(text).split('\n').map(l => `<span class="${l.startsWith('@@') ? 'h' : l.startsWith('+') ? 'a' : l.startsWith('-') ? 'd' : ''}">${esc(l) || ' '}</span>`).join('')}</pre>`;
+  return `<div class="thread">${rounds.map(r => {
+    const asked = r.request.items.find(i => i.id === e.id);
+    const what = asked.followup_of ? 'Не так' : asked.choice?.startsWith('alt') ? `Как должно быть: ${asked.choiceText}` : asked.choice === 'own' ? 'Своё решение' : VLABEL[asked.verdict] || '';
+    const answer = r.response?.items?.find(i => i.id === e.id);
+    return `<div class="msg you"><span class="who">Ты · пачка ${r.round}</span><span>${esc([what, asked.note].filter(Boolean).join(' — '))}</span></div>
+      ${answer ? `<div class="msg agent ${answer.status}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}${answer.commits?.length ? ` · <span class="mono">${answer.commits.map(c => esc(String(c).slice(0, 9))).join(', ')}</span>` : ''}</span><span class="txt">${esc(answer.text)}</span>${answer.diff ? diffHtml(answer.diff) : ''}</div>`
+        : r.response ? '' : '<div class="msg agent wait"><span class="who">Агент</span><span>разбирает пачку…</span></div>'}`;
+  }).join('')}</div>`;
+}
+
+function noteHtml(e) {
+  if (answerOf(e.id)) {
+    const reply = replyOf(e.id);
+    if (reply?.v !== 'reject') return '';
+    return `<div class="note-box"><label for="note">Что не так в ответе</label><textarea id="note" class="bad" data-note-reply="${esc(e.id)}" placeholder="Уйдёт в следующую пачку">${esc(reply.note || '')}</textarea></div>`;
+  }
+  const v = verdicts[e.id] || {};
+  if (v.v !== 'bad' && v.v !== 'ask') return '';
+  const label = v.choice === 'own' ? 'Как должно быть' : v.v === 'bad' ? (e.kind === 'decision' ? 'Уточнение' : 'Что не так') : 'Вопрос агенту';
+  return `<div class="note-box"><label for="note">${label}</label><textarea id="note" class="${v.v}" data-note="${esc(e.id)}" placeholder="Попадёт в замечания агенту">${esc(v.note || '')}</textarea></div>`;
+}
+const needsNote = e => answerOf(e.id) ? replyOf(e.id)?.v === 'reject' : ['bad', 'ask'].includes(vOf(e.id));
+
+/* C: фокус — по макету «Фокус: одна карточка и ⌘K» */
+const modeSwitch = () => `<span class="vswitch" role="group" aria-label="Вид">${Object.entries(MODES).map(([k, label]) =>
+  `<button type="button" data-setmode="${k}" aria-pressed="${mode === k}">${mode === 'term' ? label.toLowerCase() : label}</button>`).join('')}</span>`;
+
+function focusBar(visible) {
+  const e = entryById[currentId];
+  const inGroup = e ? visible.filter(x => x.group === e.group) : [];
+  const pos = inGroup.findIndex(x => x.id === currentId) + 1;
+  const segs = inGroup.length <= 40
+    ? `<div class="f-segs" aria-label="Прогресс группы">${inGroup.map(x => `<i class="${x.id === currentId ? 'cur' : markOf(x.id) || ''}"></i>`).join('')}</div>`
+    : `<div class="f-segs bar" aria-label="Прогресс группы"><b style="width:${100 * inGroup.filter(x => reviewed(x.id)).length / Math.max(inGroup.length, 1)}%"></b></div>`;
+  const label = !e ? '' : e.group === 0 ? `Ответ ${pos} из ${inGroup.length}` : e.base === 0 ? `Решение ${pos} из ${inGroup.length}` : `${GROUPS[e.group].name} · ${pos} из ${inGroup.length}`;
+  $('bar').innerHTML = `${backHtml('focus')}<button type="button" class="f-search" data-palette><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Найти пункт <span class="k">⌘K</span></button>
+    ${segs}<span class="f-pos">${label}</span>
+    ${batchHtml({ send: 'f-send', wait: 'f-wait' })}${modeSwitch()}`;
+}
+
+function focusDetail(e) {
+  const ex = e.excerpts || [];
+  if (codeTab >= ex.length) codeTab = 0;
+  const shown = ex[codeTab];
+  const others = ex.map((x, n) => n === codeTab ? '' : `<button type="button" class="linkish" data-codetab="${n}">${esc(refLabel(x.ref).line || refLabel(x.ref).file)}</button>`).filter(Boolean);
+  const fl = flowLabel(e);
+  $('detail').innerHTML = `<header class="f-head">
+      <div class="f-meta"><span class="id">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${fl ? `<span title="${esc(e.flows.map(f => flowTitle[f]).join('; '))}">${esc(fl)}</span>` : ''}${e.modules.length ? `<span class="mono">${esc(e.modules.join(', '))}</span>` : ''}</div>
+      <h1>${esc(titleOf(e))}</h1>
+      ${descOf(e) ? `<p class="f-desc">${richText(descOf(e))}</p>` : ''}
+    </header>
+    ${factsHtml(e)}
+    ${threadHtml(e)}
+    ${shown ? `<div class="f-code"><pre class="code">${codeLines(shown) || ''}</pre>
+      <div class="f-code-links"><a href="${esc(codeHref(shown.ref))}" target="_blank" rel="noopener">${esc(refLabel(shown.ref).file + refLabel(shown.ref).line)}</a>${others.length ? ` · ещё: ${others.join(', ')}` : ''}</div></div>` : ''}
+    <div class="f-options ${optionsOf(e).length === 3 ? 'three' : ''}" role="group" aria-label="Ответ">${optionButtons(e, 'f-opt', (o, n) => `<span class="k">${n}</span><span>${esc(o.title)}</span>`)}</div>
+    ${noteHtml(e)}`;
+  $('foot').innerHTML = `<span>← <span class="k">k</span> предыдущее</span><span>${needsNote(e) ? '<span class="k">⌘↵</span> — сохранить и дальше' : 'после выбора — сразу следующее'}</span><span>следующее <span class="k">j</span> →</span>`;
+}
+
+/* D: терминал — по макету «Терминал: всё с клавиатуры» */
+function termBar() {
+  const c = counts();
+  const fl = filterLabel();
+  $('bar').innerHTML = `${backHtml('term')}<b>review</b><span>${esc(PAGE_TITLE)} ${DATA.head.slice(0, 7)}</span><span>${esc(PAGE_SUB)}</span>${fl ? `<span>фильтр: ${esc(fl)}</span>` : ''}
+    <span class="push">${c.done}/${c.total}</span><span class="t-bad">ошибок ${c.bad}</span><span class="t-ask">вопросов ${c.ask}</span>${batchHtml({ send: 't-batch', wait: 't-batch wait' })}${modeSwitch()}`;
+}
+
+function termNav(visible) {
+  $('nav').innerHTML = GROUPS.map((g, k) => {
+    const list = visible.filter(e => e.group === k);
+    if (!list.length) return '';
+    const all = entries.filter(e => e.group === k);
+    return `<div class="t-head">── ${g.name.toLowerCase()} ${all.filter(e => reviewed(e.id)).length}/${all.length} ──</div>` + list.map(e => {
+      const v = markOf(e.id);
+      const mark = e.id === currentId ? '›' : { ok: '✓', bad: '✗', ask: '?', answer: '»', wait: '…' }[v] || (e.tier === 0 ? '!' : ' ');
+      const cls = e.id === currentId ? 'current' : v === 'answer' ? 'ans' : v === 'ok' || v === 'wait' ? 'done' : (v === 'bad' || (!v && e.tier === 0)) ? 'bad' : '';
+      return `<button type="button" class="t-row ${cls}" data-item="${esc(e.id)}" title="${esc(e.text)}">${mark} ${esc(e.id.padEnd(4))}${esc(titleOf(e).toLowerCase())}</button>`;
+    }).join('');
+  }).join('');
+}
+
+function termDetail(e) {
+  const ex = e.excerpts || [];
+  const meta = [e.id, kindLabel(e), flowLabel(e).toLowerCase(), ...e.modules].filter(Boolean).join(' · ');
+  const boxes = ex.map(x => { const r = refLabel(x.ref); return `<div class="t-code"><div class="t-code-head">── <a href="${esc(codeHref(x.ref))}" target="_blank" rel="noopener">${esc(r.file + r.line)}</a> ──</div><pre class="code">${codeLines(x)}</pre></div>`; }).join('');
+  $('detail').innerHTML = `<div class="t-meta">${esc(meta)}</div>
+    <h1>${esc(titleOf(e))}</h1>
+    ${descOf(e) ? `<p class="t-desc">${esc(descOf(e))}</p>` : ''}
+    ${paragraphsHtml(e, true)}
+    ${threadHtml(e)}
+    ${boxes}
+    <div class="t-options" role="group" aria-label="Ответ"><div class="t-q">${answerOf(e.id) ? 'ответ принят?' : e.kind === 'decision' ? 'как должно быть?' : 'верно?'}</div>${optionButtons(e, 't-opt', (o, n) => `[${n}] ${esc(o.title.toLowerCase())}`)}</div>
+    ${noteHtml(e)}`;
+  $('foot').innerHTML = `<span><b>j/k</b> пункт</span><span><b>1-${optionsOf(e).length}</b> ответ</span><span><b>n</b> замечание</span><span><b>/</b> поиск</span><span><b>f</b> фильтр</span><span><b>s</b> отправить агенту</span>`;
+}
+
+/* B: код в центре — по макету «Код в центре» */
+function codeBar() {
+  const c = counts();
+  $('bar').innerHTML = `${backHtml('code')}<b>${esc(PAGE_TITLE)}</b><span class="mono">${DATA.head.slice(0, 7)}</span>
+    <span class="push">${c.done} / ${c.total}</span>
+    ${batchHtml({ send: 'c-send', wait: 'c-wait' })}${modeSwitch()}`;
+}
+
+function codeNav(visible) {
+  $('nav').innerHTML = visible.map(e => {
+    const v = markOf(e.id);
+    const cls = e.id === currentId ? 'current' : v === 'answer' ? 'ans' : v ? 'done' : e.base === 0 || e.tier <= 1 ? 'hot' : '';
+    return `<button type="button" class="c-dot ${cls}" data-item="${esc(e.id)}" title="${esc(e.id)}: ${esc(titleOf(e))}" aria-label="${esc(e.id)}"><i></i></button>`;
+  }).join('');
+}
+
+function codeDetail(e) {
+  const ex = e.excerpts || [];
+  if (codeTab >= ex.length) codeTab = 0;
+  const first = ex[0] ? refLabel(ex[0].ref).file : '';
+  $('code-pane').innerHTML = ex.length
+    ? `<div class="c-tabs" role="tablist">${ex.map((x, n) => { const r = refLabel(x.ref); return `<button type="button" class="c-tab" role="tab" data-codetab="${n}" aria-selected="${n === codeTab}">${esc(n > 0 && r.file === first ? r.line : r.file + r.line)}</button>`; }).join('')}</div>
+       <div class="c-body"><pre class="code">${codeLines(ex[codeTab])}</pre></div>`
+    : `<div class="c-empty">У этого пункта нет ссылок на код.</div>`;
+  $('detail').innerHTML = `<div class="c-side-body">
+      <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
+      <h1>${esc(titleOf(e))}</h1>
+      ${descOf(e) ? `<p class="c-desc">${richText(descOf(e))}</p>` : ''}
+      ${paragraphsHtml(e)}
+      ${threadHtml(e)}
+      <div class="c-options" role="group" aria-label="Ответ">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${esc(o.title)}`)}</div>
+      ${noteHtml(e)}
+    </div>
+    <div class="c-foot"><span><span class="k">j k</span> пункт</span><span><span class="k">1–${optionsOf(e).length}</span> ответ</span>${ex.length > 1 ? '<span><span class="k">]</span> следующее место</span>' : ''}<span><span class="k">s</span> отправить агенту</span></div>`;
+}
+
+/* навигация и ответы */
+function selectEntry(id) {
+  if (!entryById[id]) return;
+  currentId = id;
+  codeTab = 0;
+  store.set('current', id);
+  refreshQueue();
+  scrollCurrentIntoView();
+  document.querySelector('.t-main')?.scrollTo?.({ top: 0 });
+}
+
+function nextUnreviewed() {
+  const ids = visibleEntries().map(e => e.id);
+  const at = ids.indexOf(currentId);
+  const next = [...ids.slice(at + 1), ...ids.slice(0, Math.max(at, 0))].find(id => !reviewed(id));
+  if (next) selectEntry(next); else refreshQueue();
+}
+
+function choose(key) {
+  const e = entryById[currentId];
+  const o = e && optionsOf(e).find(x => x.key === key);
+  if (!o) return;
+  const answer = answerOf(e.id);
+  if (answer) {
+    const reply = replyOf(e.id);
+    if (reply?.v === key) delete verdicts[e.id].reply;
+    else verdicts[e.id].reply = { round: answer.round, v: key, note: reply?.note || '' };
+    saveVerdicts();
+    if (key === 'accept' && replyOf(e.id)) { nextUnreviewed(); return; }
+    refreshQueue();
+    if (replyOf(e.id)) $('note')?.focus();
+    return;
+  }
+  if (pressed(e, o)) delete verdicts[e.id];
+  else verdicts[e.id] = { note: verdicts[e.id]?.note || '', v: o.v, choice: o.key, choiceText: o.title };
+  saveVerdicts();
+  if (verdicts[e.id]?.v === 'ok') { nextUnreviewed(); return; }
+  refreshQueue();
+  if (verdicts[e.id]) $('note')?.focus();
+}
+
+function moveEntry(delta) {
+  const ids = visibleEntries().map(e => e.id);
+  if (!ids.length) return;
+  const at = ids.indexOf(currentId);
+  selectEntry(ids[Math.max(0, Math.min(ids.length - 1, at < 0 ? 0 : at + delta))]);
+}
+
+function openEntry(id) {
+  const e = entryById[id];
+  if (!e) return;
+  if (!visibleEntries().includes(e)) clearFilters();
+  currentId = id;
+  codeTab = 0;
+  store.set('current', id);
+  refreshQueue();
+  scrollCurrentIntoView();
+}
+
+
+/* ⌘K: пункты, группы, потоки и действия — всё, чего нет на экране */
+let paletteIndex = 0;
+let paletteResults = [];
+let paletteScope = 'all';
+function openPalette(scope = 'all') {
+  paletteScope = scope;
+  paletteIndex = 0;
+  $('palette').hidden = false;
+  $('p-q').value = '';
+  $('p-q').placeholder = scope === 'filter' ? 'Группа или поток' : 'Пункт, группа, поток или действие';
+  renderPalette();
+  $('p-q').focus();
+}
+function closePalette() { $('palette').hidden = true; }
+function paletteActions() {
+  return [
+    ...Object.entries(MODES).filter(([k]) => k !== mode).map(([k, label]) => ({ type: 'action', title: `Вид: ${label}`, run: () => setMode(k) })),
+    ...(filterLabel() ? [{ type: 'action', title: `Сбросить фильтр: ${filterLabel()}`, run: () => { clearFilters(); refreshQueue(); } }] : []),
+    { type: 'action', title: filter.hideDone ? 'Показывать разобранное' : 'Скрыть разобранное', run: () => { filter.hideDone = !filter.hideDone; store.set('hideDone', filter.hideDone); refreshQueue(); } },
+    ...(!roundInProgress() && (draftItems().length || confirmedItems().length) ? [{ type: 'action', title: 'Отправить агенту…', run: openDispatch }] : [])
+  ];
+}
+function renderPalette() {
+  const q = $('p-q').value.toLowerCase().trim();
+  const hit = s => !q || s.toLowerCase().includes(q);
+  const unreviewed = list => list.filter(e => !reviewed(e.id)).length;
+  const groups = [{ type: 'group', k: null, title: 'Все пункты', n: unreviewed(entries) },
+    ...GROUPS.map((g, k) => ({ type: 'group', k, title: g.name, n: unreviewed(entries.filter(e => e.group === k)) }))].filter(x => hit(x.title));
+  const flowItems = flows.map(f => ({ type: 'flow', id: f.id, title: f.title, n: unreviewed(entries.filter(e => e.flowKeys.includes(f.id))) })).filter(x => hit(x.title));
+  const moduleItems = DATA.modules.map(m => ({ type: 'module', id: m, title: m, n: unreviewed(entries.filter(e => e.modules.includes(m))) })).filter(x => hit(x.title));
+  const items = paletteScope === 'filter' ? [] : entries.filter(e => hit(e.id + ' ' + (e.title || '') + ' ' + e.text + ' ' + e.modules.join(' '))).slice(0, 50).map(e => ({ type: 'entry', id: e.id, e }));
+  const actions = paletteScope === 'filter' ? [] : paletteActions().filter(a => hit(a.title));
+  paletteResults = q || paletteScope === 'filter'
+    ? [...actions, ...items, ...groups, ...flowItems, ...moduleItems]
+    : [...actions, ...groups, ...flowItems, ...items];
+  paletteIndex = Math.min(paletteIndex, Math.max(paletteResults.length - 1, 0));
+  let section = '';
+  $('p-list').innerHTML = paletteResults.map((r, n) => {
+    const sec = { action: 'Действия', group: 'Группы', flow: 'Потоки', module: 'Модули', entry: 'Пункты' }[r.type];
+    const head = sec !== section ? `<div class="p-sec">${sec}</div>` : '';
+    section = sec;
+    const body = r.type === 'entry'
+      ? `<span class="glyph ${glyphClass(r.e)}"></span><span class="id">${esc(r.id)}</span><span class="t">${esc(titleOf(r.e))}</span>${markOf(r.id) ? `<span class="n">${VLABEL[markOf(r.id)]}</span>` : ''}`
+      : `<span class="t">${esc(r.title)}</span>${r.n !== undefined ? `<span class="n">${r.n}</span>` : ''}`;
+    return `${head}<button type="button" class="p-item ${n === paletteIndex ? 'active' : ''}" data-pidx="${n}">${body}</button>`;
+  }).join('') || '<div class="p-sec">Ничего не найдено</div>';
+  $('p-list').querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+}
+function pickPalette(n) {
+  const r = paletteResults[n];
+  if (!r) return;
+  closePalette();
+  if (r.type === 'action') { r.run(); return; }
+  if (r.type === 'entry') { openEntry(r.id); return; }
+  clearFilters();
+  if (r.type === 'group') filter.group = r.k;
+  if (r.type === 'flow') filter.flow = r.id;
+  if (r.type === 'module') filter.module = r.id;
+  currentId = null;
+  refreshQueue();
+}
+
+/* ---------- события ---------- */
+document.addEventListener('click', e => {
+  const t = e.target;
+  const hit = sel => t.closest(sel);
+  let el;
+  if ((el = hit('[data-pidx]'))) { pickPalette(Number(el.dataset.pidx)); return; }
+  if (t === $('palette')) { closePalette(); return; }
+  if (hit('[data-palette]')) { openPalette(); return; }
+  if (t === $('dispatch')) { closeDispatch(); return; }
+  if (hit('[data-dispatch]')) { openDispatch(); return; }
+  if (hit('[data-dsend]')) { sendBatch(); return; }
+  if (hit('[data-dclose]')) { closeDispatch(); return; }
+  if ((el = hit('[data-setmode]'))) { if (el.dataset.setmode !== mode) setMode(el.dataset.setmode); return; }
+  if ((el = hit('[data-choose]'))) { choose(el.dataset.choose); return; }
+  if ((el = hit('[data-codetab]'))) { codeTab = Number(el.dataset.codetab); refreshQueue(); return; }
+  if ((el = hit('[data-item]'))) { selectEntry(el.dataset.item); return; }
+  if (hit('[data-clear]')) { clearFilters(); refreshQueue(); }
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'attach-confirmed') { attachConfirmed = e.target.checked; renderDispatch(); }
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'p-q') { paletteIndex = 0; renderPalette(); return; }
+  const replyId = e.target.dataset?.noteReply;
+  if (replyId && replyOf(replyId)) { replyOf(replyId).note = e.target.value; saveVerdicts(); return; }
+  const id = e.target.dataset?.note;
+  if (!id || !verdicts[id]) return;
+  verdicts[id].note = e.target.value;
+  saveVerdicts();
+});
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.code === 'KeyK') { e.preventDefault(); $('palette').hidden ? openPalette() : closePalette(); return; }
+  if (!$('dispatch').hidden) {
+    if (e.key === 'Escape') { e.preventDefault(); closeDispatch(); }
+    else if (e.key === 'Enter' && !e.target.closest('button[data-dclose]')) { e.preventDefault(); sendBatch(); }
+    return;
+  }
+  if (!$('palette').hidden) {
+    if (e.key === 'Escape') { e.preventDefault(); closePalette(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); paletteIndex = Math.min(paletteIndex + 1, paletteResults.length - 1); renderPalette(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); paletteIndex = Math.max(paletteIndex - 1, 0); renderPalette(); }
+    else if (e.key === 'Enter') { e.preventDefault(); pickPalette(paletteIndex); }
+    return;
+  }
+  if (e.target.closest('input, textarea, select')) {
+    if (e.key === 'Escape') e.target.blur();
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'note') { e.preventDefault(); e.target.blur(); nextUnreviewed(); }
+    return;
+  }
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.code;
+  if (k === 'KeyJ' || k === 'ArrowDown') { e.preventDefault(); moveEntry(1); }
+  else if (k === 'KeyK' || k === 'ArrowUp') { e.preventDefault(); moveEntry(-1); }
+  else if (k === 'Slash') { e.preventDefault(); openPalette(); }
+  else if (k === 'KeyF') { e.preventDefault(); openPalette('filter'); }
+  else if (k === 'KeyS') { e.preventDefault(); openDispatch(); }
+  else if (k === 'KeyN' && currentId) { e.preventDefault(); if ($('note')) $('note').focus(); else choose('ask'); }
+  else if (k === 'BracketRight') { e.preventDefault(); const n = (entryById[currentId]?.excerpts || []).length; if (n > 1) { codeTab = (codeTab + 1) % n; refreshQueue(); } }
+  else if (/^Digit[1-9]$/.test(k) && currentId) {
+    const option = optionsOf(entryById[currentId])[Number(k.slice(5)) - 1];
+    if (option) { e.preventDefault(); choose(option.key); }
+  }
+});
+connect();
+</script>

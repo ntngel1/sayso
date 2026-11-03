@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+STATUSES = {"fixed", "answered", "disagree", "needs-owner"}
+CLAIM_TTL_SECONDS = 2 * 3600
+REQUEST = re.compile(r"^(\d+)-request\.json$")
+
+
+def rounds_dir(inputs):
+    return Path(inputs) / "rounds"
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+    os.replace(tmp, path)
+
+
+def read_complete_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
+def load_rounds(inputs):
+    folder = rounds_dir(inputs)
+    if not folder.is_dir():
+        return []
+    rounds = []
+    for path in folder.iterdir():
+        match = REQUEST.match(path.name)
+        if not match:
+            continue
+        number = int(match.group(1))
+        rounds.append({"round": number,
+                       "request": json.loads(path.read_text()),
+                       "response": read_complete_json(folder / f"{number}-response.json"),
+                       "claim": read_complete_json(folder / f"{number}-claim.json")})
+    return sorted(rounds, key=lambda item: item["round"])
+
+
+def pending_round(inputs):
+    return next((item for item in load_rounds(inputs) if item["response"] is None), None)
+
+
+def create_round(inputs, items, head, confirmed=None):
+    if pending_round(inputs):
+        raise ValueError("предыдущая пачка ещё без ответа")
+    if not items and not confirmed:
+        raise ValueError("пачка пустая")
+    number = max((item["round"] for item in load_rounds(inputs)), default=0) + 1
+    request = {"round": number, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+               "head": head, "items": items, "confirmed": confirmed or []}
+    write_json(rounds_dir(inputs) / f"{number}-request.json", request)
+    return number
+
+
+def claim_round(inputs, number, by, now=None):
+    now = time.time() if now is None else now
+    path = rounds_dir(inputs) / f"{number}-claim.json"
+    claim = {"by": by, "claimed_at": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"), "ts": now}
+    try:
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY), "w") as file:
+            file.write(json.dumps(claim, ensure_ascii=False))
+        return True
+    except FileExistsError:
+        current = read_complete_json(path)
+        if current and now - current.get("ts", now) < CLAIM_TTL_SECONDS:
+            return False
+        write_json(path, claim)
+        return True
+
+
+def release_round(inputs, number):
+    (rounds_dir(inputs) / f"{number}-claim.json").unlink(missing_ok=True)
+
+
+def check_response(request, response):
+    problems = []
+    asked = [item["id"] for item in request.get("items", [])]
+    answered = {}
+    for item in response.get("items", []):
+        if item.get("id") not in asked:
+            problems.append(f"{item.get('id')}: этого пункта нет в пачке")
+            continue
+        if item.get("status") not in STATUSES:
+            problems.append(f"{item['id']}: статус {item.get('status')!r}, ожидается один из {sorted(STATUSES)}")
+        if not str(item.get("text", "")).strip():
+            problems.append(f"{item['id']}: пустой ответ")
+        if item.get("status") == "fixed" and not item.get("commits"):
+            problems.append(f"{item['id']}: исправлено, но не указан коммит")
+        answered[item["id"]] = item
+    problems += [f"{item_id}: нет ответа" for item_id in asked if item_id not in answered]
+    return problems
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Пачки замечаний review-pack: ожидание и проверка ответа")
+    commands = parser.add_subparsers(dest="command", required=True)
+    pending = commands.add_parser("pending", help="напечатать пачку без ответа; код 1, если её нет")
+    pending.add_argument("--inputs", required=True)
+    pending.add_argument("--wait", type=int, default=0, help="ждать появления пачки, секунд")
+    pending.add_argument("--by", default="", help="кто берёт пачку: ветка или имя сессии")
+    release = commands.add_parser("release", help="снять захват пачки, если взявшая её сессия больше не работает")
+    release.add_argument("--inputs", required=True)
+    release.add_argument("--round", type=int, required=True)
+    check = commands.add_parser("check", help="проверить ответ на пачку")
+    check.add_argument("--inputs", required=True)
+    check.add_argument("--round", type=int, required=True)
+    args = parser.parse_args()
+
+    if args.command == "release":
+        release_round(args.inputs, args.round)
+        print(f"Пачка {args.round} свободна")
+        return 0
+
+    if args.command == "pending":
+        deadline = time.monotonic() + args.wait
+        reported = None
+        while True:
+            found = pending_round(args.inputs)
+            if found and claim_round(args.inputs, found["round"], args.by or f"pid {os.getppid()}"):
+                print(rounds_dir(args.inputs) / f"{found['round']}-request.json")
+                return 0
+            if found and reported != found["round"]:
+                claim = found["claim"] or {}
+                print(f"Пачку {found['round']} уже разбирает {claim.get('by', 'другая сессия')} с {claim.get('claimed_at', '?')}; "
+                      f"если та сессия не работает — rounds.py release --round {found['round']}", flush=True)
+                reported = found["round"]
+            if time.monotonic() >= deadline:
+                return 1
+            time.sleep(3)
+
+    folder = rounds_dir(args.inputs)
+    request_path, response_path = folder / f"{args.round}-request.json", folder / f"{args.round}-response.json"
+    if not response_path.exists():
+        print(f"Нет ответа: {response_path}")
+        return 1
+    problems = check_response(json.loads(request_path.read_text()), json.loads(response_path.read_text()))
+    print("\n".join(problems) if problems else f"Ответ на пачку {args.round} в порядке")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

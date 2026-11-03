@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Проверки</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600&family=IBM+Plex+Mono:wght@400&display=swap">
+<style>
+/* Список проверок: что ждёт тебя — сверху, по строке на проверку */
+:root {
+  --ground: #E8E9EC;
+  --panel: #FFFFFF;
+  --ink: #17191E;
+  --muted: #5A5F69;
+  --faint: #8A8F99;
+  --track: #E1E3E7;
+  --accent: #2B50C8;
+  --accent-soft: #E4EAFB;
+  --warm: #A8400C;
+  --warm-soft: #FDEEE4;
+  --chip: #F1F2F4;
+  --font: "Golos Text", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ground: #0E1013; --panel: #181B20; --ink: #E6E8EC; --muted: #A0A6B2; --faint: #6B717C; --track: #2A2E35;
+    --accent: #7C9BFF; --accent-soft: #1D2740; --warm: #FF8A5B; --warm-soft: #3A2218; --chip: #22262C; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --ground: #0E1013; --panel: #181B20; --ink: #E6E8EC; --muted: #A0A6B2; --faint: #6B717C; --track: #2A2E35;
+  --accent: #7C9BFF; --accent-soft: #1D2740; --warm: #FF8A5B; --warm-soft: #3A2218; --chip: #22262C; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 14px/1.5 var(--font); }
+main { max-width: 960px; margin: 0 auto; padding-block: 40px; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); display: flex; flex-direction: column; gap: 20px; }
+header { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.01em; }
+.muted { color: var(--muted); }
+.addr { margin-left: auto; font: 12px var(--mono); color: var(--faint); }
+.list { display: flex; flex-direction: column; gap: 10px; }
+.pack { text-decoration: none; color: var(--ink); background: var(--panel); border-radius: 12px; padding: 18px 22px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 24px; align-items: center; box-shadow: 0 1px 2px rgb(20 22 28 / .05); }
+.pack:hover { box-shadow: 0 0 0 1px var(--track), 0 4px 14px rgb(20 22 28 / .06); }
+.pack:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pack.off { opacity: .55; }
+.name { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.name b { font-size: 17px; font-weight: 600; }
+.name span { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.status { justify-self: end; font-size: 13px; font-weight: 500; padding: 4px 10px; border-radius: 999px; white-space: nowrap; color: var(--muted); }
+.status.answers { background: var(--accent-soft); color: var(--accent); }
+.status.agent { background: var(--chip); }
+.status.draft { background: var(--warm-soft); color: var(--warm); }
+.progress { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.track { flex: 1; height: 4px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.track i { display: block; height: 100%; background: var(--ink); }
+.progress span, .when { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.when { text-align: right; }
+@media (max-width: 560px) { .pack { grid-template-columns: minmax(0, 1fr); } .status, .when { justify-self: start; text-align: left; } }
+.foot { margin: 0; font-size: 13px; color: var(--muted); }
+.foot code, .empty code { font: 13px var(--mono); color: var(--ink); }
+.empty { background: var(--panel); border-radius: 12px; padding: 24px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Проверки</h1><span class="muted" id="summary"></span><span class="addr" id="addr"></span></header>
+  <section class="list" id="list" aria-live="polite"></section>
+  <p class="foot">Новая проверка появится здесь сама, когда сессия Claude запустит для неё <code>serve.py</code>. Убрать из списка — <code>serve.py --inputs &lt;пакет&gt; --forget</code>.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const plural = (n, one, few, many) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many; };
+const ago = seconds => {
+  const s = Math.max(0, Date.now() / 1000 - seconds);
+  if (s < 60) return 'только что';
+  if (s < 3600) return `${Math.floor(s / 60)} мин назад`;
+  if (s < 86400) return `${Math.floor(s / 3600)} ч назад`;
+  return Math.floor(s / 86400) === 1 ? 'вчера' : `${Math.floor(s / 86400)} дн назад`;
+};
+const status = p => p.answers ? ['answers', `Ответов ждут тебя: ${p.answers}`]
+  : p.round ? ['agent', p.round.claimed ? `Пачка ${p.round.number} у агента…` : `Пачка ${p.round.number} ждёт сессию`]
+  : p.draft ? ['draft', `К отправке: ${p.draft}`] : ['', ''];
+const when = p => p.answers && p.answered ? `ответ ${ago(p.answered)}`
+  : p.round?.created ? `отправлено ${ago(Date.parse(p.round.created) / 1000)}`
+  : p.answered ? `последний ответ ${ago(p.answered)}` : '';
+const rank = p => p.answers ? 0 : p.draft ? 1 : p.round ? 2 : 3;
+
+async function load() {
+  let packs;
+  try {
+    const response = await fetch('api/packs', { headers: { 'X-Review-Pack': '1' } });
+    packs = await response.json();
+  } catch (err) { $('summary').textContent = 'сервер не отвечает'; return; }
+  packs.sort((a, b) => rank(a) - rank(b) || (b.answered || 0) - (a.answered || 0));
+  const answers = packs.reduce((n, p) => n + p.answers, 0);
+  document.title = (answers ? `(${answers}) ` : '') + 'Проверки';
+  $('summary').textContent = `${packs.length} ${plural(packs.length, 'проверка', 'проверки', 'проверок')}${answers ? ` · ответов ждут тебя: ${answers}` : ''}`;
+  $('addr').textContent = location.host;
+  $('list').innerHTML = packs.length ? packs.map(p => {
+    const [cls, text] = status(p);
+    const pct = p.total ? Math.round(100 * Math.min(p.done, p.total) / p.total) : 0;
+    return `<a class="pack ${p.available ? '' : 'off'}" href="/p/${encodeURIComponent(p.name)}/">
+      <span class="name"><b>${esc(p.title)}</b><span>${esc([p.subtitle, p.branch].filter(Boolean).join(' · '))}${p.available ? '' : ' · страница не собрана'}</span></span>
+      <span class="status ${cls}">${esc(text)}</span>
+      <span class="progress"><span class="track"><i style="width:${pct}%"></i></span><span>${p.done} из ${p.total}</span></span>
+      <span class="when">${esc(when(p))}</span>
+    </a>`;
+  }).join('') : '<div class="empty">Проверок пока нет. Сессия Claude добавит свою командой <code>python3 build/review_pack/serve.py --inputs local/review-pack/&lt;тема&gt;</code>.</div>';
+}
+load();
+setInterval(load, 5000);
+</script>
+</body>
+</html>

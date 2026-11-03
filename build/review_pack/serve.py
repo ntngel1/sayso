@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+import argparse
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import sys
+import urllib.request
+
+import rounds
+
+MARKER_HEADER = "X-Review-Pack"
+MAX_BODY = 2 * 1024 * 1024
+DEFAULT_REGISTRY = Path(os.environ.get("REVIEW_PACK_HOME", Path.home() / ".review-pack")) / "packs.json"
+PACKS_PAGE = Path(__file__).parent / "packs_template.html"
+
+
+def load_registry(registry):
+    return rounds.read_complete_json(Path(registry)) or {}
+
+
+def register(registry, inputs):
+    packs = load_registry(registry)
+    inputs = str(Path(inputs).resolve())
+    name = next((key for key, pack in packs.items() if pack["inputs"] == inputs), None)
+    if name is None:
+        base = Path(inputs).name
+        name, suffix = base, 2
+        while name in packs:
+            name, suffix = f"{base}-{suffix}", suffix + 1
+        packs[name] = {"inputs": inputs, "registered": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        rounds.write_json(Path(registry), packs)
+    return name
+
+
+def forget(registry, inputs):
+    packs = load_registry(registry)
+    inputs = str(Path(inputs).resolve())
+    name = next((key for key, pack in packs.items() if pack["inputs"] == inputs), None)
+    if name is not None:
+        del packs[name]
+        rounds.write_json(Path(registry), packs)
+    return name
+
+
+def pack_summary(name, inputs):
+    inputs = Path(inputs)
+    meta = rounds.read_complete_json(inputs / "pack.json") or {}
+    verdicts = rounds.read_complete_json(inputs / "verdicts.json") or {}
+    history = rounds.load_rounds(inputs)
+    latest_round_of = {}
+    for item in history:
+        for asked in item["request"].get("items", []):
+            latest_round_of[asked["id"]] = item
+    answers = 0
+    for item_id, item in latest_round_of.items():
+        answered = item["response"] and any(answer.get("id") == item_id for answer in item["response"].get("items", []))
+        if answered and (verdicts.get(item_id, {}).get("reply") or {}).get("round") != item["round"]:
+            answers += 1
+    draft = sum(1 for item_id, verdict in verdicts.items()
+                if (verdict.get("v") in ("bad", "ask") and not verdict.get("sent") and item_id not in latest_round_of)
+                or ((verdict.get("reply") or {}).get("v") == "reject" and not verdict["reply"].get("sent")))
+    in_progress = next((item for item in history if item["response"] is None), None)
+    sent_at = [rounds.read_complete_json(path) for path in rounds.rounds_dir(inputs).glob("*-request.json")]
+    answered_at = [path.stat().st_mtime for path in rounds.rounds_dir(inputs).glob("*-response.json")]
+    return {
+        "name": name, "title": meta.get("title", name), "subtitle": meta.get("subtitle", ""), "branch": meta.get("branch", ""),
+        "total": meta.get("total", 0), "done": sum(1 for verdict in verdicts.values() if verdict.get("v")),
+        "answers": answers, "draft": draft,
+        "round": {"number": in_progress["round"], "claimed": bool(in_progress["claim"]),
+                  "created": in_progress["request"].get("created")} if in_progress else None,
+        "answered": max(answered_at) if answered_at else None,
+        "sent": max((request.get("created", "") for request in sent_at if request), default=None),
+        "available": (inputs / "page.html").exists(),
+    }
+
+
+def make_handler(registry, port):
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def send_body(self, status, body, content_type):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def send_json(self, status, data):
+            self.send_body(status, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+
+        def redirect(self, location):
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def trusted(self):
+            # Чужой сайт в том же браузере может слать запросы на localhost: без своего заголовка и
+            # нашего Host запрос отклоняем, иначе он подложит агенту пачку с чужими «замечаниями».
+            if self.headers.get("Host") not in allowed_hosts:
+                self.send_json(403, {"error": "неизвестный Host"})
+                return False
+            if "/api/" in self.path and self.headers.get(MARKER_HEADER) != "1":
+                self.send_json(403, {"error": f"нет заголовка {MARKER_HEADER}"})
+                return False
+            return True
+
+        def read_body(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY:
+                raise ValueError("слишком большое тело запроса")
+            return json.loads(self.rfile.read(length) or b"null")
+
+        def route(self):
+            path = self.path.split("?", 1)[0]
+            if not path.startswith("/p/"):
+                return None, None, path
+            name, slash, rest = path[3:].partition("/")
+            pack = load_registry(registry).get(name)
+            return name, Path(pack["inputs"]) if pack else None, slash + rest
+
+        def do_GET(self):
+            if not self.trusted():
+                return
+            name, inputs, rest = self.route()
+            if name is None:
+                if rest == "/api/packs":
+                    packs = load_registry(registry)
+                    self.send_json(200, [pack_summary(key, pack["inputs"]) for key, pack in packs.items()])
+                elif rest in ("/", "/index.html"):
+                    self.send_body(200, PACKS_PAGE.read_bytes(), "text/html; charset=utf-8")
+                else:
+                    self.send_json(404, {"error": "не найдено"})
+                return
+            if inputs is None:
+                self.send_json(404, {"error": f"проверки {name} нет в списке"})
+            elif rest == "":
+                self.redirect(f"/p/{name}/")
+            elif rest in ("/", "/index.html"):
+                self.send_body(200, (inputs / "page.html").read_bytes(), "text/html; charset=utf-8")
+            elif rest == "/api/state":
+                verdicts = rounds.read_complete_json(inputs / "verdicts.json") or {}
+                self.send_json(200, {"reviewPack": True, "pack": name, "verdicts": verdicts, "rounds": rounds.load_rounds(inputs)})
+            else:
+                self.send_json(404, {"error": "не найдено"})
+
+        def do_PUT(self):
+            if not self.trusted():
+                return
+            name, inputs, rest = self.route()
+            if inputs is None or rest != "/api/verdicts":
+                self.send_json(404, {"error": "не найдено"})
+                return
+            try:
+                verdicts = self.read_body()
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+                return
+            if not isinstance(verdicts, dict):
+                self.send_json(400, {"error": "ожидается объект"})
+                return
+            rounds.write_json(inputs / "verdicts.json", verdicts)
+            self.send_json(200, {"ok": True})
+
+        def do_POST(self):
+            if not self.trusted():
+                return
+            name, inputs, rest = self.route()
+            if inputs is None or rest != "/api/rounds":
+                self.send_json(404, {"error": "не найдено"})
+                return
+            try:
+                body = self.read_body() or {}
+                number = rounds.create_round(inputs, body.get("items") or [], body.get("head", ""), body.get("confirmed") or [])
+            except ValueError as error:
+                self.send_json(409, {"error": str(error)})
+                return
+            print(f"{name}: пачка {number}, замечаний {len(body.get('items') or [])}, подтверждено {len(body.get('confirmed') or [])}", flush=True)
+            self.send_json(200, {"round": number})
+
+    return Handler
+
+
+def server_alive(port):
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/api/packs", headers={MARKER_HEADER: "1"})
+    try:
+        with urllib.request.urlopen(request, timeout=1) as response:
+            return isinstance(json.loads(response.read()), list)
+    except (OSError, ValueError):
+        return False
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Общий локальный сервер проверок review-pack: оценки в файл и пачки замечаний агенту")
+    parser.add_argument("--inputs", required=True, help="каталог пакета с page.html")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--forget", action="store_true", help="убрать пакет из списка проверок")
+    parser.add_argument("--registry", default=str(DEFAULT_REGISTRY), help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.forget:
+        name = forget(args.registry, args.inputs)
+        print(f"Проверка {name} убрана из списка" if name else "Такой проверки в списке нет")
+        return 0
+    if not (Path(args.inputs) / "page.html").exists():
+        print(f"Нет {Path(args.inputs) / 'page.html'}: сначала собери страницу page.py")
+        return 1
+    name = register(args.registry, args.inputs)
+    url = f"http://127.0.0.1:{args.port}/p/{name}/"
+    if server_alive(args.port):
+        print(f"Сервер уже работает, проверка добавлена: {url}")
+        return 0
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(args.registry, args.port))
+    except OSError as error:
+        print(f"Порт {args.port} занят чем-то другим ({error}); укажи --port")
+        return 1
+    print(f"Проверка: {url}\nВсе проверки: http://127.0.0.1:{args.port}/", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+TEST_PATH = re.compile(r"(^|/)(test|src/test)/|(Spec|Test)\.scala$")
+CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
+LEVELS = {"route-test", "unit-test", "live-smoke", "none", "assumption"}
+TESTED_LEVELS = {"route-test", "unit-test"}
+RISKS = {"high", "medium", "low"}
+ASSUMPTION_STATUSES = {"confirmed", "contradicted", "unverified"}
+SOURCES = {"owner", "docs", "agent"}
+MUTATION_STATUSES = {"killed", "survived", "broken", "no-tests"}
+TITLE_LIMIT = 60
+PACK_FILES = ["tour.json", "claims.json", "assumptions.json", "decisions.json", "tests.json", "mutations.json"]
+
+
+def git(root, *args):
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout
+
+
+def read_items(path):
+    """Файл пакета: {"head": sha, "items": [...]} или устаревший голый список без привязки к коммиту."""
+    path = Path(path)
+    if not path.exists():
+        return None, None
+    data = json.loads(path.read_text())
+    if isinstance(data, list):
+        return None, data
+    return data.get("head"), data.get("items", [])
+
+
+def flow_files(flow):
+    """Файлы потока: новый формат — flows[].files (путь или путь:строки), старый — flows[].steps[].files."""
+    refs = [entry if isinstance(entry, str) else (f"{entry['path']}:{entry['lines']}" if entry.get("lines") else entry["path"])
+            for entry in flow.get("files", [])]
+    for step in flow.get("steps", []):
+        refs += [f"{file['path']}:{file['lines']}" if file.get("lines") else file["path"] for file in step.get("files", [])]
+    return refs
+
+
+def read_tour(path):
+    path = Path(path)
+    if not path.exists():
+        return None, None
+    data = json.loads(path.read_text())
+    return data.get("head"), data
+
+
+class Report:
+    def __init__(self):
+        self.errors, self.warnings = [], []
+
+    def error(self, where, message):
+        self.errors.append(f"{where}: {message}")
+
+    def warn(self, where, message):
+        self.warnings.append(f"{where}: {message}")
+
+    def text(self):
+        lines = []
+        if self.errors:
+            lines += [f"Ошибки ({len(self.errors)}):", *[f"  {line}" for line in self.errors]]
+        if self.warnings:
+            lines += [f"Предупреждения ({len(self.warnings)}):", *[f"  {line}" for line in self.warnings]]
+        return "\n".join(lines) or "Пакет в порядке"
+
+
+class Tree:
+    def __init__(self, root, head):
+        self.root, self.head, self.lengths = root, head, {}
+
+    def length(self, path):
+        if path not in self.lengths:
+            try:
+                self.lengths[path] = git(self.root, "show", f"{self.head}:{path}").count("\n") + 1
+            except subprocess.CalledProcessError:
+                self.lengths[path] = None
+        return self.lengths[path]
+
+    def check_ref(self, report, where, ref):
+        match = CODE_REF.match(str(ref))
+        path, first, last = match.group(1), match.group(2), match.group(3)
+        length = self.length(path)
+        if length is None:
+            report.error(where, f"{path} нет в проверяемом коммите")
+        elif first and int(last or first) > length:
+            report.error(where, f"{ref}: в файле всего {length} строк")
+        return path
+
+
+def require(report, where, item, fields):
+    missing = [field for field in fields if item.get(field) in (None, "", [])]
+    if missing:
+        report.error(where, f"нет полей {', '.join(missing)}")
+
+
+def check_title(report, where, item):
+    title = item.get("title")
+    if not title:
+        report.error(where, "нет короткого названия title")
+    elif len(title) > TITLE_LIMIT:
+        report.warn(where, f"название длиннее {TITLE_LIMIT} символов: «{title}»")
+
+
+def test_matcher(tests):
+    by_spec = {}
+    for spec in tests or []:
+        by_spec.setdefault(spec.get("spec"), []).extend(spec.get("tests", []))
+
+    def matches(ref):
+        spec, _, name = str(ref).partition(":")
+        candidates = by_spec.get(spec.strip())
+        if candidates is None:
+            return f"спека {spec.strip()} нет в индексе тестов"
+        name = name.strip()
+        if not any(name == test["name"] or name in f"{test.get('group', '')} {test['name']}" or test["name"] in name for test in candidates):
+            return f"в {spec.strip()} нет теста «{name}»"
+        return None
+
+    return matches
+
+
+def validate(root, inputs, base, head):
+    report = Report()
+    inputs = Path(inputs)
+    head = git(root, "rev-parse", head).strip()
+    base = git(root, "merge-base", base, head).strip()
+    tree = Tree(root, head)
+
+    loaded = {}
+    for name in PACK_FILES:
+        file_head, content = read_tour(inputs / name) if name == "tour.json" else read_items(inputs / name)
+        if content is None:
+            if name in ("tour.json", "claims.json"):
+                report.error(name, "файла нет")
+            continue
+        loaded[name] = content
+        if not file_head:
+            report.error(name, "нет поля head — непонятно, по какому коммиту сделан файл")
+            continue
+        try:
+            resolved = git(root, "rev-parse", file_head).strip()
+        except subprocess.CalledProcessError:
+            resolved = None
+        if resolved != head:
+            report.error(name, f"сделан по {file_head[:9]}, а проверяется {head[:9]}")
+        raw = json.loads((inputs / name).read_text())
+        if isinstance(raw, dict) and raw.get("dirty"):
+            report.warn(name, "сделан по рабочему дереву с незакоммиченными правками")
+
+    tour = loaded.get("tour.json") or {}
+    claims = loaded.get("claims.json") or []
+    assumptions = loaded.get("assumptions.json") or []
+    decisions = loaded.get("decisions.json") or []
+    mutations = loaded.get("mutations.json") or []
+
+    ids = {}
+    for kind, items in (("claims.json", claims), ("assumptions.json", assumptions), ("decisions.json", decisions), ("mutations.json", mutations)):
+        for item in items:
+            item_id = item.get("id")
+            if not item_id:
+                report.error(kind, "пункт без id")
+            elif item_id in ids:
+                report.error(kind, f"id {item_id} уже есть в {ids[item_id]}")
+            else:
+                ids[item_id] = kind
+
+    changed = [path for path in git(root, "diff", "--name-only", base, head).split() if not TEST_PATH.search(path)]
+    flow_ids = {flow.get("id") for flow in tour.get("flows", [])}
+    covered, step_claims = set(), set()
+    uses_steps = any(flow.get("steps") for flow in tour.get("flows", []))
+    for flow in tour.get("flows", []):
+        for ref in flow_files(flow):
+            covered.add(tree.check_ref(report, f"tour.json:{flow.get('id')}", ref))
+        for number, step in enumerate(flow.get("steps", []), 1):
+            where = f"tour.json:{flow.get('id')} шаг {number}"
+            for claim_id in step.get("claims", []):
+                step_claims.add(claim_id)
+                if ids.get(claim_id) != "claims.json":
+                    report.error(where, f"утверждения {claim_id} нет в claims.json")
+    covered |= {path for group in tour.get("mechanical", []) for path in group.get("files", [])}
+    declared = set(tour.get("uncovered", []))
+    for path in changed:
+        if path not in covered and path not in declared:
+            report.error("tour.json", f"{path} изменён, но не попал ни в поток, ни в механику")
+    for path in declared:
+        report.warn("tour.json", f"{path} картограф сам отметил как непокрытый")
+
+    matches = test_matcher(loaded.get("tests.json"))
+    for claim in claims:
+        where = f"claims.json:{claim.get('id')}"
+        require(report, where, claim, ["claim", "flow", "code", "evidence", "risk"])
+        check_title(report, where, claim)
+        if claim.get("flow") and claim["flow"] not in flow_ids:
+            report.error(where, f"потока {claim['flow']} нет в tour.json")
+        if claim.get("risk") and claim["risk"] not in RISKS:
+            report.error(where, f"риск {claim['risk']!r}")
+        evidence = claim.get("evidence") or {}
+        level = evidence.get("level")
+        if level not in LEVELS:
+            report.error(where, f"уровень доказательства {level!r}")
+        if level in TESTED_LEVELS:
+            if not evidence.get("refs"):
+                report.error(where, f"уровень {level}, но не назван ни один тест")
+            for ref in evidence.get("refs", []):
+                problem = matches(ref)
+                if problem:
+                    report.error(where, problem)
+            if evidence.get("checked") is False:
+                report.warn(where, "тест подобран по названию, тело не открывали")
+        for linked in claim.get("assumptions", []):
+            if ids.get(linked) != "assumptions.json":
+                report.error(where, f"допущения {linked} нет в assumptions.json")
+        for ref in claim.get("code", []):
+            tree.check_ref(report, where, ref)
+        if uses_steps and claim.get("id") and claim["id"] not in step_claims:
+            report.warn(where, "не упомянуто ни в одном шаге потоков")
+
+    for assumption in assumptions:
+        where = f"assumptions.json:{assumption.get('id')}"
+        require(report, where, assumption, ["assumption", "system", "status", "severity", "code"])
+        check_title(report, where, assumption)
+        if assumption.get("status") not in ASSUMPTION_STATUSES:
+            report.error(where, f"статус {assumption.get('status')!r}")
+        if assumption.get("severity") not in RISKS:
+            report.error(where, f"важность {assumption.get('severity')!r}")
+        for ref in assumption.get("code", []):
+            tree.check_ref(report, where, ref)
+
+    for decision in decisions:
+        where = f"decisions.json:{decision.get('id')}"
+        require(report, where, decision, ["decision", "source", "code"])
+        check_title(report, where, decision)
+        if decision.get("source") not in SOURCES:
+            report.error(where, f"источник {decision.get('source')!r}")
+        if decision.get("source") == "owner" and not decision.get("source_ref"):
+            report.error(where, "«решил владелец» без ссылки на его слова (source_ref)")
+        for linked in decision.get("claims", []):
+            if ids.get(linked) != "claims.json":
+                report.error(where, f"утверждения {linked} нет в claims.json")
+        for linked in decision.get("assumptions", []):
+            if ids.get(linked) != "assumptions.json":
+                report.error(where, f"допущения {linked} нет в assumptions.json")
+        for ref in decision.get("code", []):
+            tree.check_ref(report, where, ref)
+
+    for mutation in mutations:
+        where = f"mutations.json:{mutation.get('id')}"
+        if mutation.get("status") not in MUTATION_STATUSES:
+            report.error(where, f"статус {mutation.get('status')!r}")
+        if not mutation.get("claims"):
+            report.warn(where, "не связана ни с одним утверждением (поле claims)")
+        for linked in mutation.get("claims", []):
+            if ids.get(linked) != "claims.json":
+                report.error(where, f"утверждения {linked} нет в claims.json")
+        tree.check_ref(report, where, mutation.get("file", ""))
+
+    return report
+
+
+def stale_items(root, inputs, since, to="HEAD"):
+    changed = set(git(root, "diff", "--name-only", since, to).split())
+    stale = []
+    for name in ("claims.json", "assumptions.json", "decisions.json"):
+        _, items = read_items(Path(inputs) / name)
+        for item in items or []:
+            touched = sorted({CODE_REF.match(str(ref)).group(1) for ref in item.get("code", [])} & changed)
+            if touched:
+                stale.append({"id": item.get("id"), "title": item.get("title") or "", "files": touched})
+    return stale
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Проверка пакета review-pack перед сборкой страницы")
+    commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("check", help="проверить файлы пакета против проверяемого коммита")
+    check.add_argument("--inputs", required=True)
+    check.add_argument("--base", default="origin/master")
+    check.add_argument("--head", default="HEAD")
+    stale = commands.add_parser("stale", help="пункты, чей код изменился после разбора")
+    stale.add_argument("--inputs", required=True)
+    stale.add_argument("--since", help="коммит, по которому собран пакет; по умолчанию head из pack.json")
+    stale.add_argument("--to", default="HEAD")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[2]
+
+    if args.command == "check":
+        report = validate(root, args.inputs, args.base, args.head)
+        print(report.text())
+        return 1 if report.errors else 0
+
+    since = args.since or (json.loads((Path(args.inputs) / "pack.json").read_text()) if (Path(args.inputs) / "pack.json").exists() else {}).get("head")
+    if not since:
+        print("Не знаю, по какому коммиту собран пакет: укажи --since")
+        return 1
+    items = stale_items(root, args.inputs, since, args.to)
+    for item in items:
+        print(f"{item['id']}: {item['title']} — {', '.join(item['files'])}")
+    print(f"Устарело пунктов: {len(items)}" if items else "Код пунктов после разбора не менялся")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
