@@ -54,6 +54,14 @@ def option_at(item, choice, options):
 
 
 def signature(kind, item, verdict, alternatives_of):
+    signed = chosen_signature(kind, item, verdict, alternatives_of)
+    if signed is None or not verdict.get("clarify") or "note" not in signed:
+        return signed
+    note = signed.pop("note")
+    return {**signed, "provisional": True, "question": note}
+
+
+def chosen_signature(kind, item, verdict, alternatives_of):
     choice, note = verdict.get("choice"), (verdict.get("note") or "").strip()
     if verdict.get("v") not in ("ok", "bad") or choice == "ask":
         return None
@@ -122,7 +130,8 @@ def main(argv=None, prog=None):
     for line in skipped:
         print(f"Пропущено: {line}")
     approved = sum(1 for entry in entries if entry.get("verdict") == "approved" or "chosen" in entry)
-    print(f"Подписей: {len(entries)}, из них утверждено или выбрано: {approved}; файл {out}")
+    provisional = sum(1 for entry in entries if entry.get("provisional"))
+    print(f"Подписей: {len(entries)}, из них утверждено или выбрано: {approved}, предварительных: {provisional}; файл {out}")
     return 0
 
 

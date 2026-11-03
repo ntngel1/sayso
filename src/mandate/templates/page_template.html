@@ -95,6 +95,7 @@ button { font: inherit; color: inherit; }
 .note-box textarea.bad { border-color: var(--bad); }
 .note-box textarea.ask { border-color: var(--accent); }
 .note-box textarea.ok { border-color: var(--line); }
+.note-box .clarify { display: flex; align-items: center; gap: 6px; color: var(--ink); }
 .mono { font-family: var(--font-mono); }
 .push { margin-left: auto; }
 
@@ -411,6 +412,8 @@ const markOf = id => {
   if (reply) return reply.v === 'accept' ? 'ok' : 'bad';
   return vOf(id);
 };
+const canClarify = id => !!DATA.draft && !answerOf(id) && ['ok', 'bad'].includes(vOf(id)) && verdicts[id].choice !== 'own';
+const provisional = id => canClarify(id) && !!verdicts[id].clarify;
 const regroup = () => entries.forEach(e => { e.group = answerPending(e.id) ? 0 : e.base + 1; });
 regroup();
 const titleOf = e => e.title || e.text;
@@ -471,7 +474,7 @@ const filterLabel = () => [
 const clearFilters = () => { filter.group = null; filter.flow = null; filter.module = null; };
 const counts = () => {
   const n = k => counted.filter(e => vOf(e.id) === k).length;
-  return { done: counted.filter(e => reviewed(e.id)).length, total: counted.length, bad: n('bad'), ask: n('ask') };
+  return { done: counted.filter(e => reviewed(e.id)).length, total: counted.length, bad: n('bad'), ask: n('ask'), provisional: counted.filter(e => provisional(e.id)).length };
 };
 
 const draftItems = () => entries.filter(e => {
@@ -777,10 +780,11 @@ function noteHtml(e) {
   }
   const v = verdicts[e.id] || {};
   if (DATA.draft ? !v.v : v.v !== 'bad' && v.v !== 'ask') return '';
-  const label = v.choice === 'own' ? 'Как должно быть' : v.v === 'ask' ? 'Вопрос агенту'
-    : DATA.draft ? 'Комментарий к подписи (необязательно)' : e.kind === 'decision' ? 'Уточнение' : 'Что не так';
+  const label = v.choice === 'own' ? 'Как должно быть' : v.v === 'ask' ? 'Вопрос агенту' : !DATA.draft ? (e.kind === 'decision' ? 'Уточнение' : 'Что не так')
+    : provisional(e.id) ? 'Вопрос продукту' : 'Комментарий к подписи (необязательно)';
   const placeholder = v.v === 'ok' ? 'Уйдёт в approvals.yaml вместе с подписью; исполнитель обязан его учесть' : 'Попадёт в замечания агенту';
-  return `<div class="note-box"><label for="note">${label}</label><textarea id="note" class="${v.v}" data-note="${esc(e.id)}" placeholder="${placeholder}">${esc(v.note || '')}</textarea></div>`;
+  const clarify = canClarify(e.id) ? `<label class="clarify"><input type="checkbox" data-clarify="${esc(e.id)}"${v.clarify ? ' checked' : ''}>Уточнить у продукта — текст выше станет вопросом в пачке</label>` : '';
+  return `<div class="note-box"><label for="note">${label}</label><textarea id="note" class="${v.v}" data-note="${esc(e.id)}" placeholder="${placeholder}">${esc(v.note || '')}</textarea>${clarify}</div>`;
 }
 const needsNote = e => answerOf(e.id) ? replyOf(e.id)?.v === 'reject' : ['bad', 'ask'].includes(vOf(e.id));
 
@@ -826,7 +830,7 @@ function termBar() {
   const c = counts();
   const fl = filterLabel();
   $('bar').innerHTML = `${backHtml('term')}<b>review</b><span>${esc(PAGE_TITLE)} ${DATA.head.slice(0, 7)}</span><span>${esc(PAGE_SUB)}</span>${fl ? `<span>фильтр: ${esc(fl)}</span>` : ''}
-    <span class="push">${c.done}/${c.total}</span><span class="t-bad">ошибок ${c.bad}</span><span class="t-ask">вопросов ${c.ask}</span>${batchHtml({ send: 't-batch', wait: 't-batch wait' })}${modeSwitch()}`;
+    <span class="push">${c.done}/${c.total}</span><span class="t-bad">ошибок ${c.bad}</span><span class="t-ask">вопросов ${c.ask}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}${batchHtml({ send: 't-batch', wait: 't-batch wait' })}${modeSwitch()}`;
 }
 
 function termNav(visible) {
@@ -836,7 +840,7 @@ function termNav(visible) {
     const all = entries.filter(e => e.group === k);
     return `<div class="t-head">── ${g.name.toLowerCase()} ${all.filter(e => reviewed(e.id)).length}/${all.length} ──</div>` + list.map(e => {
       const v = markOf(e.id);
-      const mark = e.id === currentId ? '›' : { ok: '✓', bad: '✗', ask: '?', answer: '»', wait: '…' }[v] || (e.tier === 0 ? '!' : ' ');
+      const mark = e.id === currentId ? '›' : (provisional(e.id) ? '?' : '') + ({ ok: '✓', bad: '✗', ask: '?', answer: '»', wait: '…' }[v] || (e.tier === 0 ? '!' : ' '));
       const cls = e.id === currentId ? 'current' : v === 'answer' ? 'ans' : v === 'ok' || v === 'wait' ? 'done' : (v === 'bad' || (!v && e.tier === 0)) ? 'bad' : '';
       return `<button type="button" class="t-row ${cls}" data-item="${esc(e.id)}" title="${esc(e.text)}">${mark} ${esc(e.id.padEnd(4))}${esc(titleOf(e).toLowerCase())}</button>`;
     }).join('');
@@ -862,7 +866,7 @@ function termDetail(e) {
 function codeBar() {
   const c = counts();
   $('bar').innerHTML = `${backHtml('code')}<b>${esc(PAGE_TITLE)}</b><span class="mono">${DATA.head.slice(0, 7)}</span>
-    <span class="push">${c.done} / ${c.total}</span>
+    <span class="push">${c.done} / ${c.total}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}
     ${batchHtml({ send: 'c-send', wait: 'c-wait' })}${modeSwitch()}`;
 }
 
@@ -928,7 +932,7 @@ function choose(key) {
     return;
   }
   if (pressed(e, o)) delete verdicts[e.id];
-  else verdicts[e.id] = { note: verdicts[e.id]?.note || '', v: o.v, choice: o.key, choiceText: o.title };
+  else verdicts[e.id] = { note: verdicts[e.id]?.note || '', clarify: !!verdicts[e.id]?.clarify, v: o.v, choice: o.key, choiceText: o.title };
   saveVerdicts();
   if (verdicts[e.id]?.v === 'ok') { nextUnreviewed(); return; }
   refreshQueue();
@@ -1035,7 +1039,9 @@ document.addEventListener('click', e => {
   if (hit('[data-clear]')) { clearFilters(); refreshQueue(); }
 });
 document.addEventListener('change', e => {
-  if (e.target.id === 'attach-confirmed') { attachConfirmed = e.target.checked; renderDispatch(); }
+  if (e.target.id === 'attach-confirmed') { attachConfirmed = e.target.checked; renderDispatch(); return; }
+  const id = e.target.dataset?.clarify;
+  if (id && verdicts[id]) { verdicts[id].clarify = e.target.checked; saveVerdicts(); refreshQueue(); }
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'p-q') { paletteIndex = 0; renderPalette(); return; }

@@ -8,7 +8,7 @@ import unittest
 
 import yaml
 
-from mandate import approvals, draft_pack, rounds, validate
+from mandate import approvals, draft_pack, questions, rounds, validate
 
 GUARD = Path(__file__).parent.parent / "plugin" / "hooks" / "guard_approvals.py"
 NOW = datetime(2026, 11, 4, 12, 30, 45)
@@ -302,6 +302,49 @@ class ApproveTests(DraftFixture):
 
         self.assertEqual([entry["id"] for entry in yaml.safe_load(out.read_text())], ["S-1-1"])
         self.assertEqual(yaml.safe_load(out.read_text())[0], yaml.safe_load(first)[0])
+
+
+    def test_clarify_makes_provisional_signature_with_question_instead_of_note(self):
+        signed = self.decision({"v": "ok", "choice": "keep", "note": "можно ли после сеанса?", "clarify": True})
+
+        self.assertEqual((signed["chosen"], signed["provisional"], signed["question"]), ("b", True, "можно ли после сеанса?"))
+        self.assertNotIn("note", signed)
+
+    def test_own_decision_ignores_clarify(self):
+        signed = self.decision({"v": "bad", "choice": "own", "note": "до начала сеанса", "clarify": True})
+
+        self.assertNotIn("provisional", signed)
+
+
+class QuestionsTests(DraftFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.convert()
+
+    def approve(self, verdicts):
+        rounds.write_json(self.pack / "verdicts.json", verdicts)
+        approvals.main(["--pack", str(self.pack), "--draft", str(self.draft), "--by", "kirill"])
+
+    def test_provisional_signatures_become_questions_with_chosen_option(self):
+        self.approve({"S-1-1": {"v": "ok", "choice": "ok", "note": "200 или 204?", "clarify": True},
+                      "S-1-2": {"v": "ok", "choice": "ok", "note": "пусть так"},
+                      "D-1-1": {"v": "ok", "choice": "keep", "note": "пять минут хватит?", "clarify": True}})
+        out = self.root / "questions.md"
+
+        questions.main(["--draft", str(self.draft), "--out", str(out)])
+
+        self.assertEqual(out.read_text(), "# Вопросы продукту: KO-1 — Админ возвращает продажу\n\n"
+                                          "- **S-1-1 Админ возвращает продажу** — выбрано: approved; вопрос: 200 или 204?\n"
+                                          "- **D-1-1 Граница возврата** — выбрано: b: пять минут; вопрос: пять минут хватит?\n")
+
+    def test_without_provisional_signatures_there_are_no_questions(self):
+        self.approve({"S-1-1": {"v": "ok", "choice": "ok"}})
+        out = self.root / "questions.md"
+
+        questions.main(["--draft", str(self.draft), "--out", str(out)])
+
+        self.assertFalse(out.exists())
 
 
 class GuardHookTests(unittest.TestCase):
