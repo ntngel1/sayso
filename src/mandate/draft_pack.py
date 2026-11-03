@@ -83,6 +83,32 @@ def scenario_note(scenario, by_id):
     return text[:1].upper() + text[1:] + "."
 
 
+def titled(item_id, by_id):
+    title = by_id.get(item_id, {}).get("title")
+    return f"{item_id} «{title}»" if title else item_id
+
+
+def scenario_facts(scenario, by_id, negatives):
+    """Факты сценария строками таблицы; `refs` — id пунктов, которые страница делает ссылками."""
+    origin = ORIGIN_WORDS.get(scenario.get("origin"), scenario.get("origin") or "")
+    rebase = scenario.get("rebase") or {}
+    tests = [test.get("name") if isinstance(test, dict) else str(test) for test in scenario.get("tests") or []]
+    pair, pair_refs = "", []
+    if scenario.get("negative_of"):
+        pair, pair_refs = f"негативный сценарий к {titled(scenario['negative_of'], by_id)}", [scenario["negative_of"]]
+    elif negatives:
+        pair, pair_refs = f"негативные сценарии: {' · '.join(titled(n, by_id) for n in negatives)}", negatives
+    rows = [
+        ("Вид", KIND_WORDS.get(scenario.get("kind"), scenario.get("kind") or ""), []),
+        ("Источник", " · ".join(part for part in (SOURCE_WORDS.get(scenario.get("source"), scenario.get("source") or ""), origin) if part), []),
+        ("Пара", pair, pair_refs),
+        ("Развилки", " · ".join(scenario.get("decisions") or []), list(scenario.get("decisions") or [])),
+        ("Ребейз", " — ".join(part for part in (PROPOSAL_WORDS.get(rebase.get("proposal"), rebase.get("proposal") or ""), approvals.flat(rebase.get("why"))) if part), []),
+        ("Тесты", "; ".join(tests), []),
+    ]
+    return [{"label": label, "text": text, **({"refs": refs} if refs else {})} for label, text, refs in rows if text]
+
+
 def flows_of(scenarios, groups, default_repo):
     """Потоки — по разделам scenarios.yaml; без разделов — по репозиторию и виду сценария."""
     names = {}
@@ -100,6 +126,11 @@ def convert(draft, head):
     repos = draft["change"].get("repos") or ["online"]
     flow_by_scenario, flows = flows_of(scenarios, draft.get("groups", {}), repos[0])
 
+    negatives = {}
+    for scenario in scenarios:
+        if scenario.get("negative_of"):
+            negatives.setdefault(scenario["negative_of"], []).append(scenario["id"])
+
     claims = []
     for scenario in scenarios:
         linked = unique(a for d in scenario.get("decisions") or [] for a in decision_assumptions.get(d, []))
@@ -109,7 +140,8 @@ def convert(draft, head):
             "claim": f"Дано {approvals.flat(scenario.get('given'))} / Когда {approvals.flat(scenario.get('when'))} / Тогда {approvals.flat(scenario.get('then'))}",
             **{key: approvals.flat(scenario.get(key)) for key in ("given", "when", "then")},
             "code": code, "evidence": {"level": "none", "refs": []}, "risk": scenario.get("risk"),
-            "assumptions": linked, "note": scenario_note(scenario, by_id), "hash": approvals.item_hash("scenario", scenario)})
+            "assumptions": linked, "note": scenario_note(scenario, by_id),
+            "facts": scenario_facts(scenario, by_id, negatives.get(scenario["id"], [])), "hash": approvals.item_hash("scenario", scenario)})
 
     decision_items = []
     for decision in decisions:

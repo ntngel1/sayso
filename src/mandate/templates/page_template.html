@@ -213,6 +213,7 @@ button { font: inherit; color: inherit; }
 .f-desc { margin: 0; font-size: 16px; line-height: 1.6; color: var(--ink); opacity: .82; }
 .gwt { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 4px 12px; }
 .gwt .gwt-lbl { color: var(--muted); }
+.gwt.s-facts { grid-template-columns: 80px minmax(0, 1fr); }
 .f-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px 20px; }
 .f-fact { display: flex; flex-direction: column; gap: 4px; font-size: 14.5px; line-height: 1.55; min-width: 0; }
 .f-fact .lbl { font-size: 12px; font-weight: 600; color: var(--muted); }
@@ -432,6 +433,18 @@ function descHtml(e, cls, render) {
   const c = DATA.draft && e.claim?.given ? e.claim : null;
   if (c) return `<div class="${cls} gwt">${GWT.map(([key, label]) => `<span class="gwt-lbl">${label}</span><span>${richText(c[key])}</span>`).join('')}</div>`;
   return descOf(e) ? `<p class="${cls}">${render(descOf(e))}</p>` : '';
+}
+const escapeRe = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function withRefs(text, refs, render) {
+  const known = (refs || []).filter(id => entryById[id]).sort((a, b) => b.length - a.length);
+  if (!known.length) return render(text);
+  const parts = text.split(new RegExp(`(${known.map(escapeRe).join('|')})(?![\\w-])`));
+  return parts.map((part, n) => n % 2 ? `<button type="button" class="linkish" data-ref="${esc(part)}">${esc(part)}</button>` : render(part)).join('');
+}
+function scenarioFactsHtml(e, cls, render) {
+  const facts = DATA.draft ? e.claim?.facts : null;
+  if (!facts?.length) return '';
+  return `<div class="${cls} gwt s-facts">${facts.map(f => `<span class="gwt-lbl">${esc(f.label)}</span><span>${withRefs(f.text, f.refs, render)}</span>`).join('')}</div>`;
 }
 const glyphClass = e => e.kind === 'decision' && e.base === 0 ? 'gd' : 'g' + e.tier;
 
@@ -710,7 +723,7 @@ function paragraphs(e) {
     const weak = ['none', 'assumption'].includes(c.evidence?.level);
     if (!DATA.draft) out.push({ label: EVIDENCE[c.evidence?.level] || c.evidence?.level, text: refs.length ? refs.join('; ') : 'Теста на это нет.', alarm: weak && c.risk === 'high' });
     else if (refs.length) out.push({ label: 'Существующие тесты', text: refs.join('; ') });
-    if (c.note) out.push({ label: DATA.draft ? 'О сценарии' : 'Что смущает', text: c.note });
+    if (c.note && !(DATA.draft && c.facts?.length)) out.push({ label: DATA.draft ? 'О сценарии' : 'Что смущает', text: c.note });
   }
   if (e.mutation) {
     const m = e.mutation;
@@ -825,6 +838,7 @@ function focusDetail(e) {
       ${descHtml(e, 'f-desc', richText)}
     </header>
     ${factsHtml(e)}
+    ${scenarioFactsHtml(e, 'f-desc', richText)}
     ${threadHtml(e)}
     ${shown ? `<div class="f-code"><pre class="code">${codeLines(shown) || ''}</pre>
       <div class="f-code-links"><a href="${esc(codeHref(shown.ref))}" target="_blank" rel="noopener">${esc(refLabel(shown.ref).file + refLabel(shown.ref).line)}</a>${others.length ? ` · ещё: ${others.join(', ')}` : ''}</div></div>` : ''}
@@ -863,6 +877,7 @@ function termDetail(e) {
     <h1>${esc(titleOf(e))}</h1>
     ${descHtml(e, 't-desc', esc)}
     ${paragraphsHtml(e, true)}
+    ${scenarioFactsHtml(e, 't-desc', esc)}
     ${threadHtml(e)}
     ${boxes}
     <div class="t-options" role="group" aria-label="Ответ"><div class="t-q">${answerOf(e.id) ? 'ответ принят?' : e.kind === 'decision' ? 'как должно быть?' : 'верно?'}</div>${optionButtons(e, 't-opt', (o, n) => `[${n}] ${esc(o.title.toLowerCase())}`)}</div>
@@ -899,6 +914,7 @@ function codeDetail(e) {
       <h1>${esc(titleOf(e))}</h1>
       ${descHtml(e, 'c-desc', richText)}
       ${paragraphsHtml(e)}
+      ${scenarioFactsHtml(e, 'c-desc', richText)}
       ${threadHtml(e)}
       <div class="c-options" role="group" aria-label="Ответ">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${esc(o.title)}`)}</div>
       ${noteHtml(e)}
@@ -1044,6 +1060,7 @@ document.addEventListener('click', e => {
   if ((el = hit('[data-setmode]'))) { if (el.dataset.setmode !== mode) setMode(el.dataset.setmode); return; }
   if ((el = hit('[data-choose]'))) { choose(el.dataset.choose); return; }
   if ((el = hit('[data-codetab]'))) { codeTab = Number(el.dataset.codetab); refreshQueue(); return; }
+  if ((el = hit('[data-ref]'))) { openEntry(el.dataset.ref); return; }
   if ((el = hit('[data-item]'))) { selectEntry(el.dataset.item); return; }
   if (hit('[data-clear]')) { clearFilters(); refreshQueue(); }
 });

@@ -126,6 +126,35 @@ class DraftPackTests(DraftFixture):
         scenario = approvals.load_draft(self.draft)["scenario"][0]
         self.assertEqual(claim["hash"], approvals.item_hash("scenario", {key: value for key, value in scenario.items() if key != "rebase"}))
 
+    def test_facts_of_negative_scenario_link_positive_one_in_order(self):
+        facts = self.items(self.convert(), "claims.json")["S-1-2"]["facts"]
+
+        self.assertEqual(facts, [
+            {"label": "Вид", "text": "существующее поведение, обязано сохраниться"},
+            {"label": "Источник", "text": "предложение агента · нашёл один черновик из двух"},
+            {"label": "Пара", "text": "негативный сценарий к S-1-1 «Админ возвращает продажу»", "refs": ["S-1-1"]},
+            {"label": "Тесты", "text": "RefundSpec: отклоняет без права"}])
+
+    def test_facts_of_positive_scenario_list_its_negative_siblings(self):
+        third = SCENARIOS.replace("S-1-2", "S-1-3").replace("Возврат без права отклонён", "Возврат чужой продажи отклонён").split("# Старые пути\n")[1]
+        (self.draft / "scenarios.yaml").write_text(SCENARIOS + third)
+
+        facts = self.items(self.convert(), "claims.json")["S-1-1"]["facts"]
+
+        self.assertEqual([fact["label"] for fact in facts], ["Вид", "Источник", "Пара", "Развилки"])
+        self.assertEqual(facts[2], {"label": "Пара", "text": "негативные сценарии: S-1-2 «Возврат без права отклонён» · S-1-3 «Возврат чужой продажи отклонён»",
+                                    "refs": ["S-1-2", "S-1-3"]})
+        self.assertEqual(facts[3], {"label": "Развилки", "text": "D-1-1", "refs": ["D-1-1"]})
+
+    def test_facts_show_rebase_proposal_with_reason(self):
+        text = SCENARIOS.replace("  source: jira\n", "  source: rebase\n  rebase: {proposal: change, why: появился бар}\n")
+        (self.draft / "scenarios.yaml").write_text(text)
+
+        facts = {fact["label"]: fact["text"] for fact in self.items(self.convert(), "claims.json")["S-1-1"]["facts"]}
+
+        self.assertEqual(facts["Источник"], "из проверки ребейза")
+        self.assertEqual(facts["Ребейз"], "изменить формулировку — появился бар")
+
     def test_flows_follow_scenario_sections(self):
         files = self.convert()
 
