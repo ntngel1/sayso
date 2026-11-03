@@ -94,6 +94,7 @@ button { font: inherit; color: inherit; }
 .note-box textarea { font: inherit; font-size: 14px; width: 100%; min-height: 64px; border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; resize: vertical; color: var(--ink); background: var(--panel); }
 .note-box textarea.bad { border-color: var(--bad); }
 .note-box textarea.ask { border-color: var(--accent); }
+.note-box textarea.ok { border-color: var(--line); }
 .mono { font-family: var(--font-mono); }
 .push { margin-left: auto; }
 
@@ -775,9 +776,11 @@ function noteHtml(e) {
     return `<div class="note-box"><label for="note">Что не так в ответе</label><textarea id="note" class="bad" data-note-reply="${esc(e.id)}" placeholder="Уйдёт в следующую пачку">${esc(reply.note || '')}</textarea></div>`;
   }
   const v = verdicts[e.id] || {};
-  if (v.v !== 'bad' && v.v !== 'ask') return '';
-  const label = v.choice === 'own' ? 'Как должно быть' : v.v === 'bad' ? (e.kind === 'decision' ? 'Уточнение' : 'Что не так') : 'Вопрос агенту';
-  return `<div class="note-box"><label for="note">${label}</label><textarea id="note" class="${v.v}" data-note="${esc(e.id)}" placeholder="Попадёт в замечания агенту">${esc(v.note || '')}</textarea></div>`;
+  if (DATA.draft ? !v.v : v.v !== 'bad' && v.v !== 'ask') return '';
+  const label = v.choice === 'own' ? 'Как должно быть' : v.v === 'ask' ? 'Вопрос агенту'
+    : DATA.draft ? 'Комментарий к подписи (необязательно)' : e.kind === 'decision' ? 'Уточнение' : 'Что не так';
+  const placeholder = v.v === 'ok' ? 'Уйдёт в approvals.yaml вместе с подписью; исполнитель обязан его учесть' : 'Попадёт в замечания агенту';
+  return `<div class="note-box"><label for="note">${label}</label><textarea id="note" class="${v.v}" data-note="${esc(e.id)}" placeholder="${placeholder}">${esc(v.note || '')}</textarea></div>`;
 }
 const needsNote = e => answerOf(e.id) ? replyOf(e.id)?.v === 'reject' : ['bad', 'ask'].includes(vOf(e.id));
 

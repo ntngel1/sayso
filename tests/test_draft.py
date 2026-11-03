@@ -235,6 +235,16 @@ class ApproveTests(DraftFixture):
 
         self.assertEqual((signed["chosen"], signed["chosen_via"]), ("b", "recommendation"))
 
+    def test_accepted_recommendation_keeps_owner_comment(self):
+        signed = self.decision({"v": "ok", "choice": "keep", "note": "  только для кассы UCS  "})
+
+        self.assertEqual((signed["chosen"], signed["chosen_via"], signed["note"]), ("b", "recommendation", "только для кассы UCS"))
+
+    def test_empty_comment_on_accepted_recommendation_is_omitted(self):
+        for choice in ("keep", "opt1"):
+            with self.subTest(choice=choice):
+                self.assertNotIn("note", self.decision({"v": "ok", "choice": choice, "note": ""}))
+
     def test_alternative_maps_to_option_id_skipping_recommendation(self):
         signed = self.decision({"v": "bad", "choice": "alt1", "choiceText": "всегда — касса может отказать", "note": "так проще"})
 
