@@ -211,6 +211,8 @@ button { font: inherit; color: inherit; }
 .f-meta .id { font-family: var(--fm); color: var(--ink); }
 .f-meta .mono { font-family: var(--fm); }
 .f-desc { margin: 0; font-size: 16px; line-height: 1.6; color: var(--ink); opacity: .82; }
+.gwt { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 4px 12px; }
+.gwt .gwt-lbl { color: var(--muted); }
 .f-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px 20px; }
 .f-fact { display: flex; flex-direction: column; gap: 4px; font-size: 14.5px; line-height: 1.55; min-width: 0; }
 .f-fact .lbl { font-size: 12px; font-weight: 600; color: var(--muted); }
@@ -425,6 +427,12 @@ const kindHot = e => (e.kind === 'decision' && e.base === 0) || e.tier === 0;
 const flowLabel = e => { const names = e.flows.map(f => flowTitle[f]).filter(Boolean); return names.length ? names[0] + (names.length > 1 ? ` +${names.length - 1}` : '') : ''; };
 const IDENT = /\b([a-z][a-z0-9]*[A-Z][A-Za-z0-9]*|[a-z0-9]+(?:_[a-z0-9]+)+)\b/g;
 const richText = text => esc(text).replace(IDENT, '<code>$1</code>');
+const GWT = [['given', 'Дано'], ['when', 'Когда'], ['then', 'Тогда']];
+function descHtml(e, cls, render) {
+  const c = DATA.draft && e.claim?.given ? e.claim : null;
+  if (c) return `<div class="${cls} gwt">${GWT.map(([key, label]) => `<span class="gwt-lbl">${label}</span><span>${richText(c[key])}</span>`).join('')}</div>`;
+  return descOf(e) ? `<p class="${cls}">${render(descOf(e))}</p>` : '';
+}
 const glyphClass = e => e.kind === 'decision' && e.base === 0 ? 'gd' : 'g' + e.tier;
 
 function optionsOf(e) {
@@ -814,7 +822,7 @@ function focusDetail(e) {
   $('detail').innerHTML = `<header class="f-head">
       <div class="f-meta"><span class="id">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${fl ? `<span title="${esc(e.flows.map(f => flowTitle[f]).join('; '))}">${esc(fl)}</span>` : ''}${e.modules.length ? `<span class="mono">${esc(e.modules.join(', '))}</span>` : ''}</div>
       <h1>${esc(titleOf(e))}</h1>
-      ${descOf(e) ? `<p class="f-desc">${richText(descOf(e))}</p>` : ''}
+      ${descHtml(e, 'f-desc', richText)}
     </header>
     ${factsHtml(e)}
     ${threadHtml(e)}
@@ -853,7 +861,7 @@ function termDetail(e) {
   const boxes = ex.map(x => { const r = refLabel(x.ref); return `<div class="t-code"><div class="t-code-head">── <a href="${esc(codeHref(x.ref))}" target="_blank" rel="noopener">${esc(r.file + r.line)}</a> ──</div><pre class="code">${codeLines(x)}</pre></div>`; }).join('');
   $('detail').innerHTML = `<div class="t-meta">${esc(meta)}</div>
     <h1>${esc(titleOf(e))}</h1>
-    ${descOf(e) ? `<p class="t-desc">${esc(descOf(e))}</p>` : ''}
+    ${descHtml(e, 't-desc', esc)}
     ${paragraphsHtml(e, true)}
     ${threadHtml(e)}
     ${boxes}
@@ -889,7 +897,7 @@ function codeDetail(e) {
   $('detail').innerHTML = `<div class="c-side-body">
       <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
       <h1>${esc(titleOf(e))}</h1>
-      ${descOf(e) ? `<p class="c-desc">${richText(descOf(e))}</p>` : ''}
+      ${descHtml(e, 'c-desc', richText)}
       ${paragraphsHtml(e)}
       ${threadHtml(e)}
       <div class="c-options" role="group" aria-label="Ответ">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${esc(o.title)}`)}</div>

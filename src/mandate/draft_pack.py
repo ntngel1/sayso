@@ -107,6 +107,7 @@ def convert(draft, head):
         claims.append({
             "id": scenario["id"], "title": scenario.get("title"), "flow": flow_by_scenario[scenario["id"]],
             "claim": f"Дано {approvals.flat(scenario.get('given'))} / Когда {approvals.flat(scenario.get('when'))} / Тогда {approvals.flat(scenario.get('then'))}",
+            **{key: approvals.flat(scenario.get(key)) for key in ("given", "when", "then")},
             "code": code, "evidence": {"level": "none", "refs": []}, "risk": scenario.get("risk"),
             "assumptions": linked, "note": scenario_note(scenario, by_id), "hash": approvals.item_hash("scenario", scenario)})
 

@@ -95,6 +95,11 @@ class DraftFixture(unittest.TestCase):
 
 class DraftPackTests(DraftFixture):
 
+    def test_scenario_keeps_given_when_then_as_separate_fields(self):
+        claim = self.items(self.convert(), "claims.json")["S-1-1"]
+
+        self.assertEqual((claim["given"], claim["when"], claim["then"]), ("продажа оплачена", "админ вызывает возврат", "ответ 200, продажа refunded"))
+
     def test_scenario_becomes_claim_with_code_from_linked_decision(self):
         claim = self.items(self.convert(), "claims.json")["S-1-1"]
 
