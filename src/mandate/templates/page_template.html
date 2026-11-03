@@ -822,7 +822,7 @@ function focusDetail(e) {
       <div class="f-code-links"><a href="${esc(codeHref(shown.ref))}" target="_blank" rel="noopener">${esc(refLabel(shown.ref).file + refLabel(shown.ref).line)}</a>${others.length ? ` · ещё: ${others.join(', ')}` : ''}</div></div>` : ''}
     <div class="f-options ${optionsOf(e).length === 3 ? 'three' : ''}" role="group" aria-label="Ответ">${optionButtons(e, 'f-opt', (o, n) => `<span class="k">${n}</span><span>${esc(o.title)}</span>`)}</div>
     ${noteHtml(e)}`;
-  $('foot').innerHTML = `<span>← <span class="k">k</span> предыдущее</span><span>${needsNote(e) ? '<span class="k">⌘↵</span> — сохранить и дальше' : 'после выбора — сразу следующее'}</span><span>следующее <span class="k">j</span> →</span>`;
+  $('foot').innerHTML = `<span>← <span class="k">k</span> предыдущее</span><span>${DATA.draft ? `<span class="k">n</span> комментарий${canClarify(e.id) ? ' · <span class="k">u</span> уточнить у продукта' : ''} · <span class="k">⌘↵</span> из поля — дальше` : needsNote(e) ? '<span class="k">⌘↵</span> — сохранить и дальше' : 'после выбора — сразу следующее'}</span><span>следующее <span class="k">j</span> →</span>`;
 }
 
 /* D: терминал — по макету «Терминал: всё с клавиатуры» */
@@ -859,7 +859,7 @@ function termDetail(e) {
     ${boxes}
     <div class="t-options" role="group" aria-label="Ответ"><div class="t-q">${answerOf(e.id) ? 'ответ принят?' : e.kind === 'decision' ? 'как должно быть?' : 'верно?'}</div>${optionButtons(e, 't-opt', (o, n) => `[${n}] ${esc(o.title.toLowerCase())}`)}</div>
     ${noteHtml(e)}`;
-  $('foot').innerHTML = `<span><b>j/k</b> пункт</span><span><b>1-${optionsOf(e).length}</b> ответ</span><span><b>n</b> замечание</span><span><b>/</b> поиск</span><span><b>f</b> фильтр</span><span><b>s</b> отправить агенту</span>`;
+  $('foot').innerHTML = `<span><b>j/k</b> пункт</span><span><b>1-${optionsOf(e).length}</b> ответ</span><span><b>n</b> ${DATA.draft ? 'комментарий' : 'замечание'}</span>${canClarify(e.id) ? '<span><b>u</b> уточнить у продукта</span>' : ''}<span><b>/</b> поиск</span><span><b>f</b> фильтр</span><span><b>s</b> отправить агенту</span>`;
 }
 
 /* B: код в центре — по макету «Код в центре» */
@@ -895,7 +895,7 @@ function codeDetail(e) {
       <div class="c-options" role="group" aria-label="Ответ">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${esc(o.title)}`)}</div>
       ${noteHtml(e)}
     </div>
-    <div class="c-foot"><span><span class="k">j k</span> пункт</span><span><span class="k">1–${optionsOf(e).length}</span> ответ</span>${ex.length > 1 ? '<span><span class="k">]</span> следующее место</span>' : ''}<span><span class="k">s</span> отправить агенту</span></div>`;
+    <div class="c-foot"><span><span class="k">j k</span> пункт</span><span><span class="k">1–${optionsOf(e).length}</span> ответ</span>${canClarify(e.id) ? '<span><span class="k">u</span> уточнить у продукта</span>' : ''}${ex.length > 1 ? '<span><span class="k">]</span> следующее место</span>' : ''}<span><span class="k">s</span> отправить агенту</span></div>`;
 }
 
 /* навигация и ответы */
@@ -934,6 +934,7 @@ function choose(key) {
   if (pressed(e, o)) delete verdicts[e.id];
   else verdicts[e.id] = { note: verdicts[e.id]?.note || '', clarify: !!verdicts[e.id]?.clarify, v: o.v, choice: o.key, choiceText: o.title };
   saveVerdicts();
+  if (DATA.draft) { refreshQueue(); return; }
   if (verdicts[e.id]?.v === 'ok') { nextUnreviewed(); return; }
   refreshQueue();
   if (verdicts[e.id]) $('note')?.focus();
@@ -1078,6 +1079,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'Slash') { e.preventDefault(); openPalette(); }
   else if (k === 'KeyF') { e.preventDefault(); openPalette('filter'); }
   else if (k === 'KeyS') { e.preventDefault(); openDispatch(); }
+  else if (k === 'KeyU' && currentId) { const box = document.querySelector('[data-clarify]'); if (box) { e.preventDefault(); box.click(); } }
   else if (k === 'KeyN' && currentId) { e.preventDefault(); if ($('note')) $('note').focus(); else choose('ask'); }
   else if (k === 'BracketRight') { e.preventDefault(); const n = (entryById[currentId]?.excerpts || []).length; if (n > 1) { codeTab = (codeTab + 1) % n; refreshQueue(); } }
   else if (/^Digit[1-9]$/.test(k) && currentId) {
