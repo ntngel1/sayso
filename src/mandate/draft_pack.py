@@ -56,6 +56,11 @@ def short_title(text):
     return first[:TITLE_LIMIT].rsplit(" ", 1)[0]
 
 
+def option_title(option, recommendation):
+    title = f"{option.get('id')}: {approvals.flat(option.get('text'))} — {approvals.flat(option.get('consequence'))}"
+    return f"{title} (рекомендовано)" if option.get("id") == recommendation else title
+
+
 def scenario_note(scenario, by_id):
     parts = [KIND_WORDS.get(scenario.get("kind"), scenario.get("kind") or ""), SOURCE_WORDS.get(scenario.get("source"), scenario.get("source") or "")]
     if scenario.get("rebase"):
@@ -112,14 +117,13 @@ def convert(draft, head):
         if decision.get("raised") == "rebase":
             text += " Развилка из проверки ребейза."
         if decision.get("recommendation") is None:
-            text += " Рекомендации нет"
-        else:
-            text += f" Рекомендация агента: {approvals.flat(recommended.get('text') or decision.get('recommendation'))}"
+            text += " Рекомендации нет."
         if decision.get("blocking"):
-            text += ". Блокирующая развилка"
-        text += "."
+            text += " Блокирующая развилка."
         decision_items.append({
             "id": decision["id"], "title": decision.get("title"), "decision": text,
+            "options": [{"id": option.get("id"), "title": option_title(option, decision.get("recommendation"))} for option in decision.get("options") or []],
+            "recommendation": decision.get("recommendation"),
             "alternatives": [f"{approvals.flat(option.get('text'))} — {approvals.flat(option.get('consequence'))}" for option in approvals.alternatives(decision)],
             "consequence": approvals.flat(recommended.get("consequence")), "source": "agent",
             "claims": list(decision.get("scenarios") or []), "assumptions": list(decision.get("assumptions") or []),

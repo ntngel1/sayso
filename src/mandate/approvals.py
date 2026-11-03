@@ -46,6 +46,13 @@ def load_draft(draft):
     return loaded
 
 
+def option_at(item, choice, options):
+    index = int(choice[3:])
+    if index >= len(options):
+        raise ValueError(f"{item.get('id')}: варианта {choice} нет в черновике")
+    return options[index].get("id")
+
+
 def signature(kind, item, verdict, alternatives_of):
     choice, note = verdict.get("choice"), (verdict.get("note") or "").strip()
     if verdict.get("v") not in ("ok", "bad") or choice == "ask":
@@ -55,11 +62,10 @@ def signature(kind, item, verdict, alternatives_of):
     if choice == "own":
         return {"chosen": "own", "own": note, "chosen_via": "manual"}
     if choice and choice.startswith("alt"):
-        options = alternatives_of(item)
-        index = int(choice[3:])
-        if index >= len(options):
-            raise ValueError(f"{item.get('id')}: варианта {choice} нет в черновике")
-        return {"chosen": options[index].get("id"), "chosen_via": "manual", "note": note}
+        return {"chosen": option_at(item, choice, alternatives_of(item)), "chosen_via": "manual", "note": note}
+    if choice and choice.startswith("opt"):
+        chosen = option_at(item, choice, item.get("options") or [])
+        return {"chosen": chosen, "chosen_via": "recommendation" if chosen == item.get("recommendation") else "manual", "note": note}
     return {"chosen": item.get("recommendation"), "chosen_via": "recommendation", "note": note}
 
 

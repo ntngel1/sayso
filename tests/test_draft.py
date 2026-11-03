@@ -128,10 +128,14 @@ class DraftPackTests(DraftFixture):
                          [("f1", "Возврат из админки", ["app/A.kt:2-3", "app/A.kt:5"]), ("f2", "Старые пути", [])])
         self.assertEqual(self.items(files, "claims.json")["S-1-2"]["flow"], "f2")
 
-    def test_decision_keeps_recommendation_and_lists_other_options(self):
+    def test_decision_lists_options_in_draft_order_with_recommended_marked(self):
         decision = self.items(self.convert(), "decisions.json")["D-1-1"]
 
-        self.assertEqual(decision["decision"], "до какого момента можно вернуть. Рекомендация агента: пять минут. Блокирующая развилка.")
+        self.assertEqual(decision["decision"], "до какого момента можно вернуть. Блокирующая развилка.")
+        self.assertEqual(decision["options"], [{"id": "a", "title": "a: до сборки — зависит от кассы"},
+                                               {"id": "b", "title": "b: пять минут — можно вернуть собранный (рекомендовано)"},
+                                               {"id": "c", "title": "c: всегда — касса может отказать"}])
+        self.assertEqual(decision["recommendation"], "b")
         self.assertEqual(decision["alternatives"], ["до сборки — зависит от кассы", "всегда — касса может отказать"])
         self.assertEqual(decision["consequence"], "можно вернуть собранный")
         self.assertEqual((decision["source"], decision["claims"], decision["assumptions"]), ("agent", ["S-1-1"], ["A-1-1"]))
@@ -142,6 +146,8 @@ class DraftPackTests(DraftFixture):
         decision = self.items(self.convert(), "decisions.json")["D-1-1"]
 
         self.assertEqual(decision["decision"], "до какого момента можно вернуть. Развилка из проверки ребейза. Рекомендации нет.")
+        self.assertIsNone(decision["recommendation"])
+        self.assertNotIn("рекомендовано", " ".join(option["title"] for option in decision["options"]))
 
     def test_assumption_gets_title_probe_and_verification_method(self):
         assumption = self.items(self.convert(), "assumptions.json")["A-1-1"]
@@ -218,6 +224,20 @@ class ApproveTests(DraftFixture):
         signed = self.decision({"v": "bad", "choice": "alt1", "choiceText": "всегда — касса может отказать", "note": "так проще"})
 
         self.assertEqual((signed["chosen"], signed["chosen_via"], signed["note"]), ("c", "manual", "так проще"))
+
+    def test_recommended_option_button_is_signed_as_recommendation(self):
+        signed = self.decision({"v": "ok", "choice": "opt1", "note": "согласен"})
+
+        self.assertEqual((signed["chosen"], signed["chosen_via"], signed["note"]), ("b", "recommendation", "согласен"))
+
+    def test_other_option_button_is_signed_as_manual_choice(self):
+        signed = self.decision({"v": "bad", "choice": "opt0", "note": "касса надёжнее"})
+
+        self.assertEqual((signed["chosen"], signed["chosen_via"], signed["note"]), ("a", "manual", "касса надёжнее"))
+
+    def test_option_button_beyond_draft_options_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "варианта opt3 нет в черновике"):
+            self.decision({"v": "bad", "choice": "opt3"})
 
     def test_own_decision_keeps_owner_text(self):
         signed = self.decision({"v": "bad", "choice": "own", "note": "до начала сеанса"})

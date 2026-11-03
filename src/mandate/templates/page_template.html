@@ -433,9 +433,12 @@ function optionsOf(e) {
     { key: 'bad', v: 'bad', title: 'Ошибка' },
     { key: 'ask', v: 'ask', title: 'Вопрос' }
   ];
+  const choices = e.decision.options
+    ? e.decision.options.map((o, n) => ({ key: 'opt' + n, v: o.id === e.decision.recommendation ? 'ok' : 'bad', title: o.title }))
+    : [{ key: 'keep', v: 'ok', title: 'Оставить как есть' },
+      ...(e.decision.alternatives || []).map((a, n) => ({ key: 'alt' + n, v: 'bad', title: a }))];
   return [
-    { key: 'keep', v: 'ok', title: 'Оставить как есть' },
-    ...(e.decision.alternatives || []).map((a, n) => ({ key: 'alt' + n, v: 'bad', title: a })),
+    ...choices,
     { key: 'own', v: 'bad', title: 'Своё решение — опишу' },
     { key: 'ask', v: 'ask', title: 'Спросить агента, почему так' }
   ];
@@ -478,6 +481,7 @@ const draftItems = () => entries.filter(e => {
 });
 const roundInProgress = () => server.rounds.find(r => !r.response);
 
+const pickedOption = choice => /^(alt|opt)/.test(choice || '');
 const confirmedItems = () => entries.filter(e => vOf(e.id) === 'ok' && !verdicts[e.id].sent && !answerOf(e.id) && !waitingRound(e.id));
 
 function batchHtml(style) {
@@ -498,7 +502,7 @@ function draftKind(e) {
   if (reply) return { kind: 'fix', what: `Ответ из пачки ${reply.round} не принят${reply.note ? ': ' + reply.note : ''}` };
   const v = verdicts[e.id];
   if (v.v === 'ask') return { kind: 'ask', what: v.note || 'Объясни, почему так' };
-  const want = v.choice?.startsWith('alt') ? `Как должно быть: ${v.choiceText}` : '';
+  const want = pickedOption(v.choice) ? `Как должно быть: ${v.choiceText}` : '';
   return { kind: 'fix', what: [want, v.note].filter(Boolean).join(' — ') || 'Без комментария' };
 }
 
@@ -514,6 +518,9 @@ function renderDispatch() {
   const draft = draftItems().map(e => ({ e, ...draftKind(e) }));
   const confirmed = confirmedItems();
   const confirmedDecisions = confirmed.filter(e => e.kind === 'decision').length;
+  const decisionsWord = confirmed.some(e => e.decision?.options)
+    ? n => `${plural(n, 'решение', 'решения', 'решений')}, где принята рекомендация`
+    : n => `${plural(n, 'решение агента', 'решения агента', 'решений агента')}, которые ты оставил как есть`;
   const queued = new Set([...draft.map(d => d.e.id), ...confirmed.map(e => e.id)]);
   const left = counted.filter(e => !reviewed(e.id) && !queued.has(e.id)).length;
   const section = (kind, name, why) => {
@@ -531,7 +538,7 @@ function renderDispatch() {
       ${section('ask', 'Ответить', 'агент объяснит, код не меняет')}
       ${confirmed.length ? `<label class="dlg-attach"><input type="checkbox" id="attach-confirmed" ${attachConfirmed ? 'checked' : ''}>
         <span><span class="t">Приложить подтверждённое — ${confirmed.length} ${plural(confirmed.length, 'пункт', 'пункта', 'пунктов')}</span>
-        <span class="w">${confirmedDecisions ? `Из них ${confirmedDecisions} ${plural(confirmedDecisions, 'решение агента', 'решения агента', 'решений агента')}, которые ты оставил как есть. ` : ''}Агент будет знать, что их трогать не нужно.</span></span></label>` : ''}
+        <span class="w">${confirmedDecisions ? `Из них ${confirmedDecisions} ${decisionsWord(confirmedDecisions)}. ` : ''}Агент будет знать, что их трогать не нужно.</span></span></label>` : ''}
       <span class="dlg-left">Не разобрано ${left} — ${plural(left, 'останется', 'останутся', 'останутся')} в очереди.</span>
     </div>
     <footer class="dlg-foot"><span class="keys"><span class="k">Enter</span> отправить · <span class="k">Esc</span> вернуться</span>
@@ -735,7 +742,7 @@ function threadHtml(e) {
   const diffHtml = text => `<pre class="code diffview">${String(text).split('\n').map(l => `<span class="${l.startsWith('@@') ? 'h' : l.startsWith('+') ? 'a' : l.startsWith('-') ? 'd' : ''}">${esc(l) || ' '}</span>`).join('')}</pre>`;
   return `<div class="thread">${rounds.map(r => {
     const asked = r.request.items.find(i => i.id === e.id);
-    const what = asked.followup_of ? 'Не так' : asked.choice?.startsWith('alt') ? `Как должно быть: ${asked.choiceText}` : asked.choice === 'own' ? 'Своё решение' : VLABEL[asked.verdict] || '';
+    const what = asked.followup_of ? 'Не так' : pickedOption(asked.choice) ? `Как должно быть: ${asked.choiceText}` : asked.choice === 'own' ? 'Своё решение' : VLABEL[asked.verdict] || '';
     const answer = r.response?.items?.find(i => i.id === e.id);
     return `<div class="msg you"><span class="who">Ты · пачка ${r.round}</span><span>${esc([what, asked.note].filter(Boolean).join(' — '))}</span></div>
       ${answer ? `<div class="msg agent ${answer.status}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}${answer.commits?.length ? ` · <span class="mono">${answer.commits.map(c => esc(String(c).slice(0, 9))).join(', ')}</span>` : ''}</span><span class="txt">${esc(answer.text)}</span>${answer.diff ? diffHtml(answer.diff) : ''}</div>`
