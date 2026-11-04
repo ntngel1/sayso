@@ -654,6 +654,58 @@ console.log(JSON.stringify([answerText("Выбери c в D-6169-56, сцена�
         self.assertIn('data-ref="S-6169-125">Открыть S-6169-125</button>', actions)
 
 
+class DecidedSummaryTests(TaskFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.sign([self.signature("S-1-1", verdict="approved"),
+                   self.signature("D-1-1", chosen="b", chosen_via="manual", provisional=True, question="точно?")])
+
+    def test_summary_lists_signed_items_by_flow_with_chosen_option_and_waiting_ones(self):
+        self.build_task()
+        decided = json.loads((self.pack / "decided.json").read_text())
+
+        flows = {section["title"]: section for section in decided["flows"]}
+        main = flows["Возврат из админки"]
+        self.assertEqual(decided["count"], 2)
+        self.assertEqual([line["id"] for line in main["scenarios"]], ["S-1-1"])
+        self.assertEqual((main["decisions"][0]["chosen"], main["decisions"][0]["product"]), ("b: 503", True))
+        self.assertEqual(main["waiting"], ["S-1-2"])
+        self.assertEqual(flows["Общее"]["waiting"], ["D-1-2"])
+        self.assertIn("- D-1-1 → b: 503. Ответ при недоступном Redis _(вопрос продукту)_", decided["markdown"])
+        self.assertIn("- ждут решения: S-1-2", decided["markdown"])
+
+    def test_cards_get_related_signed_items_and_signed_decisions_their_choice(self):
+        items = self.build_task()
+
+        self.assertEqual(items["S-1-1"]["related"], ["D-1-1"])
+        self.assertEqual(items["S-1-2"]["related"], ["S-1-1"])
+        self.assertEqual(items["pin:S-1-1"]["related"], ["D-1-1"])
+        self.assertEqual(items["D-1-1"]["chosen_text"], "b: 503")
+        self.assertEqual(items["D-1-1"]["related"], ["S-1-1"])
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_related_block_shows_six_rows_with_choice_and_folds_the_rest(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const idLink")
+        source = template[start:template.index("function decidedView", start)] + template[template.index("function relatedHtml"):template.index("\n}\n", template.index("function relatedHtml")) + 3]
+        script = f"""const esc = s => String(s ?? ''), richText = esc, titleOf = e => e.title, sourceOf = e => e.claim || e.decision || {{}};
+const entryById = {{ "D-1": {{ title: "Граница", decision: {{ summary: "Возврат до сборки.", chosen_text: "a: до сборки" }} }} }};
+for (let n = 1; n <= 7; n++) entryById["S-" + n] = {{ title: "Сценарий " + n, claim: {{}} }};
+{source}
+const e = {{ claim: {{ related: ["D-1", "S-1", "S-2", "S-3", "S-4", "S-5", "S-6", "S-7", "S-9"] }} }};
+console.log(JSON.stringify([relatedHtml(e), relatedHtml({{ claim: {{}} }})]));"""
+
+        html, empty = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+        shown, folded = html.split("<details>")
+
+        self.assertIn("Связано с твоими решениями", shown)
+        self.assertIn('data-ref="D-1">D-1</button> · Возврат до сборки. · <span class="d-chosen">выбрано: a: до сборки</span>', shown)
+        self.assertEqual((shown.count("<li>"), folded.count("<li>")), (6, 2))
+        self.assertIn("ещё 2", folded)
+        self.assertEqual(empty, "")
+
+
 class ResignDiffTests(TaskFixture):
 
     def scenario(self, scenario_id):

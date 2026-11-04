@@ -249,6 +249,7 @@ def main(argv=None, prog=None):
         "draft": args.draft,
         "pin": pin,
         "task": task,
+        "decided": (rounds.read_complete_json(inputs / "decided.json") or {}) if task else {},
         "product": (rounds.read_complete_json(inputs / approvals.PRODUCT_PACK) or {}).get("items", []) if task else [],
         "taskLock": {key: task_meta.get(key) for key in ("tests_locked", "open_forks", "open_reworks")} if task else None,
     }

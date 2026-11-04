@@ -2,6 +2,7 @@ import argparse
 from difflib import SequenceMatcher
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -23,6 +24,9 @@ VERIFY_KINDS = {
     "mutation": ("мутация выжила", [("ok", "Допустимо, тест не нужен"), ("bad", "Нужен тест"), ("ask", "Вопрос")]),
 }
 HISTORY_DEPTH = 30
+ITEM_ID = re.compile(r"\b[SDA]-\d+-R?\d+\b")
+KIND_MARKS = {"changed": "меняет текущее", "guard": "не ломаем"}
+ASSUMPTION_WORDS = {"confirmed": "подтверждено", "contradicted": "опровергнуто", "unverified": "не проверено"}
 SMALL_EDIT_SHARE = 1 / 3
 THEN_KEPT_SHARE = 1 / 2
 DIFF_CONTEXT = 5
@@ -96,6 +100,76 @@ def edit_summary(kind, signed, current):
         fields.append({"key": key, "label": label, "ops": word_ops(old, new) if old != new else None, "signed": old})
     small = total > 0 and changed <= SMALL_EDIT_SHARE * total
     return {"small": small, "fields": fields}
+
+
+def related_ids(spec, claims):
+    """Связанные пункты спеки: у сценария — его развилки, негативный и позитивный братья, допущения; у развилки —
+    сценарии, id из context, supersedes в обе стороны; у допущения — сценарии, которые на него опираются."""
+    scenarios = {item["id"]: item for item in spec["scenario"]}
+    decisions = {item["id"]: item for item in spec["decision"]}
+    linked = {claim["id"]: claim.get("assumptions") or [] for claim in claims}
+    related = {}
+    for scenario_id, scenario in scenarios.items():
+        family = [other_id for other_id, other in scenarios.items() if other_id != scenario_id and
+                  (other.get("negative_of") == scenario_id or (scenario.get("negative_of") and other.get("negative_of") == scenario.get("negative_of")))]
+        named_by = [decision_id for decision_id, decision in decisions.items() if scenario_id in (decision.get("scenarios") or [])]
+        related[scenario_id] = [*(scenario.get("decisions") or []), *named_by, *([scenario["negative_of"]] if scenario.get("negative_of") else []), *family,
+                                *linked.get(scenario_id, [])]
+    for decision_id, decision in decisions.items():
+        related[decision_id] = [*(decision.get("scenarios") or []), *ITEM_ID.findall(str(decision.get("context") or "")),
+                                *([decision["supersedes"]] if decision.get("supersedes") else []),
+                                *[other_id for other_id, other in decisions.items() if other.get("supersedes") == decision_id]]
+    for assumption in spec["assumption"]:
+        related[assumption["id"]] = [scenario_id for scenario_id, assumptions in linked.items() if assumption["id"] in assumptions]
+    return {item_id: [other for other in draft_pack.unique(ids) if other != item_id] for item_id, ids in related.items()}
+
+
+def decided_summary(spec, items, flows, signed):
+    """«Итог»: подписанное по потокам — сценарии, развилки с выбранным вариантом, допущения; неподписанное — строкой в конце потока."""
+    raw = {item["id"]: item for kind in DRAFT_KINDS for item in spec[kind]}
+    spec_items = [item for item in items if item["id"] in raw and item.get("phase") in ("spec", "forks")]
+    titles = {flow["id"]: flow["title"] for flow in flows}
+    order = [flow["id"] for flow in flows if flow["id"] != VERIFY_FLOW["id"]] + [""]
+    sections = []
+    for flow_id in order:
+        members = sorted((item for item in spec_items if item.get("queue_flow", "") == flow_id), key=lambda item: item["order"])
+        if not members:
+            continue
+        lines = {"scenarios": [], "decisions": [], "assumptions": []}
+        for item in members:
+            if not item.get("readonly"):
+                continue
+            source, entry = raw[item["id"]], signed.get(item["id"], {})
+            line = {"id": item["id"], "title": approvals.flat(source.get("title")), "summary": approvals.flat(source.get("summary")),
+                    **({"product": True} if entry.get("provisional") else {})}
+            if "decision" in item:
+                lines["decisions"].append({**line, "chosen": questions.chosen_text(source, entry)})
+            elif "assumption" in item:
+                lines["assumptions"].append({**line, "status": ASSUMPTION_WORDS.get(source.get("status"), source.get("status") or "")})
+            else:
+                lines["scenarios"].append({**line, **({"mark": KIND_MARKS[source["kind"]]} if source.get("kind") in KIND_MARKS else {})})
+        sections.append({"flow": flow_id, "title": titles.get(flow_id, "Общее") if flow_id else "Общее", **lines,
+                         "waiting": [item["id"] for item in members if not item.get("readonly")]})
+    count = sum(len(section[key]) for section in sections for key in ("scenarios", "decisions", "assumptions"))
+    return {"count": count, "flows": sections, "markdown": decided_markdown(sections)}
+
+
+def decided_line(line, head):
+    tail = "".join(f" _({note})_" for note in (line.get("mark"), "вопрос продукту" if line.get("product") else None) if note)
+    return f"- {head}{line['summary'] or line['title']}{tail}"
+
+
+def decided_markdown(sections):
+    lines = []
+    for section in sections:
+        lines.append(f"## {section['title']}")
+        lines += [decided_line(line, f"{line['id']} · ") for line in section["scenarios"]]
+        lines += [decided_line(line, f"{line['id']} → {line['chosen']}. ") for line in section["decisions"]]
+        lines += [decided_line(line, f"{line['id']} ({line['status']}) · ") for line in section["assumptions"]]
+        if section["waiting"]:
+            lines.append(f"- ждут решения: {', '.join(section['waiting'])}")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def mark_spec(item, entry):
@@ -314,6 +388,15 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
             files["tour.json"]["flows"].append(dict(VERIFY_FLOW))
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     queue_order(items, spec_order, {flow["id"]: number for number, flow in enumerate(files["tour.json"]["flows"])})
+    related = related_ids(spec, files["claims.json"]["items"])
+    readonly = {item["id"] for item in items if item.get("readonly") and item["id"] in related}
+    for item in items:
+        own = related.get(item.get("scenario", item["id"]) if "pin" in item else item["id"])
+        if own is not None and "verify" not in item:
+            item["related"] = [other for other in own if other in readonly]
+        if "decision" in item and item["id"] in signed and item["id"] in raw:
+            item["chosen_text"] = questions.chosen_text(raw[item["id"]], signed[item["id"]])
+    files["decided.json"] = {"head": head, **decided_summary(spec, items, files["tour.json"]["flows"], signed)}
     if experiment is not None:
         mark_experiment(items, experiment)
     unknown = [str(record["scenario"]) for record in pin_pack.merge_journal(journal) if record["scenario"] not in flow_by_scenario]

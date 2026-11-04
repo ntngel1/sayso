@@ -297,6 +297,16 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .g-title { font-size: 12.5px; color: var(--muted); }
 .answer-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .answer-actions .c-opt { border: 1px solid var(--line); }
+.decided h2 { font-size: 16px; margin: 6px 0 8px; }
+.decided ul, .related ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.decided li { line-height: 1.5; }
+.decided .d-sum { margin-right: 6px; }
+.decided .g-title { display: block; }
+.decided .badge { margin-left: 6px; font-size: 11.5px; }
+.decided .d-wait { color: var(--muted); list-style: none; margin-left: -18px; }
+.related { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+.related .d-chosen { color: var(--muted); }
+.related details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -607,7 +617,27 @@ function navIds(visible) {
   visible.forEach((e, n) => { if (n && queueFlowOf(e) !== queueFlowOf(visible[n - 1])) ids.push(SEP + queueFlowOf(e)); ids.push(e.id); });
   return ids;
 }
-const PHASES = [['spec', 'Спека'], ['forks', 'Развилки'], ['tests', 'Тесты'], ['check', 'Проверка'], ['product', 'Продукту'], ['taskq', 'Вопросы по задаче']];
+const PHASES = [['spec', 'Спека'], ['forks', 'Развилки'], ['tests', 'Тесты'], ['check', 'Проверка'], ['product', 'Продукту'], ['taskq', 'Вопросы по задаче'], ['decided', 'Итог']];
+const DECIDED = DATA.decided || {};
+const decidedRow = (line, head) => `<li>${head}<span class="d-sum">${richText(line.summary || line.title)}</span>${line.summary ? `<span class="g-title">${esc(line.title)}</span>` : ''}${line.mark ? `<span class="badge">${esc(line.mark)}</span>` : ''}${line.product ? '<span class="badge hot">вопрос продукту</span>' : ''}</li>`;
+const idLink = id => `<button type="button" class="linkish mono" data-ref="${esc(id)}">${esc(id)}</button>`;
+function decidedView() {
+  $('code-pane').innerHTML = `<div class="c-body p-list-view decided">${(DECIDED.flows || []).map(section => `<section id="flow-${esc(section.flow || 'common')}"><h2>${esc(section.title)}</h2><ul>
+    ${section.scenarios.map(line => decidedRow(line, `${idLink(line.id)} · `)).join('')}
+    ${section.decisions.map(line => decidedRow(line, `${idLink(line.id)} → <b>${esc(line.chosen)}</b> · `)).join('')}
+    ${section.assumptions.map(line => decidedRow(line, `${idLink(line.id)} (${esc(line.status)}) · `)).join('')}
+    ${section.waiting.length ? `<li class="d-wait">ждут решения: ${section.waiting.map(idLink).join(', ')}</li>` : ''}</ul></section>`).join('') || '<p class="empty">Подписанного пока нет.</p>'}</div>`;
+  $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Что уже решено — по потокам: подписанные сценарии, выбранные варианты развилок, допущения. Только чтение; id открывает карточку.</p>
+    <button type="button" class="c-send" data-decided-copy>Скопировать как текст</button><span class="hint" id="decided-copied"></span></div>`;
+}
+function relatedHtml(e) {
+  const ids = (sourceOf(e).related || []).filter(id => entryById[id]);
+  if (!ids.length) return '';
+  const row = id => { const x = entryById[id], s = sourceOf(x);
+    return `<li>${idLink(id)} · ${richText(s.summary || titleOf(x))}${s.chosen_text ? ` · <span class="d-chosen">выбрано: ${esc(s.chosen_text)}</span>` : ''}</li>`; };
+  const more = ids.slice(6);
+  return `<div class="related"><b>Связано с твоими решениями</b><ul>${ids.slice(0, 6).map(row).join('')}</ul>${more.length ? `<details><summary>ещё ${more.length}</summary><ul>${more.map(row).join('')}</ul></details>` : ''}</div>`;
+}
 const TASK = 'task:';
 let taskDraft = '';
 const taskKeys = () => Object.keys(verdicts).filter(key => key.startsWith(TASK) && verdicts[key]?.v === 'ask').sort((a, b) => Number(a.slice(TASK.length)) - Number(b.slice(TASK.length)));
@@ -696,7 +726,7 @@ function taskHeadHtml() {
     tests: LOCK.tests_locked ? `· ${lockedHigh} high, откроются после ${lockReason()}` : tests.length ? `· ${tests.length} high ждут` : '✓',
     check: !check.length ? '· —' : waiting(check).length ? `· ${waiting(check).length}` : '✓',
     product: !PRODUCT.length ? '· —' : productOpen().length ? `· ${productOpen().length} ${plural(productOpen().length, 'открытый', 'открытых', 'открытых')}` : '✓',
-    taskq: `· ${taskKeys().length}` };
+    taskq: `· ${taskKeys().length}`, decided: `· ${DECIDED.count || 0}` };
   const tabs = PHASES.map(([phase, name]) => `<button type="button" data-phase="${phase}" aria-pressed="${filter.phase === phase}"${(phase === 'check' && !check.length) || (phase === 'product' && !PRODUCT.length) ? ' disabled' : ''}>${name} ${text[phase]}</button>`).join('');
   const queued = entries.filter(inQueue).length;
   const resign = waiting(entries.filter(e => e.base === TASK_SECTIONS.indexOf('resign'))).map(e => e.id);
@@ -923,6 +953,7 @@ function renderQueue() {
   codeNav(visible);
   if (filter.phase === 'product') { productView(); return; }
   if (filter.phase === 'taskq') { taskView(); return; }
+  if (filter.phase === 'decided') { decidedView(); return; }
   if (isSep(currentId)) { separatorDetail(currentId.slice(SEP.length), visible); return; }
   const e = entryById[currentId];
   if (!e && DATA.task && !filter.phase) { $('detail').innerHTML = '<p class="empty">К подписи ничего не осталось. Подписанное — во вкладках фаз.</p>'; return; }
@@ -1262,6 +1293,7 @@ function codeDetail(e, visible) {
   $('detail').innerHTML = `<div class="c-side-body">
       <div class="c-meta">${flowPosHtml(e, visible)}<span class="mono ${DATA.task ? 'push' : ''}">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${!DATA.task && flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
       ${titleBlockHtml(e)}
+      ${relatedHtml(e)}
       ${smallEdit(e) ? `${paragraphHtml(paragraphs(e).filter(p => p.label === 'Подпись'))}${editHtml(e)}` : sourceOf(e).summary ? summaryBodyHtml(e) : fullTextHtml(e) + signedTextHtml(e)}
       ${threadHtml(e)}
       ${rechoiceHtml(e, 'c-desc')}
@@ -1455,6 +1487,7 @@ document.addEventListener('click', e => {
     return;
   }
   if ((el = hit('[data-product-act]'))) { productAct(el.dataset.productId, el.dataset.productAct); return; }
+  if (hit('[data-decided-copy]')) { navigator.clipboard?.writeText(DECIDED.markdown || '').then(() => { $('decided-copied').textContent = 'скопировано'; }).catch(() => { $('decided-copied').textContent = 'буфер недоступен'; }); return; }
   if (hit('[data-product-copy]')) { navigator.clipboard?.writeText(productPlain()).then(() => { $('product-copied').textContent = 'скопировано'; }).catch(() => { $('product-copied').textContent = 'буфер недоступен'; }); return; }
   if ((el = hit('[data-ask-send]'))) { if (!askNow(el.dataset.askSend)) $('note')?.focus(); return; }
   if ((el = hit('[data-move]'))) { moveEntry(Number(el.dataset.move)); return; }
