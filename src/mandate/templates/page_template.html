@@ -458,7 +458,14 @@ const replyOf = id => { const a = answerOf(id), reply = verdicts[id]?.reply; ret
 const answerPending = id => !!answerOf(id) && !replyOf(id);
 const readAnswers = new Set(store.get('read') || []);
 const answerKey = id => { const answer = answerOf(id); return answer ? `${id}:${answer.round}` : null; };
-const unreadAnswer = id => !!answerKey(id) && !readAnswers.has(answerKey(id));
+const OWNER_STATUSES = ['needs-owner', 'disagree'];
+function needsReading(id) {
+  const answer = answerOf(id);
+  if (!answer) return false;
+  const round = server.rounds.find(r => r.round === answer.round), asked = round?.request.items.find(i => i.id === id);
+  return round?.request.kind === 'question' || asked?.verdict === 'ask' || id.startsWith('task:') || OWNER_STATUSES.includes(answer.status);
+}
+const unreadAnswer = id => !!answerKey(id) && !readAnswers.has(answerKey(id)) && needsReading(id);
 function markRead(id) {
   const key = answerKey(id);
   if (!key || readAnswers.has(key)) return;
