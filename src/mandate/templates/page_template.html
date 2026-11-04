@@ -1105,8 +1105,8 @@ function unaccept(id) {
 function rechoose(id, o, round) {
   const { reply, sent, history = [], ...v } = verdicts[id];
   if (canRechoose(entryById[id]) && v.choice === o.key) return;
-  verdicts[id] = { ...v, v: o.v, choice: o.key, choiceText: o.title,
-    history: [...history, { round, v: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '', sent, reply }] };
+  verdicts[id] = { ...v, note: '', clarify: false, v: o.v, choice: o.key, choiceText: o.title,
+    history: [...history, { round, v: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '', ...(v.clarify ? { clarify: true } : {}), sent, reply }] };
   saveVerdicts();
   refreshQueue();
   if (needsNote(entryById[id])) $('note')?.focus();

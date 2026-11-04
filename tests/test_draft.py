@@ -301,12 +301,20 @@ class ApproveTests(DraftFixture):
 
         self.assertEqual((signed["chosen"], signed["chosen_via"]), ("a", "manual"))
 
-    def test_signature_after_accepted_answer_replaces_question_and_is_marked_rechosen(self):
+    def test_signature_after_accepted_answer_drops_old_note_and_is_marked_rechosen(self):
         signed, _ = self.sign({"S-1-1": {"v": "ok", "choice": "ok", "choiceText": "Верно", "note": "почему 200?", "clarify": False,
                                          "history": [{"round": 2, "v": "ask", "choice": "ask", "choiceText": "Вопрос", "note": "почему 200?",
                                                       "sent": 2, "reply": {"round": 2, "v": "accept", "note": ""}}]}})
 
-        self.assertEqual((signed["S-1-1"]["verdict"], signed["S-1-1"]["note"], signed["S-1-1"]["rechosen"]), ("approved", "почему 200?", True))
+        self.assertEqual((signed["S-1-1"]["verdict"], signed["S-1-1"]["rechosen"]), ("approved", True))
+        self.assertNotIn("note", signed["S-1-1"])
+
+    def test_new_note_after_accepted_answer_is_signed(self):
+        signed, _ = self.sign({"S-1-1": {"v": "ok", "choice": "ok", "choiceText": "Верно", "note": "проверить на стенде", "clarify": False,
+                                         "history": [{"round": 2, "v": "ask", "choice": "ask", "choiceText": "Вопрос", "note": "почему 200?",
+                                                      "sent": 2, "reply": {"round": 2, "v": "accept", "note": ""}}]}})
+
+        self.assertEqual(signed["S-1-1"]["note"], "проверить на стенде")
 
     def test_approve_lists_unsigned_items_and_ungrouped_scenarios(self):
         rounds.write_json(self.pack / "verdicts.json", {"S-1-1": {"v": "ok", "choice": "group", "note": ""}, "D-1-1": {"v": "ok", "choice": "keep"}})

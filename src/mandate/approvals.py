@@ -55,21 +55,27 @@ def option_at(item, choice, options):
 
 def signature(kind, item, verdict, alternatives_of):
     signed = chosen_signature(kind, item, verdict, alternatives_of)
-    if signed is None or not verdict.get("clarify") or "note" not in signed:
+    if signed is None or not verdict.get("clarify") or not signed.get("note"):
         return signed
     note = signed.pop("note")
     return {**signed, "provisional": True, "question": note}
 
 
+def fresh_note(verdict):
+    """Note, совпадающий с прежней оценкой из history, — замечание до ответа агента: ответ его закрыл."""
+    note, history = (verdict.get("note") or "").strip(), verdict.get("history")
+    return "" if history and note == (history[-1].get("note") or "").strip() else note
+
+
 def chosen_signature(kind, item, verdict, alternatives_of):
-    choice, note = verdict.get("choice"), (verdict.get("note") or "").strip()
+    choice, note = verdict.get("choice"), fresh_note(verdict)
     if verdict.get("v") not in ("ok", "bad") or choice == "ask":
         return None
     if kind != "decision":
         signed = {"verdict": "approved" if verdict["v"] == "ok" else "rejected", "note": note}
         return {**signed, "chosen_via": "group"} if choice == "group" else signed
     if choice == "own":
-        return {"chosen": "own", "own": note, "chosen_via": "manual"}
+        return {"chosen": "own", "own": (verdict.get("note") or "").strip(), "chosen_via": "manual"}
     if choice and choice.startswith("alt"):
         return {"chosen": option_at(item, choice, alternatives_of(item)), "chosen_via": "manual", "note": note}
     if choice and choice.startswith("opt"):
