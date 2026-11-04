@@ -215,6 +215,64 @@ class DraftPackTests(DraftFixture):
         self.assertEqual((summary["title"], summary["subtitle"], summary["total"], summary["draft"]), ("Черновик спеки KO-1", "Админ возвращает продажу", 4, True))
 
 
+class UnsignedPackTests(DraftFixture):
+
+    def sign_file(self, entries):
+        (self.draft / "approvals.yaml").write_text(yaml.safe_dump(entries, allow_unicode=True))
+
+    def signature(self, kind, item, **signed):
+        return {"id": item["id"], "hash": approvals.item_hash(kind, item), "by": "kirill", "at": "2026-11-04T11:11", **signed}
+
+    def convert_unsigned(self):
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            draft_pack.main(["--draft", str(self.draft), "--out", str(self.pack), "--head", self.head, "--unsigned"])
+        files = {name: json.loads((self.pack / name).read_text()) for name in ("tour.json", "claims.json", "decisions.json", "assumptions.json")}
+        return files, output.getvalue()
+
+    def test_unsigned_pack_keeps_only_items_without_signature_and_unlinks_signed_ones(self):
+        draft = approvals.load_draft(self.draft)
+        self.sign_file([self.signature("scenario", draft["scenario"][1], verdict="approved"),
+                        self.signature("decision", draft["decision"][0], chosen="b", chosen_via="recommendation"),
+                        self.signature("assumption", draft["assumption"][0], verdict="approved")])
+
+        files, output = self.convert_unsigned()
+
+        claims = self.items(files, "claims.json")
+        self.assertEqual((list(claims), files["decisions.json"]["items"], files["assumptions.json"]["items"]), (["S-1-1"], [], []))
+        facts = {fact["label"]: fact for fact in claims["S-1-1"]["facts"]}
+        self.assertEqual((facts["Развилки"]["text"], facts["Развилки"]["refs"]), ("D-1-1", []))
+        self.assertEqual(facts["Пара"]["refs"], [])
+        self.assertEqual([flow["title"] for flow in files["tour.json"]["flows"]], ["Возврат из админки"])
+        self.assertIn("Без подписи (1): S-1-1", output)
+        self.assertEqual(validate.validate(self.root, self.pack, "HEAD", self.head, draft=True).errors, [])
+
+    def test_item_signed_by_previous_text_is_packed_with_old_signature(self):
+        draft = approvals.load_draft(self.draft)
+        self.sign_file([{**self.signature("scenario", draft["scenario"][0], verdict="approved"), "hash": "000000000000"},
+                        self.signature("scenario", draft["scenario"][1], verdict="approved"),
+                        {**self.signature("decision", draft["decision"][0], chosen="a", chosen_via="manual"), "hash": "000000000000"},
+                        self.signature("assumption", draft["assumption"][0], verdict="approved")])
+
+        files, output = self.convert_unsigned()
+
+        self.assertEqual(self.items(files, "claims.json")["S-1-1"]["stale"], "текст изменился после подписи: было «верно», kirill 2026-11-04T11:11")
+        self.assertEqual(self.items(files, "decisions.json")["D-1-1"]["stale"], "текст изменился после подписи: было «вариант a», kirill 2026-11-04T11:11")
+        self.assertEqual(self.items(files, "decisions.json")["D-1-1"]["claims"], ["S-1-1"])
+        self.assertIn("Подпись по прежнему тексту (2): S-1-1, D-1-1", output)
+
+    def test_without_approvals_every_item_is_unsigned(self):
+        files, _ = self.convert_unsigned()
+
+        self.assertEqual([len(files[name]["items"]) for name in ("claims.json", "decisions.json", "assumptions.json")], [2, 1, 1])
+        self.assertNotIn("stale", self.items(files, "claims.json")["S-1-1"])
+
+    def test_decision_lists_its_scenarios_as_links(self):
+        files = self.convert()
+
+        fact = self.items(files, "decisions.json")["D-1-1"]["facts"][0]
+        self.assertEqual(fact, {"label": "Сценарии", "text": "S-1-1 «Админ возвращает продажу»", "refs": ["S-1-1"]})
+
+
 class DraftValidateTests(DraftFixture):
 
     def errors(self):
@@ -413,6 +471,55 @@ class ApproveTests(DraftFixture):
         self.assertEqual([entry["id"] for entry in yaml.safe_load(out.read_text())], ["S-1-1"])
         self.assertEqual(yaml.safe_load(out.read_text())[0], yaml.safe_load(first)[0])
 
+    def approve(self, *flags):
+        out = self.root / "approvals.yaml"
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.draft), "--by", "kirill", "--out", str(out), *flags])
+        return yaml.safe_load(out.read_text()), output.getvalue()
+
+    def previous_signatures(self):
+        old = [{"id": "A-1-1", "hash": "aaaaaaaaaaaa", "by": "anna", "at": "2026-11-01T10:00", "verdict": "approved"},
+               {"id": "S-1-2", "hash": "bbbbbbbbbbbb", "by": "anna", "at": "2026-11-01T10:00", "verdict": "approved"},
+               {"id": "S-1-1", "hash": "cccccccccccc", "by": "anna", "at": "2026-11-01T10:00", "verdict": "rejected"}]
+        (self.root / "approvals.yaml").write_text(yaml.safe_dump(old, allow_unicode=True))
+        return old
+
+    def pack_only(self, *ids):
+        for name in ("claims.json", "decisions.json", "assumptions.json"):
+            data = json.loads((self.pack / name).read_text())
+            rounds.write_json(self.pack / name, {**data, "items": [item for item in data["items"] if item["id"] in ids]})
+
+    def test_approve_merges_pack_signatures_into_existing_file_in_draft_order(self):
+        old = self.previous_signatures()
+        self.pack_only("S-1-1", "D-1-1")
+        rounds.write_json(self.pack / "verdicts.json", {"S-1-1": {"v": "ok", "choice": "ok"}, "D-1-1": {"v": "ok", "choice": "keep"}})
+
+        signed, output = self.approve()
+
+        self.assertEqual([entry["id"] for entry in signed], ["S-1-1", "S-1-2", "D-1-1", "A-1-1"])
+        self.assertEqual((signed[1], signed[3]), (old[1], old[0]))
+        self.assertEqual((signed[0]["verdict"], signed[0]["by"], signed[2]["chosen"]), ("approved", "kirill", "b"))
+        self.assertIn("сохранено прежних: 2, обновлено: 1, добавлено: 1", output)
+
+    def test_packed_item_without_new_signature_loses_old_one(self):
+        self.previous_signatures()
+        self.pack_only("S-1-1")
+        rounds.write_json(self.pack / "verdicts.json", {"S-1-1": {"v": "ask", "choice": "ask", "note": "почему 200?"}})
+
+        signed, output = self.approve()
+
+        self.assertEqual([entry["id"] for entry in signed], ["S-1-2", "A-1-1"])
+        self.assertIn("Подпись снята, в пакете нет оценки (1): S-1-1", output)
+
+    def test_replace_rewrites_file_with_pack_signatures_only(self):
+        self.previous_signatures()
+        self.pack_only("D-1-1")
+        rounds.write_json(self.pack / "verdicts.json", {"D-1-1": {"v": "ok", "choice": "keep"}})
+
+        signed, output = self.approve("--replace")
+
+        self.assertEqual([entry["id"] for entry in signed], ["D-1-1"])
+        self.assertNotIn("сохранено прежних", output)
 
     def test_clarify_makes_provisional_signature_with_question_instead_of_note(self):
         signed = self.decision({"v": "ok", "choice": "keep", "note": "можно ли после сеанса?", "clarify": True})

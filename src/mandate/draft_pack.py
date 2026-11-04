@@ -4,6 +4,8 @@ from pathlib import Path
 import re
 import sys
 
+import yaml
+
 from mandate import approvals, rounds
 
 KIND_WORDS = {"new": "новое поведение", "changed": "меняет существующее поведение", "guard": "существующее поведение, обязано сохраниться"}
@@ -14,6 +16,7 @@ VERIFY_WORDS = {"probe-stage": "проба на стенде", "ask-vendor": "в
 GROUP_COMMENT = re.compile(r"^#\s*-*\s*(.*?)\s*-*\s*$")
 ITEM_ID = re.compile(r"^-\s+id:\s*(\S+)")
 TITLE_LIMIT = 60
+VERDICT_WORDS = {"approved": "верно", "rejected": "ошибка"}
 
 
 def code_refs(value):
@@ -113,6 +116,37 @@ def scenario_facts(scenario, by_id, negatives):
     return [{"label": label, "text": text, **({"refs": refs} if refs else {})} for label, text, refs in rows if text]
 
 
+def signed_as(entry):
+    if "chosen" in entry:
+        signed = f"свой вариант: {approvals.flat(entry.get('own'))}" if entry["chosen"] == "own" else f"вариант {entry['chosen']}"
+    elif entry.get("chosen_via") == "group":
+        signed = "текущее поведение сохраняется"
+    else:
+        signed = VERDICT_WORDS.get(entry.get("verdict"), entry.get("verdict") or "")
+    return f"текст изменился после подписи: было «{signed}», {entry.get('by')} {entry.get('at')}"
+
+
+def unsigned_only(items, signed):
+    """Пункты без подписи и с подписью по прежнему тексту; у вторых — чем были подписаны."""
+    kept = []
+    for item in items:
+        entry = signed.get(item["id"])
+        if entry and entry.get("hash") == item["hash"]:
+            continue
+        kept.append({**item, "stale": signed_as(entry)} if entry else item)
+    return kept
+
+
+def only_packed(claims, decisions, packed):
+    for item in [*claims, *decisions]:
+        for fact in item.get("facts", []):
+            if "refs" in fact:
+                fact["refs"] = [ref for ref in fact["refs"] if ref in packed]
+        for key in ("claims", "assumptions"):
+            if key in item:
+                item[key] = [ref for ref in item[key] if ref in packed]
+
+
 def flows_of(scenarios, groups, default_repo):
     """Потоки — по разделам scenarios.yaml; без разделов — по репозиторию и виду сценария."""
     names = {}
@@ -122,7 +156,8 @@ def flows_of(scenarios, groups, default_repo):
     return {scenario_id: ids[name] for scenario_id, name in names.items()}, [{"id": flow_id, "title": name} for name, flow_id in ids.items()]
 
 
-def convert(draft, head):
+def convert(draft, head, signed=None):
+    """`signed` — подписи approvals.yaml по id: в пакет попадают только пункты без действующей подписи."""
     scenarios, decisions, assumptions = draft["scenario"], draft["decision"], draft["assumption"]
     by_id = {item["id"]: item for item in [*scenarios, *decisions, *assumptions]}
     assumption_code = {item["id"]: code_refs(item.get("code")) for item in assumptions}
@@ -165,6 +200,8 @@ def convert(draft, head):
             "alternatives": [f"{approvals.flat(option.get('text'))} — {approvals.flat(option.get('consequence'))}" for option in approvals.alternatives(decision)],
             "consequence": approvals.flat(recommended.get("consequence")), "source": "agent",
             "claims": list(decision.get("scenarios") or []), "assumptions": list(decision.get("assumptions") or []),
+            **({"facts": [{"label": "Сценарии", "text": " · ".join(titled(s, by_id) for s in decision["scenarios"]), "refs": list(decision["scenarios"])}]}
+               if decision.get("scenarios") else {}),
             "code": unique([*code_refs(decision.get("code")), *[ref for a in decision.get("assumptions") or [] for ref in assumption_code.get(a, [])]]),
             "hash": approvals.item_hash("decision", decision)})
 
@@ -183,6 +220,10 @@ def convert(draft, head):
             "evidence": evidence, "probe": probe if isinstance(probe, dict) else {"query": approvals.flat(probe), "result": ""},
             "hash": approvals.item_hash("assumption", assumption)})
 
+    if signed is not None:
+        claims, decision_items, assumption_items = (unsigned_only(items, signed) for items in (claims, decision_items, assumption_items))
+        only_packed(claims, decision_items, {item["id"] for item in [*claims, *decision_items, *assumption_items]})
+        flows = [flow for flow in flows if any(claim["flow"] == flow["id"] for claim in claims)]
     for flow in flows:
         flow["files"] = unique(ref for claim in claims if claim["flow"] == flow["id"] for ref in claim["code"])
     tour = {"head": head, "flows": flows, "mechanical": [], "uncovered": []}
@@ -197,11 +238,17 @@ def main(argv=None, prog=None):
     parser.add_argument("--head", required=True, help="коммит, по которому даны ссылки на код")
     parser.add_argument("--title", help="название страницы; по умолчанию «Черновик спеки <задача>»")
     parser.add_argument("--subtitle", help="подзаголовок; по умолчанию цель из change.yaml")
+    parser.add_argument("--unsigned", action="store_true",
+                        help="только пункты без подписи в approvals.yaml черновика или подписанные по прежнему тексту")
     args = parser.parse_args(argv)
     draft = approvals.load_draft(args.draft)
+    signed = None
+    if args.unsigned:
+        path = Path(args.draft) / "approvals.yaml"
+        signed = {entry.get("id"): entry for entry in (yaml.safe_load(path.read_text()) or [] if path.exists() else [])}
     draft["groups"] = section_groups(Path(args.draft) / "scenarios.yaml")
     out = Path(args.out)
-    files = convert(draft, args.head)
+    files = convert(draft, args.head, signed)
     for name, data in files.items():
         rounds.write_json(out / name, data)
     change = draft["change"]
@@ -212,6 +259,11 @@ def main(argv=None, prog=None):
     (out / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
     print(f"Пакет {out}: сценариев {len(files['claims.json']['items'])}, решений {len(files['decisions.json']['items'])}, "
           f"допущений {len(files['assumptions.json']['items'])}, потоков {len(files['tour.json']['flows'])}")
+    if args.unsigned:
+        items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
+        stale = [item["id"] for item in items if item.get("stale")]
+        print(f"Без подписи ({len(items) - len(stale)}): {', '.join(item['id'] for item in items if not item.get('stale')) or 'нет'}")
+        print(f"Подпись по прежнему тексту ({len(stale)}): {', '.join(stale) or 'нет'}")
     return 0
 
 

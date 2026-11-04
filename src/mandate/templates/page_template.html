@@ -784,14 +784,18 @@ const shortCause = cause => {
 const causeOf = d => ['rebase', 'implementation'].includes(d.raised) && d.cause ? d.cause : '';
 const raisedText = (d, full = false) => {
   const cause = causeOf(d);
-  const raised = (RAISED[d.raised] || d.raised) + (cause ? ', ' + (full ? cause : shortCause(cause)) : '');
+  const shown = cause && (full ? cause : shortCause(cause));
+  const raised = d.raised === 'implementation' && cause ? 'открыл исполнитель: ' + shown : (RAISED[d.raised] || d.raised) + (cause ? ', ' + shown : '');
   return [raised, ORIGIN[d.origin] || d.origin].filter(Boolean).join(' · ');
 };
 function paragraphs(e) {
   const out = [];
+  const stale = (e.claim || e.decision || e.assumption)?.stale;
+  if (stale) out.push({ label: 'Подпись', text: stale, alarm: true });
   if (e.kind === 'decision') {
     const d = e.decision;
     if (d.options) out.push({ label: 'Откуда развилка', text: raisedText(d), hint: causeOf(d) ? raisedText(d, true) : '' });
+    if (DATA.draft) out.push(...(d.facts || []));
     else {
       if (d.consequence) out.push({ label: 'Если так не задумано', text: d.consequence, alarm: e.base === 0 });
       out.push({ label: 'Откуда решение', text: d.source === 'agent' ? 'Ни в задаче, ни в docs его нет.' : d.source_ref || SOURCE[d.source] });
@@ -828,11 +832,11 @@ function pinParagraphs(pin, risk) {
   return out;
 }
 function paragraphsHtml(e, lower = false) {
-  return paragraphs(e).map(p => `<p class="para"${p.hint ? ` title="${esc(p.hint)}"` : ''}><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(lower ? p.label.toLowerCase() : p.label)}:</span> ${esc(p.text)}</p>${p.patch ? `<pre class="patch">${esc(p.patch)}</pre>` : ''}`).join('');
+  return paragraphs(e).map(p => `<p class="para"${p.hint ? ` title="${esc(p.hint)}"` : ''}><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(lower ? p.label.toLowerCase() : p.label)}:</span> ${withRefs(p.text, p.refs, esc)}</p>${p.patch ? `<pre class="patch">${esc(p.patch)}</pre>` : ''}`).join('');
 }
 
 function factsHtml(e) {
-  return `<div class="f-facts">${paragraphs(e).map(p => `<div class="f-fact"${p.hint ? ` title="${esc(p.hint)}"` : ''}><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(p.label)}</span><span>${richText(p.text)}</span>${p.patch ? `<pre class="patch">${esc(p.patch)}</pre>` : ''}</div>`).join('')}</div>`;
+  return `<div class="f-facts">${paragraphs(e).map(p => `<div class="f-fact"${p.hint ? ` title="${esc(p.hint)}"` : ''}><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(p.label)}</span><span>${withRefs(p.text, p.refs, richText)}</span>${p.patch ? `<pre class="patch">${esc(p.patch)}</pre>` : ''}</div>`).join('')}</div>`;
 }
 
 

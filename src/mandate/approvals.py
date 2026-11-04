@@ -90,15 +90,41 @@ def awaits_resign(kind, verdict):
     return kind != "decision" and verdict.get("v") in ("ask", "bad") and (verdict.get("reply") or {}).get("v") == "accept"
 
 
+def packed_items(pack):
+    packed = {}
+    for name in PACK_FILES.values():
+        data = rounds.read_complete_json(Path(pack) / name) or {}
+        packed.update({item["id"]: item for item in (data.get("items", []) if isinstance(data, dict) else data)})
+    return packed
+
+
+def merge(previous, entries, packed, draft):
+    """Подписи пунктов вне пакета остаются как были, пункты пакета берутся из новых подписей.
+    Порядок — порядок черновика, подписи пунктов, которых в черновике уже нет, — в конце."""
+    old = {entry.get("id"): entry for entry in previous or []}
+    new = {entry["id"]: entry for entry in entries}
+    order = unique_ids([*[item.get("id") for kind in DRAFT_FILES for item in draft[kind]], *old])
+    merged = []
+    for item_id in order:
+        source = new if item_id in packed else old
+        if item_id in source:
+            merged.append(source[item_id])
+    counts = {"kept": sum(1 for item_id in old if item_id not in packed),
+              "updated": sum(1 for item_id in new if item_id in old),
+              "added": sum(1 for item_id in new if item_id not in old),
+              "dropped": [item_id for item_id in old if item_id in packed and item_id not in new]}
+    return merged, counts
+
+
+def unique_ids(ids):
+    return list(dict.fromkeys(ids))
+
+
 def build(pack, draft, by, previous=(), now=None):
     """Подписи по оценкам консоли. Пункт, чей текст изменился после сборки пакета, не подписывается:
     владелец видел другой текст. Групповая подпись «Что не ломаем» действует только на guard-сценарий."""
-    pack = Path(pack)
-    verdicts = rounds.read_complete_json(pack / "verdicts.json") or {}
-    packed = {}
-    for name in PACK_FILES.values():
-        data = rounds.read_complete_json(pack / name) or {}
-        packed.update({item["id"]: item for item in (data.get("items", []) if isinstance(data, dict) else data)})
+    verdicts = rounds.read_complete_json(Path(pack) / "verdicts.json") or {}
+    packed = packed_items(pack)
     previous = {entry.get("id"): entry for entry in previous or []}
     at = (now or datetime.now()).strftime("%Y-%m-%dT%H:%M")
     entries, skipped, ungrouped = [], [], []
@@ -138,20 +164,28 @@ def main(argv=None, prog=None):
     parser.add_argument("--draft", required=True, help="каталог черновика: scenarios.yaml, decisions.yaml, assumptions.yaml")
     parser.add_argument("--by", required=True, help="кто подписывает")
     parser.add_argument("--out", help="куда записать; по умолчанию approvals.yaml в каталоге черновика")
+    parser.add_argument("--replace", action="store_true",
+                        help="перезаписать файл подписями только этого пакета; по умолчанию подписи пунктов вне пакета сохраняются")
     args = parser.parse_args(argv)
     out = Path(args.out) if args.out else Path(args.draft) / "approvals.yaml"
-    previous = yaml.safe_load(out.read_text()) if out.exists() else []
+    previous = (yaml.safe_load(out.read_text()) or []) if out.exists() else []
     draft = load_draft(args.draft)
     try:
         entries, skipped, ungrouped = build(args.pack, draft, args.by, previous)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 1
+    if not args.replace:
+        entries, counts = merge(previous, entries, packed_items(args.pack), draft)
     out.write_text(yaml.safe_dump(entries, allow_unicode=True, sort_keys=False, width=1000) if entries else "[]\n")
     for line in skipped:
         print(f"Пропущено: {line}")
     approved = sum(1 for entry in entries if entry.get("verdict") == "approved" or "chosen" in entry)
     provisional = sum(1 for entry in entries if entry.get("provisional"))
+    if not args.replace:
+        print(f"сохранено прежних: {counts['kept']}, обновлено: {counts['updated']}, добавлено: {counts['added']}")
+        if counts["dropped"]:
+            print(f"Подпись снята, в пакете нет оценки ({len(counts['dropped'])}): {', '.join(counts['dropped'])}")
     print(f"Подписей: {len(entries)}, из них утверждено или выбрано: {approved}, предварительных: {provisional}; файл {out}")
     signed = {entry["id"] for entry in entries}
     unsigned = [item["id"] for kind in DRAFT_FILES for item in draft[kind] if item.get("id") not in signed]
