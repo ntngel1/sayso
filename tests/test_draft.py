@@ -1,4 +1,6 @@
+import contextlib
 from datetime import datetime
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -259,7 +261,7 @@ class ApproveTests(DraftFixture):
 
     def sign(self, verdicts, previous=()):
         rounds.write_json(self.pack / "verdicts.json", verdicts)
-        entries, skipped = approvals.build(self.pack, approvals.load_draft(self.draft), "kirill", previous, NOW)
+        entries, skipped, _ = approvals.build(self.pack, approvals.load_draft(self.draft), "kirill", previous, NOW)
         return {entry["id"]: entry for entry in entries}, skipped
 
     def decision(self, verdict):
@@ -280,6 +282,41 @@ class ApproveTests(DraftFixture):
 
         self.assertEqual((signed["S-1-2"]["verdict"], signed["S-1-2"]["chosen_via"]), ("approved", "group"))
         self.assertNotIn("note", signed["S-1-2"])
+
+    def test_group_verdict_on_scenario_that_is_no_longer_guard_is_skipped(self):
+        signed, skipped = self.sign({"S-1-1": {"v": "ok", "choice": "group", "choiceText": "текущее поведение сохраняется", "note": ""}})
+
+        self.assertNotIn("S-1-1", signed)
+        self.assertEqual(skipped, ["S-1-1: групповая подпись «Что не ломаем», а пункт больше не guard — подпиши заново"])
+
+    def test_accepted_answer_on_scenario_question_or_error_awaits_new_signature(self):
+        accepted = {"round": 2, "v": "accept", "note": ""}
+        signed, _ = self.sign({"S-1-1": {"v": "ask", "choice": "ask", "note": "почему 200?", "sent": 2, "reply": accepted},
+                               "A-1-1": {"v": "bad", "choice": "bad", "note": "не сразу", "sent": 2, "reply": accepted}})
+
+        self.assertEqual(signed, {})
+
+    def test_accepted_answer_on_decision_choice_stays_signed(self):
+        signed = self.decision({"v": "bad", "choice": "opt0", "note": "", "sent": 1, "reply": {"round": 1, "v": "accept", "note": ""}})
+
+        self.assertEqual((signed["chosen"], signed["chosen_via"]), ("a", "manual"))
+
+    def test_signature_after_accepted_answer_replaces_question_and_is_marked_rechosen(self):
+        signed, _ = self.sign({"S-1-1": {"v": "ok", "choice": "ok", "choiceText": "Верно", "note": "почему 200?", "clarify": False,
+                                         "history": [{"round": 2, "v": "ask", "choice": "ask", "choiceText": "Вопрос", "note": "почему 200?",
+                                                      "sent": 2, "reply": {"round": 2, "v": "accept", "note": ""}}]}})
+
+        self.assertEqual((signed["S-1-1"]["verdict"], signed["S-1-1"]["note"], signed["S-1-1"]["rechosen"]), ("approved", "почему 200?", True))
+
+    def test_approve_lists_unsigned_items_and_ungrouped_scenarios(self):
+        rounds.write_json(self.pack / "verdicts.json", {"S-1-1": {"v": "ok", "choice": "group", "note": ""}, "D-1-1": {"v": "ok", "choice": "keep"}})
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.draft), "--by", "kirill", "--out", str(self.root / "approvals.yaml")])
+
+        self.assertIn("Без подписи (3): S-1-1, S-1-2, A-1-1", output.getvalue())
+        self.assertIn("Групповая подпись снята, пункт не guard (1): S-1-1", output.getvalue())
 
     def test_own_scenario_verdict_has_no_chosen_via(self):
         signed, _ = self.sign({"S-1-2": {"v": "ok", "choice": "ok", "note": ""}})

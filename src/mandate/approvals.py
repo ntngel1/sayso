@@ -78,9 +78,15 @@ def chosen_signature(kind, item, verdict, alternatives_of):
     return {"chosen": item.get("recommendation"), "chosen_via": "recommendation", "note": note}
 
 
+def awaits_resign(kind, verdict):
+    """Принятый ответ на «Ошибку» или «Вопрос» обновил текст пункта: прежняя оценка относится к старому тексту.
+    У развилки «Ошибка» — выбор варианта, он остаётся подписью."""
+    return kind != "decision" and verdict.get("v") in ("ask", "bad") and (verdict.get("reply") or {}).get("v") == "accept"
+
+
 def build(pack, draft, by, previous=(), now=None):
     """Подписи по оценкам консоли. Пункт, чей текст изменился после сборки пакета, не подписывается:
-    владелец видел другой текст."""
+    владелец видел другой текст. Групповая подпись «Что не ломаем» действует только на guard-сценарий."""
     pack = Path(pack)
     verdicts = rounds.read_complete_json(pack / "verdicts.json") or {}
     packed = {}
@@ -89,7 +95,7 @@ def build(pack, draft, by, previous=(), now=None):
         packed.update({item["id"]: item for item in (data.get("items", []) if isinstance(data, dict) else data)})
     previous = {entry.get("id"): entry for entry in previous or []}
     at = (now or datetime.now()).strftime("%Y-%m-%dT%H:%M")
-    entries, skipped = [], []
+    entries, skipped, ungrouped = [], [], []
     for kind in DRAFT_FILES:
         for item in draft[kind]:
             verdict = verdicts.get(item.get("id"))
@@ -98,6 +104,12 @@ def build(pack, draft, by, previous=(), now=None):
             current = item_hash(kind, item)
             if packed.get(item["id"], {}).get("hash") != current:
                 skipped.append(f"{item['id']}: текст в черновике изменился после сборки пакета, пересобери draft-pack")
+                continue
+            if verdict.get("choice") == "group" and item.get("kind") != "guard":
+                ungrouped.append(item["id"])
+                skipped.append(f"{item['id']}: групповая подпись «Что не ломаем», а пункт больше не guard — подпиши заново")
+                continue
+            if awaits_resign(kind, verdict):
                 continue
             signed = signature(kind, item, verdict, alternatives)
             if signed is None:
@@ -111,7 +123,7 @@ def build(pack, draft, by, previous=(), now=None):
             entries.append(entry)
     unknown = sorted(set(verdicts) - {item.get("id") for kind in DRAFT_FILES for item in draft[kind]})
     skipped += [f"{item_id}: такого пункта в черновике нет" for item_id in unknown]
-    return entries, skipped
+    return entries, skipped, ungrouped
 
 
 def main(argv=None, prog=None):
@@ -123,8 +135,9 @@ def main(argv=None, prog=None):
     args = parser.parse_args(argv)
     out = Path(args.out) if args.out else Path(args.draft) / "approvals.yaml"
     previous = yaml.safe_load(out.read_text()) if out.exists() else []
+    draft = load_draft(args.draft)
     try:
-        entries, skipped = build(args.pack, load_draft(args.draft), args.by, previous)
+        entries, skipped, ungrouped = build(args.pack, draft, args.by, previous)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 1
@@ -134,6 +147,11 @@ def main(argv=None, prog=None):
     approved = sum(1 for entry in entries if entry.get("verdict") == "approved" or "chosen" in entry)
     provisional = sum(1 for entry in entries if entry.get("provisional"))
     print(f"Подписей: {len(entries)}, из них утверждено или выбрано: {approved}, предварительных: {provisional}; файл {out}")
+    signed = {entry["id"] for entry in entries}
+    unsigned = [item["id"] for kind in DRAFT_FILES for item in draft[kind] if item.get("id") not in signed]
+    print(f"Без подписи ({len(unsigned)}): {', '.join(unsigned) or 'нет'}")
+    if ungrouped:
+        print(f"Групповая подпись снята, пункт не guard ({len(ungrouped)}): {', '.join(ungrouped)}")
     return 0
 
 

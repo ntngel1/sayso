@@ -132,9 +132,10 @@ button { font: inherit; color: inherit; }
 .t-batch { font: inherit; border: 0; padding: 0 4px; cursor: pointer; background: var(--paper); color: var(--ink); }
 .t-batch.wait { background: transparent; color: var(--paper); opacity: .7; cursor: default; }
 .send-error { color: var(--bad); font-size: 12.5px; }
-.f-segs i.answer { background: var(--accent); opacity: .5; }
+.f-segs i.answer, .f-segs i.resign { background: var(--accent); opacity: .5; }
 .f-segs i.wait { background: var(--muted); }
 .t-row.ans { color: var(--accent); }
+p.resign { color: var(--accent); font-weight: 600; }
 .c-dot.ans i { background: var(--accent); }
 
 .no-server { max-width: 640px; margin: 15vh auto 0; padding-inline: max(20px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 12px; }
@@ -400,7 +401,7 @@ const EVIDENCE = { 'route-test': 'Покрыто route-тестом', 'unit-test
 const STATUS = { confirmed: 'Подтверждено данными', contradicted: 'Опровергнуто данными', unverified: 'Не проверено' };
 const MSTATUS = { killed: 'Мутацию поймали тесты', survived: 'Мутация выжила', broken: 'Мутация не скомпилировалась', 'no-tests': 'Тесты мутации не запустились' };
 const SOURCE = { agent: 'решил агент', docs: 'записано в docs, автор неясен', owner: 'решил ты' };
-const VLABEL = { ok: '✓', bad: 'ошибка', ask: 'вопрос', answer: 'ответ', wait: 'в пачке' };
+const VLABEL = { ok: '✓', bad: 'ошибка', ask: 'вопрос', answer: 'ответ', wait: 'в пачке', resign: 'ждёт подписи' };
 const ASTATUS = { fixed: 'Исправлено', answered: 'Ответ', disagree: 'Агент не согласен', 'needs-owner': 'Нужно твоё решение' };
 
 const flows = DATA.flows;
@@ -433,16 +434,20 @@ const replyOf = id => { const a = answerOf(id), reply = verdicts[id]?.reply; ret
 const answerPending = id => !!answerOf(id) && !replyOf(id);
 const canRechoose = e => e.kind === 'decision' && replyOf(e.id)?.v === 'reject';
 const REPLY_KEYS = ['accept', 'reject'];
-const reviewed = id => id === GUARD_ID ? guards.every(g => reviewed(g.id)) : answerOf(id) ? !answerPending(id) : !!vOf(id);
+const acceptedUnsigned = e => !!DATA.draft && e.kind !== 'decision' && ['ask', 'bad'].includes(vOf(e.id)) && replyOf(e.id)?.v === 'accept';
+const ungrouped = e => !!DATA.draft && verdicts[e.id]?.choice === 'group' && !isGuard(e);
+const awaitsSign = id => !!entryById[id] && (acceptedUnsigned(entryById[id]) || ungrouped(entryById[id]));
+const reviewed = id => id === GUARD_ID ? guards.every(g => reviewed(g.id)) : awaitsSign(id) ? false : answerOf(id) ? !answerPending(id) : !!vOf(id);
 const markOf = id => {
   if (id === GUARD_ID) return reviewed(id) ? 'ok' : undefined;
+  if (awaitsSign(id)) return 'resign';
   if (answerPending(id)) return 'answer';
   if (waitingRound(id)) return 'wait';
   const reply = replyOf(id);
   if (reply) return reply.v === 'accept' ? 'ok' : 'bad';
   return vOf(id);
 };
-const canClarify = id => !!DATA.draft && !answerOf(id) && ['ok', 'bad'].includes(vOf(id)) && verdicts[id].choice !== 'own';
+const canClarify = id => !!DATA.draft && !answerOf(id) && !awaitsSign(id) && ['ok', 'bad'].includes(vOf(id)) && verdicts[id].choice !== 'own';
 const provisional = id => canClarify(id) && !!verdicts[id].clarify;
 const regroup = () => entries.forEach(e => { e.group = answerPending(e.id) ? 0 : e.base + 1; });
 regroup();
@@ -516,18 +521,20 @@ function guardTableHtml() {
   }).join('')}</tbody></table></div>`;
 }
 
+const VERDICT_CHOICES = [
+  { key: 'ok', v: 'ok', title: 'Верно' },
+  { key: 'bad', v: 'bad', title: 'Ошибка' },
+  { key: 'ask', v: 'ask', title: 'Вопрос' }
+];
 function optionsOf(e) {
   if (e.kind === 'guards') return [{ key: 'group', v: 'ok', title: 'Текущее поведение сохраняется' }];
   if (answerOf(e.id)) return [
     { key: 'accept', v: 'ok', title: 'Принять ответ' },
     { key: 'reject', v: 'bad', title: 'Не так — ещё раз' },
-    ...(canRechoose(e) ? decisionChoices(e).filter(o => o.key !== 'ask') : [])
+    ...(canRechoose(e) ? decisionChoices(e).filter(o => o.key !== 'ask') : []),
+    ...(acceptedUnsigned(e) ? VERDICT_CHOICES : [])
   ];
-  return e.kind === 'decision' ? decisionChoices(e) : [
-    { key: 'ok', v: 'ok', title: 'Верно' },
-    { key: 'bad', v: 'bad', title: 'Ошибка' },
-    { key: 'ask', v: 'ask', title: 'Вопрос' }
-  ];
+  return e.kind === 'decision' ? decisionChoices(e) : VERDICT_CHOICES;
 }
 function decisionChoices(e) {
   const choices = e.decision.options
@@ -543,6 +550,7 @@ function decisionChoices(e) {
 const pressed = (e, o) => {
   if (e.kind === 'guards') return !unsignedGuards().length && groupSigned().length > 0;
   if (answerOf(e.id) && REPLY_KEYS.includes(o.key)) return replyOf(e.id)?.v === o.key;
+  if (awaitsSign(e.id)) return false;
   const v = verdicts[e.id];
   return !!v?.v && (v.choice ? v.choice === o.key : v.v === o.v);
 };
@@ -569,7 +577,7 @@ const filterLabel = () => [
 ].filter(Boolean).join(' · ');
 const clearFilters = () => { filter.group = null; filter.flow = null; filter.module = null; };
 const counts = () => {
-  const n = k => counted.filter(e => vOf(e.id) === k).length;
+  const n = k => counted.filter(e => vOf(e.id) === k && !awaitsSign(e.id)).length;
   return { done: counted.filter(e => reviewed(e.id)).length, total: counted.length, bad: n('bad'), ask: n('ask'), provisional: counted.filter(e => provisional(e.id)).length };
 };
 
@@ -870,9 +878,14 @@ function threadHtml(e) {
 
 function rechoiceHtml(e, cls) {
   const v = verdicts[e.id];
+  if (acceptedUnsigned(e)) return `<p class="${cls} resign">Ответ принят, текст пункта обновлён — подпиши заново. Прошлая оценка: ${esc(v.choiceText || VLABEL[v.v] || '')}${v.sent ? ` (пачка ${v.sent})` : ''}.</p>`;
+  if (ungrouped(e)) return `<p class="${cls} resign">Групповая подпись снята: сценарий больше не guard — подпиши заново.</p>`;
   if (canRechoose(e)) return `<p class="${cls}">Прошлый выбор: ${esc(v.choiceText || VLABEL[v.v] || '')}${v.sent ? ` (пачка ${v.sent})` : ''}, ответ агента отклонён. Выбери вариант заново или опиши, что не так в ответе.</p>`;
   const last = !answerOf(e.id) && lastRechoice(e.id);
   if (!last) return '';
+  const next = v.sent ? '' : ' Новая подпись уйдёт в следующую пачку.';
+  if (last.choice === 'group') return `<p class="${cls}">Групповая подпись снята: сценарий больше не guard, пункт подписан заново.${next}</p>`;
+  if (last.reply?.v === 'accept') return `<p class="${cls}">Прошлая оценка: ${esc(last.choiceText || VLABEL[last.v] || '')}${last.sent ? ` (пачка ${last.sent})` : ''}, ответ агента принят, пункт подписан заново.${next}</p>`;
   return `<p class="${cls}">Прошлый выбор: ${esc(last.choiceText || VLABEL[last.v] || '')}${last.sent ? ` (пачка ${last.sent})` : ''}, ответ агента отклонён.${v.sent ? '' : ' Новый выбор уйдёт в следующую пачку.'}</p>`;
 }
 
@@ -951,8 +964,8 @@ function termNav(visible) {
     const all = k === GUARD_GROUP ? guards : entries.filter(e => e.group === k);
     return `<div class="t-head">── ${g.name.toLowerCase()} ${all.filter(e => reviewed(e.id)).length}/${all.length} ──</div>` + list.map(e => {
       const v = markOf(e.id);
-      const mark = e.id === currentId ? '›' : (provisional(e.id) ? '?' : '') + ({ ok: '✓', bad: '✗', ask: '?', answer: '»', wait: '…' }[v] || (e.tier === 0 ? '!' : ' '));
-      const cls = e.id === currentId ? 'current' : v === 'answer' ? 'ans' : v === 'ok' || v === 'wait' ? 'done' : (v === 'bad' || (!v && e.tier === 0)) ? 'bad' : '';
+      const mark = e.id === currentId ? '›' : (provisional(e.id) ? '?' : '') + ({ ok: '✓', bad: '✗', ask: '?', answer: '»', wait: '…', resign: '*' }[v] || (e.tier === 0 ? '!' : ' '));
+      const cls = e.id === currentId ? 'current' : v === 'answer' || v === 'resign' ? 'ans' : v === 'ok' || v === 'wait' ? 'done' : (v === 'bad' || (!v && e.tier === 0)) ? 'bad' : '';
       return `<button type="button" class="t-row ${cls}" data-item="${esc(e.id)}" title="${esc(e.text)}">${mark} ${esc(e.id.padEnd(4))}${esc(titleOf(e).toLowerCase())}</button>`;
     }).join('');
   }).join('');
@@ -991,7 +1004,7 @@ function codeBar() {
 function codeNav(visible) {
   $('nav').innerHTML = visible.map(e => {
     const v = markOf(e.id);
-    const cls = e.id === currentId ? 'current' : v === 'answer' ? 'ans' : v ? 'done' : e.base === 0 || e.tier <= 1 ? 'hot' : '';
+    const cls = e.id === currentId ? 'current' : v === 'answer' || v === 'resign' ? 'ans' : v ? 'done' : e.base === 0 || e.tier <= 1 ? 'hot' : '';
     return `<button type="button" class="c-dot ${cls}" data-item="${esc(e.id)}" title="${esc(e.id)}: ${esc(titleOf(e))}" aria-label="${esc(e.id)}"><i></i></button>`;
   }).join('');
 }
@@ -1054,13 +1067,15 @@ function choose(key) {
     if (reply?.v === key) delete verdicts[e.id].reply;
     else verdicts[e.id].reply = { round: answer.round, v: key, note: reply?.note || '' };
     saveVerdicts();
-    if (key === 'accept' && replyOf(e.id)) { nextUnreviewed(); return; }
+    if (key === 'accept' && replyOf(e.id) && !acceptedUnsigned(e)) { nextUnreviewed(); return; }
     refreshQueue();
     if (replyOf(e.id)) $('note')?.focus();
     return;
   }
+  if (ungrouped(e)) { rechoose(e.id, o, 0); return; }
   const v = verdicts[e.id], last = lastRechoice(e.id);
-  if (last && !v.sent && last.choice === key) undoRechoice(e.id);
+  const resigned = last && (last.choice === 'group' || last.reply?.v === 'accept');
+  if (last && !v.sent && (resigned ? pressed(e, o) : last.choice === key)) undoRechoice(e.id);
   else if (pressed(e, o)) { if (last) return; delete verdicts[e.id]; }
   else verdicts[e.id] = { note: v?.note || '', clarify: !!v?.clarify, v: o.v, choice: o.key, choiceText: o.title, ...(last ? { history: v.history } : {}) };
   saveVerdicts();
@@ -1072,7 +1087,7 @@ function choose(key) {
 
 function rechoose(id, o, round) {
   const { reply, sent, history = [], ...v } = verdicts[id];
-  if (v.choice === o.key) return;
+  if (canRechoose(entryById[id]) && v.choice === o.key) return;
   verdicts[id] = { ...v, v: o.v, choice: o.key, choiceText: o.title,
     history: [...history, { round, v: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '', sent, reply }] };
   saveVerdicts();
