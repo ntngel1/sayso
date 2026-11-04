@@ -118,14 +118,16 @@ def scenario_facts(scenario, by_id, negatives):
     return [{"label": label, "text": text, **({"refs": refs} if refs else {})} for label, text, refs in rows if text]
 
 
-def signed_as(entry):
+def signature_text(entry):
     if "chosen" in entry:
-        signed = f"свой вариант: {approvals.flat(entry.get('own'))}" if entry["chosen"] == "own" else f"вариант {entry['chosen']}"
-    elif entry.get("chosen_via") == "group":
-        signed = "текущее поведение сохраняется"
-    else:
-        signed = VERDICT_WORDS.get(entry.get("verdict"), entry.get("verdict") or "")
-    return f"текст изменился после подписи: было «{signed}», {entry.get('by')} {entry.get('at')}"
+        return f"свой вариант: {approvals.flat(entry.get('own'))}" if entry["chosen"] == "own" else f"вариант {entry['chosen']}"
+    if entry.get("chosen_via") == "group":
+        return "текущее поведение сохраняется"
+    return VERDICT_WORDS.get(entry.get("verdict"), entry.get("verdict") or "")
+
+
+def signed_as(entry):
+    return f"текст изменился после подписи: было «{signature_text(entry)}», {entry.get('by')} {entry.get('at')}"
 
 
 def unsigned_only(items, signed):

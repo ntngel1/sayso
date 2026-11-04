@@ -1,0 +1,139 @@
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import yaml
+
+from mandate import adapters, approvals, config, draft_pack, pin_pack, pins, rounds
+
+SECTIONS = ("forks", "tests", "resign", "optional", "signed")
+RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
+PIN_VERDICTS = {"approved": "тест про это", "rejected": "не про это"}
+
+
+def read_yaml(path):
+    return (yaml.safe_load(path.read_text()) or []) if path.exists() else []
+
+
+def signed_text(entry):
+    text = f"{draft_pack.signature_text(entry)}, {entry.get('by')} {entry.get('at')}"
+    return f"{text}; предварительно, вопрос продукту: {approvals.flat(entry.get('question'))}" if entry.get("provisional") else text
+
+
+def mark_spec(item, entry):
+    """Пункт спеки: без подписи — к развилкам, подписан по прежнему тексту — к переподписи, подписан — только для чтения."""
+    if entry is None:
+        return {**item, "phase": "forks", "section": "forks", "queue": True, "mode": "draft"}
+    if entry.get("hash") != item["hash"]:
+        return {**item, "phase": "spec", "section": "resign", "queue": True, "mode": "draft", "stale": draft_pack.signed_as(entry)}
+    return {**item, "phase": "spec", "section": "signed", "queue": False, "mode": "draft", "readonly": True, "signed": signed_text(entry)}
+
+
+def pin_status(claim, pinned):
+    """Тесты сценария подписаны, если на каждый есть подпись с хэшем текущего тела."""
+    tests = claim["pin"]["tests"]
+    entries = [pinned.get((claim["scenario"], *pin_pack.test_key(test).values())) for test in tests]
+    if tests and all(entry and entry.get("body_hash") == test.get("body_hash") for entry, test in zip(entries, tests)):
+        rejected = [entry for entry in entries if entry.get("verdict") == "rejected"]
+        first = (rejected or entries)[0]
+        text = f"{PIN_VERDICTS['rejected']}: {first.get('note', '')}" if rejected else PIN_VERDICTS["approved"]
+        return {"section": "signed", "queue": False, "readonly": True, "signed": f"{text}, {first.get('by')} {first.get('at')}"}
+    previous = next((entry for entry in entries if entry), None)
+    stale = {"stale": f"тесты изменились после подписи: было «{PIN_VERDICTS.get(previous.get('verdict'), previous.get('verdict'))}», "
+                      f"{previous.get('by')} {previous.get('at')}"} if previous else {}
+    high = claim.get("risk") == "high"
+    return {"section": "tests" if high else "optional", "queue": high, **stale}
+
+
+def pin_items(spec, journal, locate, flow_by_scenario, pinned):
+    scenarios = {item["id"]: item for item in spec["scenario"]}
+    items = []
+    for record in pin_pack.merge_journal(journal):
+        scenario = scenarios.get(record["scenario"])
+        if scenario is None:
+            continue
+        tests = [pin_pack.pinned_test(test, locate(test)) for test in record["tests"]]
+        claim = pin_pack.pin_claim(scenario, flow_by_scenario[scenario["id"]], tests,
+                                   {key: record[key] for key in ("reds", "green", "commits", "mutations")})
+        claim = {**claim, "id": approvals.PIN_PREFIX + scenario["id"], "scenario": scenario["id"], "phase": "tests", "mode": "pin"}
+        items.append({**claim, **pin_status(claim, pinned)})
+    return items
+
+
+def queue_order(items, spec_order):
+    """Очередь: развилки (блокирующие первыми), high-тесты по порядку сценариев, переподписи; дальше то, что вне очереди."""
+    def key(item):
+        return (SECTIONS.index(item["section"]), "decision" not in item, not item.get("blocking"),
+                RISK_ORDER.get(item.get("risk"), 3) if item["section"] == "optional" else 0, item["phase"] == "tests",
+                spec_order.get(item.get("scenario", item["id"]), len(spec_order)))
+    for number, item in enumerate(sorted(items, key=key)):
+        item["order"] = number
+
+
+def convert(spec, journal, locate, head, signed, pinned):
+    files = draft_pack.convert(spec, head)
+    flow_by_scenario = {claim["id"]: claim["flow"] for claim in files["claims.json"]["items"]}
+    spec_order = {item["id"]: number for number, item in enumerate([*spec["decision"], *spec["scenario"], *spec["assumption"]])}
+    for name in ("claims.json", "decisions.json", "assumptions.json"):
+        files[name]["items"] = [mark_spec(item, signed.get(item["id"])) for item in files[name]["items"]]
+    files["claims.json"]["items"] += pin_items(spec, journal, locate, flow_by_scenario, pinned)
+    queue_order([item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]], spec_order)
+    unknown = [str(record["scenario"]) for record in pin_pack.merge_journal(journal) if record["scenario"] not in flow_by_scenario]
+    return files, unknown
+
+
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description="Один пакет консоли на задачу: развилки и переподписи спеки, «тест про это» по журналу, подписанное — для чтения")
+    parser.add_argument("--spec", required=True, help="каталог спеки изменения spec/changes/KO-<n> с approvals.yaml и pins.yaml")
+    parser.add_argument("--journal", required=True, help="журнал исполнителя journal.yaml")
+    parser.add_argument("--repo", required=True, help="worktree с кодом и тестами")
+    parser.add_argument("--out", required=True, help="каталог пакета; verdicts.json и пачки в нём не трогаются")
+    parser.add_argument("--head", required=True, help="коммит worktree, по которому собран пакет")
+    parser.add_argument("--title", required=True, help="название страницы")
+    parser.add_argument("--subtitle", default="", help="подзаголовок")
+    config.add_argument(parser)
+    args = parser.parse_args(argv)
+    root = config.repo_root(args.repo)
+    try:
+        adapter = adapters.load(config.load(args.config, root)["test_index"])
+    except (ValueError, FileNotFoundError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    head = subprocess.run(["git", "rev-parse", args.head], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+    spec_dir = Path(args.spec)
+    spec = approvals.load_draft(spec_dir)
+    spec["groups"] = draft_pack.section_groups(spec_dir / "scenarios.yaml")
+    signed = {entry.get("id"): entry for entry in read_yaml(spec_dir / "approvals.yaml")}
+    pinned = {(entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values()): entry for entry in read_yaml(spec_dir / pins.PINS_FILE)}
+    files, unknown = convert(spec, pin_pack.load_journal(args.journal),
+                             lambda test: adapter.test_source(root, *(str(test.get(key) or "") for key in pin_pack.TEST_KEYS)), head, signed, pinned)
+    out = Path(args.out)
+    for name, data in files.items():
+        rounds.write_json(out / name, data)
+    rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve())})
+    items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
+    queued = [item for item in items if item.get("queue")]
+    summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": "", "total": len(queued), "draft": False, "pin": False, "task": True}
+    (out / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
+    for scenario_id in unknown:
+        print(f"Пропущено: {scenario_id}: такого сценария в спеке нет")
+    missing = [f"{item['scenario']}: {test['suite']} «{test['name']}»" for item in items if item.get("phase") == "tests" for test in item["pin"]["tests"] if not test["found"]]
+    for line in missing:
+        print(f"Тест не найден в worktree: {line}")
+    sections = {section: sum(1 for item in items if item["section"] == section) for section in SECTIONS}
+    spec_items = [item for item in items if item["phase"] == "spec"]
+    tests = [item for item in items if item["phase"] == "tests"]
+    print(f"Пакет {out}: к подписи {len(queued)} — развилки {sections['forks']}, high-тесты {sections['tests']}, переподписи {sections['resign']}")
+    print(f"Спека: подписано {sum(1 for item in spec_items if item.get('readonly'))} из {len(spec_items)}; "
+          f"тесты: сценариев {len(tests)}, подписано {sum(1 for item in tests if item.get('readonly'))}, не high без подписи {sections['optional']}, "
+          f"тестов не найдено {len(missing)}")
+    resign = [item["id"] for item in items if item["section"] == "resign"]
+    if resign:
+        print(f"Переподпись ({len(resign)}): {', '.join(resign)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

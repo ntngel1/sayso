@@ -11,6 +11,8 @@ from mandate import rounds
 DRAFT_FILES = {"scenario": "scenarios.yaml", "decision": "decisions.yaml", "assumption": "assumptions.yaml"}
 PACK_FILES = {"scenario": "claims.json", "decision": "decisions.json", "assumption": "assumptions.json"}
 HASH_LENGTH = 12
+PIN_PREFIX = "pin:"
+TASK_FILE = "task.json"
 
 
 def flat(value):
@@ -120,10 +122,16 @@ def unique_ids(ids):
     return list(dict.fromkeys(ids))
 
 
+def task_meta(pack):
+    return rounds.read_complete_json(Path(pack) / TASK_FILE)
+
+
 def build(pack, draft, by, previous=(), now=None):
     """Подписи по оценкам консоли. Пункт, чей текст изменился после сборки пакета, не подписывается:
-    владелец видел другой текст. Групповая подпись «Что не ломаем» действует только на guard-сценарий."""
-    verdicts = rounds.read_complete_json(Path(pack) / "verdicts.json") or {}
+    владелец видел другой текст. Групповая подпись «Что не ломаем» действует только на guard-сценарий.
+    Пункт пакета задачи, показанный только для чтения, уже подписан — его оценка не трогается; pin-оценки — в pins.yaml."""
+    verdicts = {key: value for key, value in (rounds.read_complete_json(Path(pack) / "verdicts.json") or {}).items()
+                if not key.startswith(PIN_PREFIX)}
     packed = packed_items(pack)
     previous = {entry.get("id"): entry for entry in previous or []}
     at = (now or datetime.now()).strftime("%Y-%m-%dT%H:%M")
@@ -134,6 +142,8 @@ def build(pack, draft, by, previous=(), now=None):
             if not verdict:
                 continue
             current = item_hash(kind, item)
+            if packed.get(item["id"], {}).get("readonly"):
+                continue
             if packed.get(item["id"], {}).get("hash") != current:
                 skipped.append(f"{item['id']}: текст в черновике изменился после сборки пакета, пересобери draft-pack")
                 continue
@@ -167,7 +177,7 @@ def reworked(entries, draft):
 
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Подписи владельца по оценкам консоли: approvals.yaml для черновика спеки")
-    parser.add_argument("--pack", required=True, help="каталог пакета консоли с verdicts.json")
+    parser.add_argument("--pack", required=True, help="каталог пакета консоли с verdicts.json; у пакета задачи pin-оценки уходят в pins.yaml")
     parser.add_argument("--draft", required=True, help="каталог черновика: scenarios.yaml, decisions.yaml, assumptions.yaml")
     parser.add_argument("--by", required=True, help="кто подписывает")
     parser.add_argument("--out", help="куда записать; по умолчанию approvals.yaml в каталоге черновика")
@@ -182,8 +192,9 @@ def main(argv=None, prog=None):
     except ValueError as error:
         print(error, file=sys.stderr)
         return 1
+    task = task_meta(args.pack)
     if not args.replace:
-        entries, counts = merge(previous, entries, packed_items(args.pack), draft)
+        entries, counts = merge(previous, entries, {entry["id"] for entry in entries} if task else packed_items(args.pack), draft)
     out.write_text(yaml.safe_dump(entries, allow_unicode=True, sort_keys=False, width=1000) if entries else "[]\n")
     for line in skipped:
         print(f"Пропущено: {line}")
@@ -202,6 +213,10 @@ def main(argv=None, prog=None):
         print(f"Выбрано не реализованное ({len(rework)}): {', '.join(rework)}")
     if ungrouped:
         print(f"Групповая подпись снята, пункт не guard ({len(ungrouped)}): {', '.join(ungrouped)}")
+    if task:
+        # pins импортирует approvals: импорт на уровне модуля замкнул бы цикл
+        from mandate import pins
+        pins.approve_task(args.pack, args.draft, task["journal"], args.by, PIN_PREFIX)
     return 0
 
 

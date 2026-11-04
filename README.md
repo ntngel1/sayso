@@ -40,6 +40,7 @@ mandate --help
 | `mandate approve --pack <пакет> --draft <черновик> --by <имя> [--replace]` | подписи по оценкам консоли в `approvals.yaml` черновика: сливает с прежними, `--replace` — перезапись |
 | `mandate pin-pack --spec <спека> --journal <журнал> --repo <worktree> --out <пакет> --head <sha> --title …` | журнал исполнителя в пакет консоли: сценарий, тело теста, красный прогон, мутация |
 | `mandate pin-approve --pack <пакет> --spec <спека> --journal <журнал> --by <имя>` | подписи «тест про это» в `pins.yaml` спеки изменения |
+| `mandate task-pack --spec <спека> --journal <журнал> --repo <worktree> --out <пакет> --head <sha> --title …` | один пакет на задачу: развилки, `high`-тесты и переподписи в одной очереди, подписанное — только для чтения; `approve` пишет из него и `approvals.yaml`, и `pins.yaml` |
 | `mandate questions --draft <черновик> [--out <файл>]` | вопросы продукту по предварительным подписям `approvals.yaml` — markdown пачкой |
 | `mandate rebase-check --draft <черновик> --old-base <sha> --new-base <ref> [--branch <ref>] [--out <файл>]` | файлы `touches` и ветки, которые менялись в master после базы, с коммитами — вход помощника rebase |
 | `mandate rebase-merge --draft <черновик> --rebase rebase.yaml` | новые сценарии и развилки помощника в черновик, пометка `rebase` у задетых сценариев; повторный запуск ничего не меняет |
@@ -62,6 +63,9 @@ mandate --help
 комментарием — в `rejected`, с хэшем тела теста, которое видел владелец. Сценарий или тесты журнала,
 изменившиеся после сборки пакета, не подписываются. Когда `pins.yaml` есть, `validate check` предупреждает
 о `high`-сценарии без подписи и о подписи к старому телу теста.
+
+Вместо отдельных `draft-pack --unsigned` и `pin-pack` на каждую часть — один пакет задачи `task-pack`
+(узнаётся по `task.json`): вкладки фаз и общая очередь подписи, подробности — в `docs/spec-format.md`.
 
 У команд, которым нужен конфиг проекта, есть флаг `--config`. По умолчанию это `spec/config.yaml` в корне репозитория.
 

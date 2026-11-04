@@ -34,6 +34,32 @@ def pinned_test(test, source):
                         "lines": [[first + n, text, False] for n, text in enumerate(source["lines"])]}}
 
 
+def merge_journal(journal):
+    """Записи одного сценария из разных частей журнала — одна: тесты и коммиты без повторов, красные прогоны и мутации все."""
+    merged = {}
+    for entry in journal:
+        record = merged.setdefault(entry.get("scenario"), {"scenario": entry.get("scenario"), "tests": [], "reds": [], "green": True,
+                                                          "commits": [], "mutations": []})
+        known = [test_key(test) for test in record["tests"]]
+        record["tests"] += [test for test in entry.get("tests") or [] if test_key(test) not in known]
+        record["reds"] += [entry["red"]] if entry.get("red") else []
+        record["green"] = record["green"] and bool(entry.get("green"))
+        record["commits"] += [str(commit) for commit in entry.get("commits") or [] if str(commit) not in record["commits"]]
+        record["mutations"] += [entry["mutation"]] if entry.get("mutation") else []
+    return list(merged.values())
+
+
+def pin_claim(scenario, flow, tests, pin):
+    return {
+        "id": scenario["id"], "title": scenario.get("title"), "flow": flow,
+        "claim": f"Дано {approvals.flat(scenario.get('given'))} / Когда {approvals.flat(scenario.get('when'))} / Тогда {approvals.flat(scenario.get('then'))}",
+        **{key: approvals.flat(scenario.get(key)) for key in ("given", "when", "then")},
+        "code": [test["excerpt"]["ref"] for test in tests if test["found"]],
+        "evidence": {"level": "unit-test", "refs": [f"{test['suite']}: {test['name']}" for test in tests]},
+        "risk": scenario.get("risk"), "assumptions": [], "pin": {"tests": tests, **pin},
+        "hash": approvals.item_hash("scenario", scenario)}
+
+
 def convert(spec, journal, locate, head):
     """Пункт консоли на запись журнала: сценарий из спеки, тела его тестов из рабочего дерева, красный прогон и мутация."""
     scenarios = {item["id"]: item for item in spec["scenario"]}
@@ -44,16 +70,9 @@ def convert(spec, journal, locate, head):
     for entry in entries:
         scenario = scenarios[entry["scenario"]]
         tests = [pinned_test(test, locate(test)) for test in entry.get("tests") or []]
-        claims.append({
-            "id": scenario["id"], "title": scenario.get("title"), "flow": flow_by_scenario[scenario["id"]],
-            "claim": f"Дано {approvals.flat(scenario.get('given'))} / Когда {approvals.flat(scenario.get('when'))} / Тогда {approvals.flat(scenario.get('then'))}",
-            **{key: approvals.flat(scenario.get(key)) for key in ("given", "when", "then")},
-            "code": [test["excerpt"]["ref"] for test in tests if test["found"]],
-            "evidence": {"level": "unit-test", "refs": [f"{test['suite']}: {test['name']}" for test in tests]},
-            "risk": scenario.get("risk"), "assumptions": [],
-            "pin": {"tests": tests, "red": entry.get("red") or {}, "green": entry.get("green"),
-                    "commits": [str(commit) for commit in entry.get("commits") or []], "mutation": entry.get("mutation")},
-            "hash": approvals.item_hash("scenario", scenario)})
+        claims.append(pin_claim(scenario, flow_by_scenario[scenario["id"]], tests,
+                                {"red": entry.get("red") or {}, "green": entry.get("green"),
+                                 "commits": [str(commit) for commit in entry.get("commits") or []], "mutation": entry.get("mutation")}))
     for flow in flows:
         flow["files"] = draft_pack.unique(ref for claim in claims if claim["flow"] == flow["id"] for ref in claim["code"])
     unknown = [str(entry.get("scenario")) for entry in journal if entry.get("scenario") not in scenarios]

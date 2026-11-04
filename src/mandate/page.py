@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 
-from mandate import config, validate
+from mandate import approvals, config, validate
 
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
@@ -171,8 +171,9 @@ def main(argv=None, prog=None):
     settings = config.load(args.config, root)
     inputs = Path(args.inputs)
     pin = validate.pin_meta(inputs) is not None
+    task = approvals.task_meta(inputs) is not None
     head = git(root, "rev-parse", args.head).strip()
-    hunks = {} if args.draft or pin else parse_hunks(git(root, "diff", git(root, "merge-base", args.base, head).strip(), head))
+    hunks = {} if args.draft or pin or task else parse_hunks(git(root, "diff", git(root, "merge-base", args.base, head).strip(), head))
     added = added_lines(hunks)
     sources = {}
 
@@ -199,11 +200,11 @@ def main(argv=None, prog=None):
         return validate.read_items(inputs / name)[1] or []
 
     items = build_items(items_of("claims.json"), items_of("assumptions.json"), items_of("mutations.json"), step_files,
-                        settings["module_dirs"], args.draft or pin)
+                        settings["module_dirs"], args.draft or pin or task)
     decisions = annotate_decisions(items_of("decisions.json"), items, step_files, settings["module_dirs"])
     for entry in [*items, *decisions]:
         tests = ((entry.get("claim") or {}).get("pin") or {}).get("tests")
-        entry["excerpts"] = ([test["excerpt"] for test in tests if test.get("excerpt")] if pin
+        entry["excerpts"] = ([test["excerpt"] for test in tests if test.get("excerpt")] if tests is not None
                              else [excerpt(ref, read_file, added) for ref in entry.get("code", [])])
     data = {
         "title": args.title,
@@ -218,6 +219,7 @@ def main(argv=None, prog=None):
         "modules": order_modules(items, settings["module_order"]),
         "draft": args.draft,
         "pin": pin,
+        "task": task,
     }
     template = (Path(__file__).parent / "templates" / "page_template.html").read_text()
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
@@ -227,7 +229,10 @@ def main(argv=None, prog=None):
     Path(args.out).write_text(page)
     branch = args.branch or (git(root, "rev-parse", "--abbrev-ref", "HEAD").strip() if git(root, "rev-parse", "HEAD").strip() == head else "")
     reviewable = len(items) + sum(1 for decision in decisions if decision.get("source") != "owner")
-    summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": branch, "total": reviewable, "draft": args.draft, "pin": pin}
+    if task:
+        reviewable = sum(1 for entry in [*items, *decisions] if (entry.get("claim") or entry.get("assumption") or entry).get("queue"))
+    summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": branch, "total": reviewable, "draft": args.draft, "pin": pin,
+               **({"task": True} if task else {})}
     (Path(args.out).parent / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
     print(f"Страница: {args.out} ({Path(args.out).stat().st_size // 1024} КБ, коммит {head[:9]})")
     return 0

@@ -1,0 +1,148 @@
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import unittest
+
+import yaml
+
+from mandate import approvals, pin_pack, rounds, task_pack, validate
+from test_pin import JOURNAL, PinFixture
+
+DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "что отвечать",
+              "options": [{"id": "a", "text": "409", "consequence": "как параллельный"}, {"id": "b", "text": "503", "consequence": "текст ошибки"}],
+              "recommendation": "a", "raised": "implementation", "implemented": "a", "cause": "Refund.scala:1", "blocking": False, "scenarios": ["S-1-1"]},
+             {"id": "D-1-2", "title": "Блокирующая развилка", "question": "что делать",
+              "options": [{"id": "a", "text": "так", "consequence": "одно"}, {"id": "b", "text": "иначе", "consequence": "другое"}],
+              "recommendation": "a", "raised": "implementation", "blocking": True, "scenarios": []}]
+
+PART_TWO = {"scenario": "S-1-1", "tests": [{"module": "ok-admin", "suite": "controllers.RefundSpec", "name": "S-1-2 возврат без права отклонён"},
+                                           JOURNAL[1]["tests"][0]],
+            "red": {"how": "assert", "tail": "500"}, "green": True, "commits": ["abc1234", "def5678"],
+            "mutation": {"file": "ok_admin/app/Other.scala", "old": "a", "new": "b", "module": "ok-admin", "tests": ["controllers.RefundSpec"]}}
+
+
+class TaskFixture(PinFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.write("spec/changes/KO-1/decisions.yaml", yaml.safe_dump(DECISIONS, allow_unicode=True))
+        self.write_journal([*JOURNAL, PART_TWO])
+
+    def sign(self, entries):
+        (self.spec / "approvals.yaml").write_text(yaml.safe_dump(entries, allow_unicode=True, sort_keys=False))
+
+    def signature(self, item_id, **fields):
+        kind, item = next((kind, item) for kind, items in approvals.load_draft(self.spec).items() if kind != "change"
+                          for item in items if item.get("id") == item_id)
+        return {"id": item_id, "hash": approvals.item_hash(kind, item), "by": "anna", "at": "2026-11-01T10:00", **fields}
+
+    def build_task(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            task_pack.main(["--spec", str(self.spec), "--journal", str(self.journal), "--repo", str(self.root), "--out", str(self.pack),
+                            "--head", self.head, "--title", "KO-1"])
+        self.output = out.getvalue()
+        return {item["id"]: item for name in ("claims.json", "decisions.json", "assumptions.json")
+                for item in json.loads((self.pack / name).read_text())["items"]}
+
+    def approve_task(self, verdicts):
+        rounds.write_json(self.pack / "verdicts.json", verdicts)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+        return yaml.safe_load((self.spec / "approvals.yaml").read_text()), yaml.safe_load((self.spec / "pins.yaml").read_text()), out.getvalue()
+
+
+class TaskPackTests(TaskFixture):
+
+    def test_journal_records_of_one_scenario_merge_into_one_pin_item(self):
+        pin = self.build_task()["pin:S-1-1"]["pin"]
+
+        self.assertEqual([test["name"] for test in pin["tests"]], ["S-1-1 админ возвращает продажу", "S-1-2 возврат без права отклонён"])
+        self.assertEqual(pin["commits"], ["abc1234", "def5678"])
+        self.assertEqual([red["how"] for red in pin["reds"]], ["compile", "assert"])
+        self.assertEqual([mutation["file"] for mutation in pin["mutations"]], ["ok_admin/app/Refund.scala", "ok_admin/app/Other.scala"])
+
+    def test_scenario_as_spec_item_and_as_pin_test_have_different_keys_and_pass_validation(self):
+        items = self.build_task()
+
+        self.assertEqual((items["S-1-1"]["phase"], items["pin:S-1-1"]["phase"], items["pin:S-1-1"]["scenario"]), ("forks", "tests", "S-1-1"))
+        self.assertEqual(validate.validate(self.root, self.pack, "HEAD", self.head).errors, [])
+
+    def test_queue_goes_forks_blocking_first_then_high_tests_then_resigns_and_signed_stay_read_only(self):
+        self.sign([self.signature("S-1-1", verdict="approved"), {**self.signature("S-1-2", verdict="approved"), "hash": "000000000000"}])
+
+        items = self.build_task()
+        queue = sorted((item for item in items.values() if item["queue"]), key=lambda item: item["order"])
+
+        self.assertEqual([item["id"] for item in queue], ["D-1-2", "D-1-1", "pin:S-1-1", "S-1-2"])
+        self.assertEqual((items["S-1-1"]["readonly"], items["S-1-1"]["signed"]), (True, "верно, anna 2026-11-01T10:00"))
+        self.assertIn("текст изменился после подписи", items["S-1-2"]["stale"])
+        self.assertEqual((items["pin:S-1-2"]["section"], items["pin:S-1-2"]["queue"]), ("optional", False))
+        self.assertEqual(json.loads((self.pack / "pack.json").read_text())["total"], 4)
+
+    def test_pinned_test_with_current_body_leaves_queue_and_changed_body_returns_as_stale(self):
+        tests = self.build_task()["pin:S-1-1"]["pin"]["tests"]
+        pins = [{"scenario": "S-1-1", "test": pin_pack.test_key(test), "body_hash": test["body_hash"], "by": "anna", "at": "2026-11-01T10:00",
+                 "verdict": "approved"} for test in tests]
+        (self.spec / "pins.yaml").write_text(yaml.safe_dump(pins, allow_unicode=True))
+
+        self.assertEqual(self.build_task()["pin:S-1-1"]["signed"], "тест про это, anna 2026-11-01T10:00")
+
+        (self.spec / "pins.yaml").write_text(yaml.safe_dump([{**pins[0], "body_hash": "000000000000"}, pins[1]], allow_unicode=True))
+        item = self.build_task()["pin:S-1-1"]
+
+        self.assertEqual((item["queue"], item["stale"]), (True, "тесты изменились после подписи: было «тест про это», anna 2026-11-01T10:00"))
+
+    def test_rebuild_keeps_owner_verdicts(self):
+        self.build_task()
+        verdicts = {"D-1-1": {"v": "ok", "choice": "opt0"}, "pin:S-1-1": {"v": "ok", "choice": "ok"}}
+        rounds.write_json(self.pack / "verdicts.json", verdicts)
+
+        self.build_task()
+
+        self.assertEqual(json.loads((self.pack / "verdicts.json").read_text()), verdicts)
+
+    def test_page_shows_task_items_with_test_bodies_for_pins(self):
+        self.build_task()
+        out = self.pack / "page.html"
+
+        subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
+                        "--out", str(out)], cwd=self.root, capture_output=True, text=True, check=True)
+
+        data = json.loads(out.read_text().split("const DATA = ", 1)[1].split(";\n", 1)[0])
+        items = {item["id"]: item for item in data["items"]}
+        self.assertTrue(data["task"])
+        self.assertEqual(items["pin:S-1-1"]["excerpts"][0]["focus"], [11, 11])
+        self.assertEqual(items["S-1-1"]["excerpts"], [])
+
+
+class TaskApproveTests(TaskFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.old = self.signature("S-1-2", verdict="approved")
+        self.sign([self.old])
+        self.other_pin = {"scenario": "S-1-9", "test": {"module": "m", "suite": "s", "name": "n"}, "body_hash": "aaaaaaaaaaaa",
+                          "by": "anna", "at": "2026-11-01T10:00", "verdict": "approved"}
+        (self.spec / "pins.yaml").write_text(yaml.safe_dump([self.other_pin], allow_unicode=True))
+        self.items = self.build_task()
+
+    def test_approve_writes_spec_verdicts_to_approvals_and_pin_verdicts_to_pins_keeping_others(self):
+        signed, pinned, output = self.approve_task({"D-1-1": {"v": "bad", "choice": "opt1"}, "pin:S-1-1": {"v": "ok", "choice": "ok"}})
+
+        self.assertEqual([(entry["id"], entry.get("chosen", entry.get("verdict"))) for entry in signed], [("S-1-2", "approved"), ("D-1-1", "b")])
+        self.assertEqual(signed[0], self.old)
+        self.assertEqual([(entry["scenario"], entry["test"]["name"]) for entry in pinned],
+                         [("S-1-1", "S-1-1 админ возвращает продажу"), ("S-1-1", "S-1-2 возврат без права отклонён"), ("S-1-9", "n")])
+        self.assertIn("Выбрано не реализованное (1): D-1-1 (реализовано a, выбрано b)", output)
+
+    def test_verdict_on_read_only_item_is_neither_resigned_nor_reported(self):
+        signed, _, output = self.approve_task({"S-1-2": {"v": "bad", "choice": "bad", "note": "не так"}})
+
+        self.assertEqual(signed, [self.old])
+        self.assertNotIn("Пропущено", output)
+
+
+if __name__ == "__main__":
+    unittest.main()

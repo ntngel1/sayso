@@ -138,6 +138,17 @@ button { font: inherit; color: inherit; }
 p.resign { color: var(--accent); font-weight: 600; }
 .resign-status { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; color: var(--accent); }
 .c-dot.ans i { background: var(--accent); }
+.task-head { flex: 1 0 100%; display: flex; flex-direction: column; gap: 8px; white-space: normal; padding-bottom: 6px; }
+.task-title { display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; justify-content: space-between; }
+.task-title b { font-size: 15px; font-weight: 600; color: inherit; }
+.task-tabs { display: flex; gap: 0; flex-wrap: wrap; border-block: 1px solid var(--line); }
+.task-tabs button { font: inherit; border: 0; border-right: 1px solid var(--line); background: transparent; color: inherit; padding: 6px 14px; cursor: pointer; }
+.task-tabs button:last-child { border-right: 0; }
+.task-tabs button[aria-pressed="true"] { font-weight: 600; box-shadow: inset 0 -2px 0 var(--accent); }
+.task-tabs button[disabled] { opacity: .55; cursor: default; }
+.task-queue { display: flex; flex-direction: column; gap: 2px; }
+.task-queue b { color: inherit; font-weight: 600; }
+.task-why { opacity: .8; }
 
 .no-server { max-width: 640px; margin: 15vh auto 0; padding-inline: max(20px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 12px; }
 .no-server h1 { font-size: 22px; font-weight: 600; }
@@ -385,7 +396,16 @@ const api = (method, path, body) => fetch(path, { method, headers: { 'X-Review-P
 const pushVerdicts = () => api('PUT', 'api/verdicts', verdicts).catch(() => {});
 const saveVerdicts = () => { clearTimeout(server.saveTimer); server.saveTimer = setTimeout(pushVerdicts, 300); };
 
-const GROUPS = [
+const TASK_GROUPS = [
+  { name: 'Ответы', why: 'агент ответил на пачку' },
+  { name: 'Развилки', why: 'новые пункты спеки без подписи' },
+  { name: 'Тесты', why: 'high: тест про сценарий?' },
+  { name: 'Переподписи', why: 'текст изменился после подписи' },
+  { name: 'Тесты не high', why: 'подпись не обязательна' },
+  { name: 'Подписано', why: 'только для чтения' }
+];
+const TASK_SECTIONS = ['forks', 'tests', 'resign', 'optional', 'signed'];
+const GROUPS = DATA.task ? TASK_GROUPS : [
   { name: 'Ответы', why: 'агент ответил на пачку' },
   { name: 'Решения', why: 'поведение выбрал не ты' },
   { name: 'Сломано', why: 'тест или данные против' },
@@ -394,10 +414,14 @@ const GROUPS = [
   { name: 'Подтверждено', why: 'проверено или решил ты' },
   { name: 'Что не ломаем', why: 'текущее поведение, подпись группой' }
 ];
-const GUARD_GROUP = GROUPS.length - 1;
+const GUARD_GROUP = DATA.task ? -1 : GROUPS.length - 1;
 const GUARD_ID = 'guards';
 const tierOf = rank => rank === 0 ? 0 : rank <= 3 ? 1 : rank <= 6 ? 2 : 3;
-const KIND = { claim: DATA.draft || DATA.pin ? 'сценарий' : 'утверждение', assumption: 'допущение', mutation: 'мутация', decision: 'решение', guards: 'текущее поведение' };
+const sourceOf = e => e.claim || e.decision || e.assumption || {};
+const modeOf = e => sourceOf(e).mode || (DATA.pin ? 'pin' : DATA.draft ? 'draft' : 'review');
+const draftMode = e => !!e && modeOf(e) === 'draft';
+const pinMode = e => !!e && modeOf(e) === 'pin';
+const KIND = { claim: DATA.draft || DATA.pin || DATA.task ? 'сценарий' : 'утверждение', assumption: 'допущение', mutation: 'мутация', decision: 'решение', guards: 'текущее поведение' };
 const EVIDENCE = { 'route-test': 'Покрыто route-тестом', 'unit-test': 'Покрыто unit-тестом', 'live-smoke': 'Проверено вживую', none: 'Без проверки', assumption: 'Держится на допущении' };
 const STATUS = { confirmed: 'Подтверждено данными', contradicted: 'Опровергнуто данными', unverified: 'Не проверено' };
 const MSTATUS = { killed: 'Мутацию поймали тесты', survived: 'Мутация выжила', broken: 'Мутация не скомпилировалась', 'no-tests': 'Тесты мутации не запустились' };
@@ -412,15 +436,21 @@ const decisionEntries = [...DATA.decisions]
   .sort((a, b) => (decisionOrder[a.source] ?? 0) - (decisionOrder[b.source] ?? 0))
   .map(d => ({ id: d.id, kind: 'decision', text: d.decision, decision: d, title: d.title || null, base: d.source === 'owner' ? 4 : 0, tier: d.source === 'owner' ? 3 : 1,
     flows: d.flows || [], modules: d.modules || [], code: d.code || [], excerpts: d.excerpts || [] }));
-const isGuard = e => !!(DATA.draft && e.claim?.guard);
+const isGuard = e => !DATA.task && draftMode(e) && !!e.claim?.guard;
 DATA.items.forEach(i => { i.tier = tierOf(i.rank); i.base = isGuard(i) ? GUARD_GROUP - 1 : i.tier + 1; });
 const guards = DATA.items.filter(isGuard);
 const guardBlock = guards.length ? { id: GUARD_ID, kind: 'guards', title: 'Что не ломаем', text: 'Существующее поведение, которое задача обязана сохранить',
   tier: 3, base: GUARD_GROUP - 1, flows: [...new Set(guards.flatMap(g => g.flows))], modules: [...new Set(guards.flatMap(g => g.modules))], code: [], excerpts: [] } : null;
-const entries = [...decisionEntries.filter(e => e.base === 0), ...DATA.items, ...decisionEntries.filter(e => e.base === 4), ...(guardBlock ? [guardBlock] : [])];
+const entries = DATA.task
+  ? [...decisionEntries, ...DATA.items].sort((a, b) => sourceOf(a).order - sourceOf(b).order)
+  : [...decisionEntries.filter(e => e.base === 0), ...DATA.items, ...decisionEntries.filter(e => e.base === 4), ...(guardBlock ? [guardBlock] : [])];
+if (DATA.task) entries.forEach(e => {
+  const s = sourceOf(e);
+  Object.assign(e, { base: TASK_SECTIONS.indexOf(s.section), phase: s.phase, queue: !!s.queue, readonly: !!s.readonly });
+});
 entries.forEach(e => { e.flowKeys = e.flows.length ? e.flows : ['—']; });
 const entryById = Object.fromEntries(entries.map(e => [e.id, e]));
-const counted = entries.filter(e => !(e.kind === 'decision' && e.base === 4) && e !== guardBlock);
+const counted = entries.filter(e => (DATA.task ? !e.readonly : !(e.kind === 'decision' && e.base === 4)) && e !== guardBlock);
 const codeHref = ref => { const m = String(ref).match(/^(.+?)(?::(\d+(?:-\d+)?))?$/); return `${REPO}${m[1]}?at=${DATA.head}${m[2] ? '#' + m[2] : ''}`; };
 const vOf = id => verdicts[id]?.v;
 const latestRoundWith = id => [...server.rounds].reverse().find(r => r.request.items.some(i => i.id === id));
@@ -435,12 +465,13 @@ const replyOf = id => { const a = answerOf(id), reply = verdicts[id]?.reply; ret
 const answerPending = id => !!answerOf(id) && !replyOf(id);
 const canRechoose = e => e.kind === 'decision' && replyOf(e.id)?.v === 'reject';
 const REPLY_KEYS = ['accept', 'reject'];
-const acceptedUnsigned = e => !!(DATA.draft || DATA.pin) && e.kind !== 'decision' && ['ask', 'bad'].includes(vOf(e.id)) && replyOf(e.id)?.v === 'accept';
-const ungrouped = e => !!DATA.draft && verdicts[e.id]?.choice === 'group' && !isGuard(e);
+const acceptedUnsigned = e => (draftMode(e) || pinMode(e)) && e.kind !== 'decision' && ['ask', 'bad'].includes(vOf(e.id)) && replyOf(e.id)?.v === 'accept';
+const ungrouped = e => draftMode(e) && verdicts[e.id]?.choice === 'group' && !isGuard(e);
 const awaitsSign = id => !!entryById[id] && (acceptedUnsigned(entryById[id]) || ungrouped(entryById[id]));
-const reviewed = id => id === GUARD_ID ? guards.every(g => reviewed(g.id)) : awaitsSign(id) ? false : answerOf(id) ? !answerPending(id) : !!vOf(id);
+const reviewed = id => id === GUARD_ID ? guards.every(g => reviewed(g.id)) : entryById[id]?.readonly ? true : awaitsSign(id) ? false : answerOf(id) ? !answerPending(id) : !!vOf(id);
 const markOf = id => {
   if (id === GUARD_ID) return reviewed(id) ? 'ok' : undefined;
+  if (entryById[id]?.readonly) return 'ok';
   if (awaitsSign(id)) return 'resign';
   if (answerPending(id)) return 'answer';
   if (waitingRound(id)) return 'wait';
@@ -448,7 +479,7 @@ const markOf = id => {
   if (reply) return reply.v === 'accept' ? 'ok' : 'bad';
   return vOf(id);
 };
-const canClarify = id => !!DATA.draft && !answerOf(id) && !awaitsSign(id) && ['ok', 'bad'].includes(vOf(id)) && verdicts[id].choice !== 'own';
+const canClarify = id => draftMode(entryById[id]) && !answerOf(id) && !awaitsSign(id) && ['ok', 'bad'].includes(vOf(id)) && verdicts[id].choice !== 'own';
 const provisional = id => canClarify(id) && !!verdicts[id].clarify;
 const regroup = () => entries.forEach(e => { e.group = answerPending(e.id) ? 0 : e.base + 1; });
 regroup();
@@ -456,7 +487,7 @@ const titleOf = e => e.title || e.text;
 const descOf = e => e.title ? e.text : '';
 const kindLabel = e => isGuard(e) ? 'сценарий · текущее поведение' : e.kind === 'decision'
   ? e.decision.options ? (e.decision.blocking ? 'развилка · блокирующая' : 'развилка') : ({ agent: 'решение агента', docs: 'решение из docs', owner: 'твоё решение' })[e.decision.source] || 'решение'
-  : e.kind === 'assumption' ? `допущение · ${e.assumption.system}` : KIND[e.kind];
+  : e.kind === 'assumption' ? `допущение · ${e.assumption.system}` : DATA.task && pinMode(e) ? 'тест сценария' : KIND[e.kind];
 const kindHot = e => (e.kind === 'decision' && e.base === 0) || e.tier === 0;
 const flowLabel = e => { const names = e.flows.map(f => flowTitle[f]).filter(Boolean); return names.length ? names[0] + (names.length > 1 ? ` +${names.length - 1}` : '') : ''; };
 const IDENT = /\b([a-z][a-z0-9]*[A-Z][A-Za-z0-9]*|[a-z0-9]+(?:_[a-z0-9]+)+)\b/g;
@@ -469,7 +500,7 @@ function guardLineHtml(e, cls) {
   return `<p class="${cls}">Уже так работает, задача это не меняет. ${pinned} <button type="button" class="linkish" data-ref="${GUARD_ID}">Все «Что не ломаем»</button></p>`;
 }
 function descHtml(e, cls, render) {
-  const c = (DATA.draft || DATA.pin) && e.claim?.given ? e.claim : null;
+  const c = (draftMode(e) || pinMode(e)) && e.claim?.given ? e.claim : null;
   if (c) return `${guardLineHtml(e, cls)}<div class="${cls} gwt">${GWT.map(([key, label]) => `<span class="gwt-lbl">${label}</span><span>${richText(c[key])}</span>`).join('')}</div>`;
   return descOf(e) ? `<p class="${cls}">${render(descOf(e))}</p>` : '';
 }
@@ -481,7 +512,7 @@ function withRefs(text, refs, render) {
   return parts.map((part, n) => n % 2 ? `<button type="button" class="linkish" data-ref="${esc(part)}">${esc(part)}</button>` : render(part)).join('');
 }
 function scenarioFactsHtml(e, cls, render) {
-  const facts = DATA.draft ? e.claim?.facts : null;
+  const facts = draftMode(e) ? e.claim?.facts : null;
   if (!facts?.length) return '';
   return `<div class="${cls} gwt s-facts">${facts.map(f => `<span class="gwt-lbl">${esc(f.label)}</span><span>${withRefs(f.text, f.refs, render)}</span>`).join('')}</div>`;
 }
@@ -522,20 +553,21 @@ function guardTableHtml() {
   }).join('')}</tbody></table></div>`;
 }
 
-const VERDICT_CHOICES = [
-  { key: 'ok', v: 'ok', title: DATA.pin ? 'Тест про это' : 'Верно' },
-  { key: 'bad', v: 'bad', title: DATA.pin ? 'Не про это — опишу' : 'Ошибка' },
+const verdictChoices = e => [
+  { key: 'ok', v: 'ok', title: pinMode(e) ? 'Тест про это' : 'Верно' },
+  { key: 'bad', v: 'bad', title: pinMode(e) ? 'Не про это — опишу' : 'Ошибка' },
   { key: 'ask', v: 'ask', title: 'Вопрос' }
 ];
 function optionsOf(e) {
   if (e.kind === 'guards') return [{ key: 'group', v: 'ok', title: 'Текущее поведение сохраняется' }];
-  if (awaitsSign(e.id)) return e.kind === 'decision' ? decisionChoices(e) : VERDICT_CHOICES;
+  if (e.readonly) return [];
+  if (awaitsSign(e.id)) return e.kind === 'decision' ? decisionChoices(e) : verdictChoices(e);
   if (answerOf(e.id)) return [
     { key: 'accept', v: 'ok', title: 'Принять ответ' },
     { key: 'reject', v: 'bad', title: 'Не так — ещё раз' },
     ...(canRechoose(e) ? decisionChoices(e).filter(o => o.key !== 'ask') : [])
   ];
-  return e.kind === 'decision' ? decisionChoices(e) : VERDICT_CHOICES;
+  return e.kind === 'decision' ? decisionChoices(e) : verdictChoices(e);
 }
 function decisionChoices(e) {
   const choices = e.decision.options
@@ -558,7 +590,7 @@ const pressed = (e, o) => {
 };
 
 /* ---------- очередь ---------- */
-const filter = { group: null, flow: null, module: null, hideDone: !!store.get('hideDone') };
+const filter = { group: null, flow: null, module: null, phase: null, hideDone: !!store.get('hideDone') };
 let currentId = store.get('current');
 const firstOpen = () => (entries.find(e => !isGuard(e) && !reviewed(e.id)) || entries[0])?.id;
 if (!entryById[currentId]) currentId = firstOpen();
@@ -569,9 +601,37 @@ const PAGE_TITLE = DATA.title;
 const PAGE_SUB = DATA.subtitle;
 
 const inGuardBlock = e => e.group === GUARD_GROUP && e !== guardBlock;
+const inQueue = e => !e.readonly && !reviewed(e.id) && (e.queue || !!answerOf(e.id));
+const inTask = e => filter.phase ? e.phase === filter.phase : inQueue(e) || (e.id === currentId && !e.readonly);
 const visibleEntries = () => entries.filter(e => inGuardBlock(e) ? e.id === currentId : ((!filter.flow || e.flowKeys.includes(filter.flow)) && (!filter.module || e.modules.includes(filter.module))
-  && (filter.group === null || e.group === filter.group) && (!filter.hideDone || !reviewed(e.id) || e.id === currentId)))
+  && (filter.group === null || e.group === filter.group) && (DATA.task ? inTask(e) : !filter.hideDone || !reviewed(e.id) || e.id === currentId)))
   .sort((a, b) => a.group - b.group);
+const PHASES = [['spec', 'Спека'], ['forks', 'Развилки'], ['tests', 'Тесты'], ['check', 'Проверка']];
+function taskHeadHtml() {
+  if (!DATA.task) return '';
+  const waiting = list => list.filter(e => !e.readonly && !reviewed(e.id));
+  const of = phase => entries.filter(e => e.phase === phase);
+  const spec = of('spec'), forks = waiting(of('forks')), tests = waiting(of('tests')).filter(e => e.queue);
+  const text = { spec: `✓ ${spec.length - waiting(spec).length}/${spec.length}`, forks: forks.length ? `· ${forks.length} ждут` : '✓',
+    tests: tests.length ? `· ${tests.length} high ждут` : '✓', check: '· —' };
+  const tabs = PHASES.map(([phase, name]) => `<button type="button" data-phase="${phase}" aria-pressed="${filter.phase === phase}"${phase === 'check' ? ' disabled' : ''}>${name} ${text[phase]}</button>`).join('');
+  const queued = entries.filter(inQueue).length;
+  const resign = waiting(entries.filter(e => e.base === TASK_SECTIONS.indexOf('resign'))).map(e => e.id);
+  const queue = filter.phase
+    ? `<button type="button" class="linkish" data-phase="">← К подписи сейчас: ${queued}</button>`
+    : `<b>К подписи сейчас: ${queued}</b><span class="task-why">сначала развилки (блокируют переделку), потом high-тесты по порядку сценариев, в конце переподписи по изменённому тексту${resign.length ? ` (${esc(resign.join(', '))})` : ''}</span>`;
+  return `<div class="task-head"><div class="task-title"><b>${esc(PAGE_TITLE)}</b><span class="mono">голова ${esc(DATA.head.slice(0, 9))}</span></div>
+    <div class="task-tabs" role="group" aria-label="Фазы">${tabs}</div><div class="task-queue">${queue}</div></div>`;
+}
+function setPhase(phase) {
+  filter.phase = phase && phase !== filter.phase ? phase : null;
+  currentId = null;
+  refreshQueue();
+}
+const taskPos = visible => {
+  const at = visible.findIndex(x => x.id === currentId) + 1;
+  return `<button type="button" class="linkish" data-move="-1" aria-label="Предыдущий">←</button> ${at} / ${visible.length} <button type="button" class="linkish" data-move="1" aria-label="Следующий">→</button>`;
+};
 const filterLabel = () => [
   filter.group !== null ? GROUPS[filter.group].name.toLowerCase() : '',
   filter.flow ? (filter.flow === '—' ? 'вне потоков' : flowTitle[filter.flow]) : '',
@@ -765,6 +825,7 @@ function refreshQueue() {
   if (mode === 'term') termNav(visible);
   if (mode === 'code') codeNav(visible);
   const e = entryById[currentId];
+  if (!e && DATA.task && !filter.phase) { $('detail').innerHTML = '<p class="empty">К подписи ничего не осталось. Подписанное — во вкладках фаз.</p>'; return; }
   if (!e) { $('detail').innerHTML = '<p class="empty">Под фильтр ничего не попало. <button type="button" class="linkish" data-clear>Сбросить фильтр</button></p>'; return; }
   ({ focus: focusDetail, term: termDetail, code: codeDetail })[mode](e, visible);
 }
@@ -791,12 +852,13 @@ const raisedText = (d, full = false) => {
 };
 function paragraphs(e) {
   const out = [];
-  const stale = (e.claim || e.decision || e.assumption)?.stale;
+  const { stale, signed } = sourceOf(e);
   if (stale) out.push({ label: 'Подпись', text: stale, alarm: true });
+  if (signed) out.push({ label: 'Подписано', text: signed });
   if (e.kind === 'decision') {
     const d = e.decision;
     if (d.options) out.push({ label: 'Откуда развилка', text: raisedText(d), hint: causeOf(d) ? raisedText(d, true) : '' });
-    if (DATA.draft) out.push(...(d.facts || []));
+    if (draftMode(e)) out.push(...(d.facts || []));
     else {
       if (d.consequence) out.push({ label: 'Если так не задумано', text: d.consequence, alarm: e.base === 0 });
       out.push({ label: 'Откуда решение', text: d.source === 'agent' ? 'Ни в задаче, ни в docs его нет.' : d.source_ref || SOURCE[d.source] });
@@ -811,9 +873,9 @@ function paragraphs(e) {
     const c = e.claim, refs = c.evidence?.refs || [];
     const weak = ['none', 'assumption'].includes(c.evidence?.level);
     if (c.pin) out.push(...pinParagraphs(c.pin, c.risk));
-    else if (!DATA.draft) out.push({ label: EVIDENCE[c.evidence?.level] || c.evidence?.level, text: refs.length ? refs.join('; ') : 'Теста на это нет.', alarm: weak && c.risk === 'high' });
+    else if (!draftMode(e)) out.push({ label: EVIDENCE[c.evidence?.level] || c.evidence?.level, text: refs.length ? refs.join('; ') : 'Теста на это нет.', alarm: weak && c.risk === 'high' });
     else if (refs.length) out.push({ label: 'Существующие тесты', text: refs.join('; ') });
-    if (c.note && !(DATA.draft && c.facts?.length)) out.push({ label: DATA.draft ? 'О сценарии' : 'Что смущает', text: c.note });
+    if (c.note && !(draftMode(e) && c.facts?.length)) out.push({ label: draftMode(e) ? 'О сценарии' : 'Что смущает', text: c.note });
   }
   if (e.mutation) {
     const m = e.mutation;
@@ -825,11 +887,13 @@ const RED = { compile: 'не компилировался', assert: 'упал н
 function pinParagraphs(pin, risk) {
   const out = pin.tests.map(t => ({ label: 'Тест', text: `${t.module} · ${t.suite} · ${t.name}${!t.found ? ' — в worktree не найден' : t.truncated ? ' — тело обрезано' : ''}`, alarm: !t.found }));
   if (!pin.tests.length) out.push({ label: 'Тест', text: 'В журнале нет теста.', alarm: true });
-  out.push({ label: 'Красный прогон', text: RED[pin.red.how] || pin.red.how || 'не записан', alarm: !pin.red.how, ...(pin.red.tail ? { patch: pin.red.tail } : {}) });
+  const reds = pin.reds || [pin.red || {}];
+  if (!reds.length) reds.push({});
+  reds.forEach(red => out.push({ label: 'Красный прогон', text: RED[red.how] || red.how || 'не записан', alarm: !red.how, ...(red.tail ? { patch: red.tail } : {}) }));
   if (pin.commits.length) out.push({ label: 'Коммиты', text: pin.commits.join(', ') });
-  const m = pin.mutation;
-  if (m) out.push({ label: 'Мутация', text: [m.file, (m.tests || []).join('; ')].filter(Boolean).join(' — '), patch: `- ${m.old}\n+ ${m.new}` });
-  else if (risk === 'high') out.push({ label: 'Мутация', text: 'Не сдана, а для high обязательна.', alarm: true });
+  const mutations = pin.mutations || (pin.mutation ? [pin.mutation] : []);
+  mutations.forEach(m => out.push({ label: 'Мутация', text: [m.file, (m.tests || []).join('; ')].filter(Boolean).join(' — '), patch: `- ${m.old}\n+ ${m.new}` }));
+  if (!mutations.length && risk === 'high') out.push({ label: 'Мутация', text: 'Не сдана, а для high обязательна.', alarm: true });
   return out;
 }
 function paragraphsHtml(e, lower = false) {
@@ -921,8 +985,8 @@ function noteHtml(e) {
     return `<div class="note-box"><label for="note">Что не так в ответе</label><textarea id="note" class="bad" data-note-reply="${esc(e.id)}" placeholder="Уйдёт в следующую пачку">${esc(reply.note || '')}</textarea></div>`;
   }
   const v = verdicts[e.id] || {};
-  if (DATA.draft ? !v.v : v.v !== 'bad' && v.v !== 'ask') return '';
-  const label = v.choice === 'own' ? 'Как должно быть' : v.v === 'ask' ? 'Вопрос агенту' : !DATA.draft ? (e.kind === 'decision' ? 'Уточнение' : DATA.pin ? 'Чем тест не про это' : 'Что не так')
+  if (draftMode(e) ? !v.v : v.v !== 'bad' && v.v !== 'ask') return '';
+  const label = v.choice === 'own' ? 'Как должно быть' : v.v === 'ask' ? 'Вопрос агенту' : !draftMode(e) ? (e.kind === 'decision' ? 'Уточнение' : pinMode(e) ? 'Чем тест не про это' : 'Что не так')
     : provisional(e.id) ? 'Вопрос продукту' : 'Комментарий к подписи (необязательно)';
   const placeholder = v.v === 'ok' ? 'Уйдёт в approvals.yaml вместе с подписью; исполнитель обязан его учесть' : 'Попадёт в замечания агенту';
   const clarify = canClarify(e.id) ? `<label class="clarify"><input type="checkbox" data-clarify="${esc(e.id)}"${v.clarify ? ' checked' : ''}>Уточнить у продукта — текст выше станет вопросом в пачке</label>` : '';
@@ -936,13 +1000,13 @@ const modeSwitch = () => `<span class="vswitch" role="group" aria-label="Вид"
 
 function focusBar(visible) {
   const e = entryById[currentId];
-  const inGroup = !e ? [] : e.group === GUARD_GROUP ? sortedGuards() : visible.filter(x => x.group === e.group);
+  const inGroup = !e ? [] : DATA.task ? visible : e.group === GUARD_GROUP ? sortedGuards() : visible.filter(x => x.group === e.group);
   const pos = inGroup.findIndex(x => x.id === currentId) + 1;
   const segs = inGroup.length <= 40
     ? `<div class="f-segs" aria-label="Прогресс группы">${inGroup.map(x => `<i class="${x.id === currentId ? 'cur' : markOf(x.id) || ''}"${markOf(x.id) === 'resign' ? ` title="${esc(x.id)}: подпиши заново"` : ''}></i>`).join('')}</div>`
     : `<div class="f-segs bar" aria-label="Прогресс группы"><b style="width:${100 * inGroup.filter(x => reviewed(x.id)).length / Math.max(inGroup.length, 1)}%"></b></div>`;
-  const label = !e ? '' : e.group === GUARD_GROUP ? `Что не ломаем · подписано ${guards.filter(g => reviewed(g.id)).length} из ${guards.length}` : e.group === 0 ? `Ответ ${pos} из ${inGroup.length}` : e.base === 0 ? `Решение ${pos} из ${inGroup.length}` : `${GROUPS[e.group].name} · ${pos} из ${inGroup.length}`;
-  $('bar').innerHTML = `${backHtml('focus')}<button type="button" class="f-search" data-palette><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Найти пункт <span class="k">⌘K</span></button>
+  const label = !e ? '' : DATA.task ? taskPos(visible) : e.group === GUARD_GROUP ? `Что не ломаем · подписано ${guards.filter(g => reviewed(g.id)).length} из ${guards.length}` : e.group === 0 ? `Ответ ${pos} из ${inGroup.length}` : e.base === 0 ? `Решение ${pos} из ${inGroup.length}` : `${GROUPS[e.group].name} · ${pos} из ${inGroup.length}`;
+  $('bar').innerHTML = `${taskHeadHtml()}${backHtml('focus')}<button type="button" class="f-search" data-palette><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Найти пункт <span class="k">⌘K</span></button>
     ${segs}<span class="f-pos">${label}</span>
     ${batchHtml({ send: 'f-send', wait: 'f-wait' })}${modeSwitch()}`;
 }
@@ -972,15 +1036,15 @@ function focusDetail(e) {
     ${resignHtml(e, 'f-desc')}
     <div class="f-options ${optionsOf(e).length === 3 ? 'three' : ''}" role="group" aria-label="Ответ">${optionButtons(e, 'f-opt', (o, n) => `<span class="k">${n}</span><span>${esc(o.title)}</span>`)}</div>
     ${noteHtml(e)}`;
-  $('foot').innerHTML = `<span>← <span class="k">k</span> предыдущее</span><span>${DATA.draft ? `<span class="k">n</span> комментарий${canClarify(e.id) ? ' · <span class="k">u</span> уточнить у продукта' : ''} · <span class="k">⌘↵</span> из поля — дальше` : needsNote(e) ? '<span class="k">⌘↵</span> — сохранить и дальше' : 'после выбора — сразу следующее'}</span><span>следующее <span class="k">j</span> →</span>`;
+  $('foot').innerHTML = `<span>← <span class="k">k</span> предыдущее</span><span>${draftMode(e) ? `<span class="k">n</span> комментарий${canClarify(e.id) ? ' · <span class="k">u</span> уточнить у продукта' : ''} · <span class="k">⌘↵</span> из поля — дальше` : needsNote(e) ? '<span class="k">⌘↵</span> — сохранить и дальше' : 'после выбора — сразу следующее'}</span><span>следующее <span class="k">j</span> →</span>`;
 }
 
 /* D: терминал — по макету «Терминал: всё с клавиатуры» */
-function termBar() {
+function termBar(visible) {
   const c = counts();
   const fl = filterLabel();
-  $('bar').innerHTML = `${backHtml('term')}<b>review</b><span>${esc(PAGE_TITLE)} ${DATA.head.slice(0, 7)}</span><span>${esc(PAGE_SUB)}</span>${fl ? `<span>фильтр: ${esc(fl)}</span>` : ''}
-    <span class="push">${c.done}/${c.total}</span><span class="t-bad">ошибок ${c.bad}</span><span class="t-ask">вопросов ${c.ask}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}${batchHtml({ send: 't-batch', wait: 't-batch wait' })}${modeSwitch()}`;
+  $('bar').innerHTML = `${taskHeadHtml()}${backHtml('term')}<b>review</b><span>${esc(PAGE_TITLE)} ${DATA.head.slice(0, 7)}</span><span>${esc(PAGE_SUB)}</span>${fl ? `<span>фильтр: ${esc(fl)}</span>` : ''}
+    <span class="push">${DATA.task ? taskPos(visible) : `${c.done}/${c.total}`}</span><span class="t-bad">ошибок ${c.bad}</span><span class="t-ask">вопросов ${c.ask}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}${batchHtml({ send: 't-batch', wait: 't-batch wait' })}${modeSwitch()}`;
 }
 
 function termNav(visible) {
@@ -1017,14 +1081,14 @@ function termDetail(e) {
     ${resignHtml(e, 't-desc')}
     <div class="t-options" role="group" aria-label="Ответ">${awaitsSign(e.id) ? '' : `<div class="t-q">${answerOf(e.id) ? 'ответ принят?' : e.kind === 'decision' ? 'как должно быть?' : 'верно?'}</div>`}${optionButtons(e, 't-opt', (o, n) => `[${n}] ${esc(o.title.toLowerCase())}`)}</div>
     ${noteHtml(e)}`;
-  $('foot').innerHTML = `<span><b>j/k</b> пункт</span><span><b>1-${optionsOf(e).length}</b> ответ</span><span><b>n</b> ${DATA.draft ? 'комментарий' : 'замечание'}</span>${canClarify(e.id) ? '<span><b>u</b> уточнить у продукта</span>' : ''}<span><b>/</b> поиск</span><span><b>f</b> фильтр</span><span><b>s</b> отправить агенту</span>${entries.some(x => awaitsSign(x.id)) ? '<span><b>*</b> подпиши заново</span>' : ''}`;
+  $('foot').innerHTML = `<span><b>j/k</b> пункт</span><span><b>1-${optionsOf(e).length}</b> ответ</span><span><b>n</b> ${draftMode(e) ? 'комментарий' : 'замечание'}</span>${canClarify(e.id) ? '<span><b>u</b> уточнить у продукта</span>' : ''}<span><b>/</b> поиск</span><span><b>f</b> фильтр</span><span><b>s</b> отправить агенту</span>${entries.some(x => awaitsSign(x.id)) ? '<span><b>*</b> подпиши заново</span>' : ''}`;
 }
 
 /* B: код в центре — по макету «Код в центре» */
-function codeBar() {
+function codeBar(visible) {
   const c = counts();
-  $('bar').innerHTML = `${backHtml('code')}<b>${esc(PAGE_TITLE)}</b><span class="mono">${DATA.head.slice(0, 7)}</span>
-    <span class="push">${c.done} / ${c.total}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}
+  $('bar').innerHTML = `${taskHeadHtml()}${backHtml('code')}<b>${esc(PAGE_TITLE)}</b><span class="mono">${DATA.head.slice(0, 7)}</span>
+    <span class="push">${DATA.task ? taskPos(visible) : `${c.done} / ${c.total}`}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}
     ${batchHtml({ send: 'c-send', wait: 'c-wait' })}${modeSwitch()}`;
 }
 
@@ -1107,7 +1171,7 @@ function choose(key) {
   else if (pressed(e, o)) { if (last) return; delete verdicts[e.id]; }
   else verdicts[e.id] = { note: v?.note || '', clarify: !!v?.clarify, v: o.v, choice: o.key, choiceText: o.title, ...(last ? { history: v.history } : {}) };
   saveVerdicts();
-  if (DATA.draft) { refreshQueue(); return; }
+  if (draftMode(e)) { refreshQueue(); return; }
   if (verdicts[e.id]?.v === 'ok') { nextUnreviewed(); return; }
   refreshQueue();
   if (verdicts[e.id]) $('note')?.focus();
@@ -1145,7 +1209,10 @@ function moveEntry(delta) {
 function openEntry(id) {
   const e = entryById[id];
   if (!e) return;
-  if (!inGuardBlock(e) && !visibleEntries().includes(e)) clearFilters();
+  if (!inGuardBlock(e) && !visibleEntries().includes(e)) {
+    clearFilters();
+    if (DATA.task && !inQueue(e)) filter.phase = e.phase;
+  }
   currentId = id;
   codeTab = 0;
   store.set('current', id);
@@ -1228,6 +1295,8 @@ document.addEventListener('click', e => {
   if (hit('[data-dispatch]')) { openDispatch(); return; }
   if (hit('[data-dsend]')) { sendBatch(); return; }
   if (hit('[data-dclose]')) { closeDispatch(); return; }
+  if ((el = hit('[data-phase]'))) { setPhase(el.dataset.phase); return; }
+  if ((el = hit('[data-move]'))) { moveEntry(Number(el.dataset.move)); return; }
   if ((el = hit('[data-setmode]'))) { if (el.dataset.setmode !== mode) setMode(el.dataset.setmode); return; }
   if ((el = hit('[data-choose]'))) { choose(el.dataset.choose); return; }
   if ((el = hit('[data-unaccept]'))) { unaccept(el.dataset.unaccept); return; }

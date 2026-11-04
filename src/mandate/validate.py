@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 
-from mandate import adapters, config, pins
+from mandate import adapters, approvals, config, pins
 
 DEFAULT_TEST_PATH = re.compile(r"(^|/)tests?/")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
@@ -133,10 +133,10 @@ def pin_meta(inputs):
 
 def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False):
     """draft — пакет из черновика спеки до кода: diff и тестов ещё нет, ссылки на код необязательны.
-    Пакет pin-pack проверяется так же, без diff, плюс подписи pins.yaml."""
+    Пакеты pin-pack и task-pack проверяются так же, без diff, плюс подписи pins.yaml."""
     report = Report()
     inputs = Path(inputs)
-    pin = pin_meta(inputs)
+    pin = pin_meta(inputs) or approvals.task_meta(inputs)
     draft = draft or pin is not None
     head = git(root, "rev-parse", head).strip()
     tree = Tree(root, head)
@@ -276,7 +276,7 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
         tree.check_ref(report, where, mutation.get("file", ""))
 
     if pin:
-        pins.check(report, claims, Path(pin["spec"]) / pins.PINS_FILE)
+        pins.check(report, [claim for claim in claims if "pin" in claim], Path(pin["spec"]) / pins.PINS_FILE)
     return report
 
 

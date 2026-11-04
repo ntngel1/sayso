@@ -10,31 +10,32 @@ from mandate import approvals, pin_pack, rounds
 PINS_FILE = "pins.yaml"
 
 
-def build(pack, spec, journal, by, previous=(), now=None):
+def build(pack, spec, journal, by, previous=(), now=None, prefix=""):
     """Подписи «тест про это» по оценкам консоли: запись на тест сценария с хэшем тела, которое видел владелец.
-    Сценарий или тесты, изменившиеся после сборки пакета, не подписываются."""
+    Сценарий или тесты, изменившиеся после сборки пакета, не подписываются. `prefix` — приставка id pin-пунктов пакета задачи."""
     pack = Path(pack)
-    verdicts = rounds.read_complete_json(pack / "verdicts.json") or {}
-    packed = {item["id"]: item for item in (rounds.read_complete_json(pack / "claims.json") or {}).get("items", [])}
+    verdicts = {key[len(prefix):]: value for key, value in (rounds.read_complete_json(pack / "verdicts.json") or {}).items() if key.startswith(prefix)}
+    packed = {item["id"][len(prefix):]: item for item in (rounds.read_complete_json(pack / "claims.json") or {}).get("items", [])
+              if item["id"].startswith(prefix) and "pin" in item}
     scenarios = {item["id"]: item for item in spec["scenario"]}
     previous = {(entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values()): entry for entry in previous or []}
     at = (now or datetime.now()).strftime("%Y-%m-%dT%H:%M")
     entries, skipped = [], []
-    for record in journal:
+    for record in pin_pack.merge_journal(journal):
         scenario_id = record.get("scenario")
         verdict = verdicts.get(scenario_id)
-        if not verdict:
+        if not verdict or packed.get(scenario_id, {}).get("readonly"):
             continue
         claim, scenario = packed.get(scenario_id), scenarios.get(scenario_id)
         if claim is None or scenario is None:
             skipped.append(f"{scenario_id}: сценария нет в {'пакете' if claim is None else 'спеке'}")
             continue
         if claim.get("hash") != approvals.item_hash("scenario", scenario):
-            skipped.append(f"{scenario_id}: текст сценария изменился после сборки пакета, пересобери pin-pack")
+            skipped.append(f"{scenario_id}: текст сценария изменился после сборки пакета, пересобери пакет")
             continue
         tests = claim["pin"]["tests"]
         if [pin_pack.test_key(test) for test in record.get("tests") or []] != [pin_pack.test_key(test) for test in tests]:
-            skipped.append(f"{scenario_id}: тесты в журнале изменились после сборки пакета, пересобери pin-pack")
+            skipped.append(f"{scenario_id}: тесты в журнале изменились после сборки пакета, пересобери пакет")
             continue
         if approvals.awaits_resign("scenario", verdict) or verdict.get("v") not in ("ok", "bad"):
             continue
@@ -56,6 +57,39 @@ def build(pack, spec, journal, by, previous=(), now=None):
     return entries, skipped
 
 
+def merge(previous, entries, journal):
+    """Подписи сценариев, оценённых в пакете, заменяются целиком; остальные остаются. Порядок — порядок журнала."""
+    signed = {entry["scenario"] for entry in entries}
+    kept = [entry for entry in previous or [] if entry.get("scenario") not in signed]
+    order = list(dict.fromkeys([*[record.get("scenario") for record in journal], *[entry.get("scenario") for entry in kept]]))
+    by_scenario = {}
+    for entry in [*kept, *entries]:
+        by_scenario.setdefault(entry.get("scenario"), []).append(entry)
+    return [entry for scenario_id in order for entry in by_scenario.get(scenario_id, [])]
+
+
+def summary(entries, spec, journal, out):
+    approved = sum(1 for entry in entries if entry["verdict"] == "approved")
+    print(f"Подписей тестов: {len(entries)}, из них «про это»: {approved}, «не про это»: {len(entries) - approved}; файл {out}")
+    risks = {item["id"]: item.get("risk") for item in spec["scenario"]}
+    signed = {entry["scenario"] for entry in entries}
+    unsigned = [record["scenario"] for record in pin_pack.merge_journal(journal) if risks.get(record["scenario"]) == "high" and record["scenario"] not in signed]
+    print(f"High без подписи ({len(unsigned)}): {', '.join(unsigned) or 'нет'}")
+
+
+def approve_task(pack, spec_dir, journal_path, by, prefix):
+    out = Path(spec_dir) / PINS_FILE
+    previous = (yaml.safe_load(out.read_text()) or []) if out.exists() else []
+    spec = approvals.load_draft(spec_dir)
+    journal = pin_pack.load_journal(journal_path)
+    entries, skipped = build(pack, spec, journal, by, previous, prefix=prefix)
+    entries = merge(previous, entries, journal)
+    out.write_text(yaml.safe_dump(entries, allow_unicode=True, sort_keys=False, width=1000) if entries else "[]\n")
+    for line in skipped:
+        print(f"Пропущено: {line}")
+    summary(entries, spec, journal, out)
+
+
 def check(report, claims, pins_path):
     """У сценария high с тестом — подпись на каждый тест с хэшем текущего тела. Без pins.yaml проверки нет: фаза Pin не началась."""
     if not pins_path.exists():
@@ -67,7 +101,7 @@ def check(report, claims, pins_path):
             continue
         for test in (claim.get("pin") or {}).get("tests", []):
             where = f"claims.json:{claim.get('id')}"
-            entry = pins.get((claim.get("id"), *pin_pack.test_key(test).values()))
+            entry = pins.get((claim.get("scenario", claim.get("id")), *pin_pack.test_key(test).values()))
             if entry is None:
                 report.warn(where, f"нет подписи «тест про это» в {PINS_FILE} для {test.get('suite')} «{test.get('name')}»")
             elif entry.get("body_hash") != test.get("body_hash"):
@@ -91,12 +125,7 @@ def main(argv=None, prog=None):
     out.write_text(yaml.safe_dump(entries, allow_unicode=True, sort_keys=False, width=1000) if entries else "[]\n")
     for line in skipped:
         print(f"Пропущено: {line}")
-    approved = sum(1 for entry in entries if entry["verdict"] == "approved")
-    print(f"Подписей тестов: {len(entries)}, из них «про это»: {approved}, «не про это»: {len(entries) - approved}; файл {out}")
-    risks = {item["id"]: item.get("risk") for item in spec["scenario"]}
-    signed = {entry["scenario"] for entry in entries}
-    unsigned = [record.get("scenario") for record in journal if risks.get(record.get("scenario")) == "high" and record.get("scenario") not in signed]
-    print(f"High без подписи ({len(unsigned)}): {', '.join(unsigned) or 'нет'}")
+    summary(entries, spec, journal, out)
     return 0
 
 
