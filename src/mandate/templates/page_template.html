@@ -287,6 +287,8 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .p-status.open { color: var(--accent); }
 .p-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .p-actions .c-opt { border: 1px solid var(--line); }
+.task-ask { display: flex; gap: 8px; align-items: flex-start; }
+.task-ask textarea { flex: 1; font: inherit; font-size: 13px; min-height: 32px; border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; resize: vertical; color: var(--ink); background: var(--panel); }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -585,7 +587,34 @@ function navIds(visible) {
   visible.forEach((e, n) => { if (n && queueFlowOf(e) !== queueFlowOf(visible[n - 1])) ids.push(SEP + queueFlowOf(e)); ids.push(e.id); });
   return ids;
 }
-const PHASES = [['spec', 'Спека'], ['forks', 'Развилки'], ['tests', 'Тесты'], ['check', 'Проверка'], ['product', 'Продукту']];
+const PHASES = [['spec', 'Спека'], ['forks', 'Развилки'], ['tests', 'Тесты'], ['check', 'Проверка'], ['product', 'Продукту'], ['taskq', 'Вопросы по задаче']];
+const TASK = 'task:';
+let taskDraft = '';
+const taskKeys = () => Object.keys(verdicts).filter(key => key.startsWith(TASK) && verdicts[key]?.v === 'ask').sort((a, b) => Number(a.slice(TASK.length)) - Number(b.slice(TASK.length)));
+function askTask(text, followup) {
+  const note = (text || '').trim();
+  if (!note) return false;
+  const next = Math.max(0, ...Object.keys(verdicts).filter(key => key.startsWith(TASK)).map(key => Number(key.slice(TASK.length)) || 0)) + 1;
+  verdicts[TASK + next] = { v: 'ask', choice: 'ask', choiceText: 'Вопрос по задаче', note, asked_at: new Date().toISOString().slice(0, 16), ask_now: true,
+    ...(followup ? { followup_of: followup.round, parent: followup.key } : {}) };
+  clearTimeout(server.saveTimer);
+  pushVerdicts();
+  return true;
+}
+const taskBoxHtml = () => `<div class="task-ask"><textarea id="task-question" rows="1" placeholder="Вопрос по задаче — уйдёт агенту сразу">${esc(taskDraft)}</textarea><button type="button" class="c-send" data-task-ask>Спросить</button></div>`;
+function taskQuestionHtml(key) {
+  const v = verdicts[key], round = server.rounds.find(r => r.round === v.sent), answer = round?.response?.items?.find(i => i.id === key);
+  const parent = v.parent ? ` · уточнение к вопросу ${esc(v.parent.slice(TASK.length))}` : '';
+  return `<section class="p-card"><div class="p-head"><b>Вопрос ${esc(key.slice(TASK.length))}${parent}</b><span class="p-status">${esc((v.asked_at || v.at || '').replace('T', ' '))}</span></div>
+    <p class="para">${richText(v.note)}</p>
+    ${answer ? `<div class="msg agent ${answer.status}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}</span><span class="txt">${esc(answer.text)}</span></div>
+      <div class="task-ask"><textarea data-task-followup="${esc(key)}" rows="1" placeholder="Переспросить"></textarea><button type="button" class="c-opt" data-task-reask="${esc(key)}">Переспросить</button></div>`
+      : `<div class="msg agent wait"><span class="who">Агент</span><span>${v.sent ? 'вопрос отправлен, ждёт ответа…' : 'отправляется…'}</span></div>`}</section>`;
+}
+function taskView() {
+  $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Вопросы по задаче</h2></div>${taskKeys().map(taskQuestionHtml).reverse().join('') || '<p class="empty">Вопросов по задаче ещё нет — задай в шапке.</p>'}</div>`;
+  $('detail').innerHTML = '<div class="c-side-body"><p class="c-desc">Вопрос по задаче целиком, не по пункту: уходит агенту сразу отдельным раундом, ответ приходит сюда. «Переспросить» — новый вопрос со ссылкой на ответ.</p></div>';
+}
 const PRODUCT = DATA.product || [];
 const productKey = id => 'product:' + id;
 const productState = q => ({ status: q.status, ...(q.asked_at ? { asked_at: q.asked_at } : {}), ...(q.closed_at ? { closed_at: q.closed_at } : {}),
@@ -646,7 +675,8 @@ function taskHeadHtml() {
   const text = { spec: `✓ ${spec.length - waiting(spec).length}/${spec.length}`, forks: forks.length ? `· ${forks.length} ждут` : '✓',
     tests: LOCK.tests_locked ? `· ${lockedHigh} high, откроются после ${lockReason()}` : tests.length ? `· ${tests.length} high ждут` : '✓',
     check: !check.length ? '· —' : waiting(check).length ? `· ${waiting(check).length}` : '✓',
-    product: !PRODUCT.length ? '· —' : productOpen().length ? `· ${productOpen().length} ${plural(productOpen().length, 'открытый', 'открытых', 'открытых')}` : '✓' };
+    product: !PRODUCT.length ? '· —' : productOpen().length ? `· ${productOpen().length} ${plural(productOpen().length, 'открытый', 'открытых', 'открытых')}` : '✓',
+    taskq: `· ${taskKeys().length}` };
   const tabs = PHASES.map(([phase, name]) => `<button type="button" data-phase="${phase}" aria-pressed="${filter.phase === phase}"${(phase === 'check' && !check.length) || (phase === 'product' && !PRODUCT.length) ? ' disabled' : ''}>${name} ${text[phase]}</button>`).join('');
   const queued = entries.filter(inQueue).length;
   const resign = waiting(entries.filter(e => e.base === TASK_SECTIONS.indexOf('resign'))).map(e => e.id);
@@ -654,7 +684,7 @@ function taskHeadHtml() {
     ? `<button type="button" class="linkish" data-phase="">← К подписи сейчас: ${queued}</button>`
     : `<b>К подписи сейчас: ${queued}</b>${LOCK.open_reworks?.length ? `<span class="task-why">переделки: ${esc(LOCK.open_reworks.join(', '))}</span>` : ''}<span class="task-why">по потокам: сценарий, за ним его развилки, допущения и тест; переподписи — по изменённому тексту${resign.length ? ` (${esc(resign.join(', '))})` : ''}</span>`;
   return `<div class="task-head"><div class="task-title"><b>${esc(PAGE_TITLE)}</b><span class="mono">голова ${esc(DATA.head.slice(0, 9))}</span></div>
-    <div class="task-tabs" role="group" aria-label="Фазы">${tabs}</div><div class="task-queue">${queue}</div></div>`;
+    <div class="task-tabs" role="group" aria-label="Фазы">${tabs}</div>${taskBoxHtml()}<div class="task-queue">${queue}</div></div>`;
 }
 function setPhase(phase) {
   filter.phase = phase && phase !== filter.phase ? phase : null;
@@ -854,6 +884,11 @@ function renderQueueShell() {
 }
 
 function refreshQueue() {
+  const typing = document.activeElement?.id === 'task-question' ? document.activeElement.selectionStart : null;
+  renderQueue();
+  if (typing !== null) { const box = $('task-question'); box?.focus(); box?.setSelectionRange(typing, typing); }
+}
+function renderQueue() {
   regroup();
   const answers = entries.filter(e => e.group === 0).length;
   document.title = (answers ? `(${answers}) ` : '') + PAGE_TITLE;
@@ -863,9 +898,11 @@ function refreshQueue() {
     store.set('current', currentId);
   }
   if (entryById[currentId]) markRead(currentId);
+  if (filter.phase === 'taskq') taskKeys().forEach(markRead);
   codeBar(visible);
   codeNav(visible);
   if (filter.phase === 'product') { productView(); return; }
+  if (filter.phase === 'taskq') { taskView(); return; }
   if (isSep(currentId)) { separatorDetail(currentId.slice(SEP.length), visible); return; }
   const e = entryById[currentId];
   if (!e && DATA.task && !filter.phase) { $('detail').innerHTML = '<p class="empty">К подписи ничего не осталось. Подписанное — во вкладках фаз.</p>'; return; }
@@ -1134,8 +1171,11 @@ function flowPosHtml(e, visible) {
   return `<span class="c-flowpos">Поток: ${esc(flowName(queueFlowOf(e)))} · ${same.indexOf(e) + 1} из ${same.length}</span>`;
 }
 function unreadHtml() {
-  const unread = entries.filter(e => unreadAnswer(e.id));
-  return unread.length ? `<button type="button" class="linkish unread-link" data-ref="${esc(unread[0].id)}">Ответы · ${unread.length} ${plural(unread.length, 'непрочитанный', 'непрочитанных', 'непрочитанных')}</button>` : '';
+  const cards = entries.filter(e => unreadAnswer(e.id)).map(e => e.id), task = taskKeys().filter(unreadAnswer);
+  const total = cards.length + task.length;
+  if (!total) return '';
+  const target = cards.length ? `data-ref="${esc(cards[0])}"` : 'data-phase="taskq"';
+  return `<button type="button" class="linkish unread-link" ${target}>Ответы · ${total} ${plural(total, 'непрочитанный', 'непрочитанных', 'непрочитанных')}</button>`;
 }
 function codeDetail(e, visible) {
   if (e.kind === 'guards') {
@@ -1341,6 +1381,12 @@ document.addEventListener('click', e => {
   if (hit('[data-dsend]')) { sendBatch(); return; }
   if (hit('[data-dclose]')) { closeDispatch(); return; }
   if ((el = hit('[data-phase]'))) { setPhase(el.dataset.phase); return; }
+  if (hit('[data-task-ask]')) { if (askTask(taskDraft)) { taskDraft = ''; setPhase('taskq'); } else $('task-question')?.focus(); return; }
+  if ((el = hit('[data-task-reask]'))) {
+    const key = el.dataset.taskReask, box = document.querySelector(`[data-task-followup="${key}"]`);
+    if (!askTask(box?.value, { key, round: verdicts[key].sent })) box?.focus();
+    return;
+  }
   if ((el = hit('[data-product-act]'))) { productAct(el.dataset.productId, el.dataset.productAct); return; }
   if (hit('[data-product-copy]')) { navigator.clipboard?.writeText(productPlain()).then(() => { $('product-copied').textContent = 'скопировано'; }).catch(() => { $('product-copied').textContent = 'буфер недоступен'; }); return; }
   if ((el = hit('[data-ask-send]'))) { if (!askNow(el.dataset.askSend)) $('note')?.focus(); return; }
@@ -1361,6 +1407,7 @@ document.addEventListener('input', e => {
   if (e.target.id === 'p-q') { paletteIndex = 0; renderPalette(); return; }
   const replyId = e.target.dataset?.noteReply;
   if (replyId && replyOf(replyId)) { replyOf(replyId).note = e.target.value; saveVerdicts(); return; }
+  if (e.target.id === 'task-question') { taskDraft = e.target.value; return; }
   const productNote = e.target.dataset?.productNote;
   if (productNote) { setProduct(productNote, { note: e.target.value }); return; }
   const id = e.target.dataset?.note;
@@ -1384,6 +1431,7 @@ document.addEventListener('keydown', e => {
   }
   if (e.target.closest('input, textarea, select')) {
     if (e.key === 'Escape') e.target.blur();
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'task-question') { e.preventDefault(); if (askTask(taskDraft)) { taskDraft = ''; setPhase('taskq'); } return; }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'note') { e.preventDefault(); e.target.blur(); if (!askNow(e.target.dataset.note)) nextUnreviewed(); }
     return;
   }

@@ -15,6 +15,7 @@ PIN_PREFIX = "pin:"
 VERIFY_PREFIX = "verify:"
 VERIFY_FILE = "verify-verdicts.yaml"
 PRODUCT_PREFIX = "product:"
+TASK_PREFIX = "task:"
 PRODUCT_FILE = "product-questions.yaml"
 PRODUCT_PACK = "product.json"
 TASK_FILE = "task.json"
@@ -78,13 +79,21 @@ def send_questions(inputs, verdicts, head):
     """Вердикт «Вопрос» с флагом `ask_now` и непустым текстом уходит агенту сразу отдельным раундом; флаг заменяется на `sent`.
     Возвращает {id: номер раунда} — страница узнаёт из ответа сервера, что вопрос ушёл."""
     packed, sent = packed_items(inputs), {}
+    title = (rounds.read_complete_json(Path(inputs) / "pack.json") or {}).get("title", "")
     for item_id, verdict in verdicts.items():
         if not isinstance(verdict, dict) or not verdict.pop("ask_now", False):
             continue
         if verdict.get("v") != "ask" or not (verdict.get("note") or "").strip() or verdict.get("sent"):
             continue
-        verdict["sent"] = sent[item_id] = rounds.create_round(inputs, [question_item(item_id, packed.get(item_id, {}), verdict)], head, kind="question")
+        item = task_question(item_id, title, verdict) if item_id.startswith(TASK_PREFIX) else question_item(item_id, packed.get(item_id, {}), verdict)
+        verdict["sent"] = sent[item_id] = rounds.create_round(inputs, [item], head, kind="question")
     return sent
+
+
+def task_question(item_id, title, verdict):
+    """Вопрос по задаче целиком, не по пункту: id `task:<n>` — по нему ответ находит свой вопрос."""
+    return {"id": item_id, "kind": "task", "title": title, "text": "", "code": [], "verdict": "ask", "choice": "ask",
+            "note": (verdict.get("note") or "").strip(), **({"followup_of": verdict["followup_of"]} if verdict.get("followup_of") else {})}
 
 
 def verdict_state(verdict, item):
@@ -192,7 +201,7 @@ def build(pack, draft, by, previous=(), now=None):
     владелец видел другой текст. Групповая подпись «Что не ломаем» действует только на guard-сценарий.
     Пункт пакета задачи, показанный только для чтения, уже подписан — его оценка не трогается; pin-оценки — в pins.yaml."""
     verdicts = {key: value for key, value in (rounds.read_complete_json(Path(pack) / "verdicts.json") or {}).items()
-                if not key.startswith((PIN_PREFIX, VERIFY_PREFIX, PRODUCT_PREFIX))}
+                if not key.startswith((PIN_PREFIX, VERIFY_PREFIX, PRODUCT_PREFIX, TASK_PREFIX))}
     rechosen = {key[len(PRODUCT_PREFIX):] for key, value in (rounds.read_complete_json(Path(pack) / "verdicts.json") or {}).items()
                 if key.startswith(PRODUCT_PREFIX) and isinstance(value, dict) and value.get("resolution") == "rechosen"}
     packed = packed_items(pack)

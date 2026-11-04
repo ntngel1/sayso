@@ -542,6 +542,37 @@ class ProductQuestionTests(TaskFixture):
                                             "note": "да, всегда", "question": "нужно ли письмо?"})
         self.assertEqual((records["D-1-2"]["resolution"], records["D-1-2"]["question"]), ("rechosen", "устроит ли?"))
 
+    def test_approve_ignores_task_questions(self):
+        self.products()
+        rounds.write_json(self.pack / "verdicts.json", {"task:1": {"v": "ask", "choice": "ask", "note": "почему?", "sent": 1}})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        self.assertEqual(yaml.safe_load((self.spec / "approvals.yaml").read_text()), [self.d1, self.d2])
+        self.assertNotIn("task:1", out.getvalue())
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_task_questions_list_shows_answer_with_reask_and_waiting_ones(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const TASK = ")
+        source = template[start:template.index("function taskView", start)]
+        script = f"""const verdicts = {{ "task:2": {{ v: "ask", note: "А партнёрам?", sent: 2, parent: "task:1" }}, "task:1": {{ v: "ask", note: "Почему?", sent: 1, asked_at: "2026-11-05T10:00" }}, "D-1": {{ v: "ok" }} }};
+const server = {{ rounds: [{{ round: 1, request: {{ items: [{{ id: "task:1" }}] }}, response: {{ items: [{{ id: "task:1", status: "answered", text: "Так решили." }}] }} }},
+  {{ round: 2, request: {{ items: [{{ id: "task:2" }}] }}, response: null }}] }};
+const esc = s => String(s ?? ''), richText = esc, ASTATUS = {{ answered: "Ответ" }};
+{source}
+console.log(JSON.stringify([taskKeys(), taskQuestionHtml("task:1"), taskQuestionHtml("task:2")]));"""
+
+        keys, answered, waiting = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual(keys, ["task:1", "task:2"])
+        self.assertIn("Так решили.", answered)
+        self.assertIn('data-task-reask="task:1"', answered)
+        self.assertIn("уточнение к вопросу 1", waiting)
+        self.assertIn("вопрос отправлен, ждёт ответа", waiting)
+        self.assertNotIn("data-task-reask", waiting)
+
     def test_questions_prints_only_open_and_asked_ones(self):
         draft = approvals.load_draft(self.spec)
 

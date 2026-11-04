@@ -459,6 +459,22 @@ class ServeTests(unittest.TestCase):
         self.assertNotIn("sent", saved["c3"])
         self.assertEqual((batch[0], json.loads(batch[1])["round"]), (200, 3))
 
+    def test_task_question_goes_out_as_its_own_round_with_pack_title_and_follow_up_link(self):
+        (self.inputs / "pack.json").write_text(json.dumps({"title": "KO-1 · Возврат", "head": "abc"}))
+
+        self.call("PUT", "/p/pr1/api/verdicts", {"task:1": {"v": "ask", "choice": "ask", "note": "Почему одна точка?", "ask_now": True}})
+        saved = json.loads((self.inputs / "verdicts.json").read_text())
+        self.call("PUT", "/p/pr1/api/verdicts", {**saved, "task:2": {"v": "ask", "choice": "ask", "note": "А для партнёров?", "ask_now": True,
+                                                                      "followup_of": 1, "parent": "task:1"}})
+
+        first = json.loads((self.inputs / "rounds" / "1-request.json").read_text())
+        second = json.loads((self.inputs / "rounds" / "2-request.json").read_text())
+        self.assertEqual((first["kind"], first["items"]), ("question", [{"id": "task:1", "kind": "task", "title": "KO-1 · Возврат", "text": "", "code": [],
+                                                                         "verdict": "ask", "choice": "ask", "note": "Почему одна точка?"}]))
+        self.assertEqual((second["items"][0]["id"], second["items"][0]["followup_of"]), ("task:2", 1))
+        response = {"round": 1, "items": [{"id": "task:1", "status": "answered", "text": "Так решили в D-1."}]}
+        self.assertEqual(rounds.check_response(first, response), [])
+
     def test_pending_hands_out_open_rounds_one_by_one(self):
         rounds.create_round(self.inputs, [{"id": "c1"}], "abc", kind="question")
         rounds.create_round(self.inputs, [{"id": "c2"}], "abc", kind="question")
