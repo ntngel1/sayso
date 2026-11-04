@@ -1,9 +1,11 @@
-"""Адаптер тестового фреймворка — модуль с тремя именами:
+"""Адаптер тестового фреймворка — модуль с именами:
 
 - `TEST_PATH` — регулярное выражение путей тестовых файлов;
 - `index(root, base, head=None)` — `{"head", "base", "dirty", "items": [{"file", "spec", "tests": [{"group", "name", "line", "new"}]}]}`;
 - `verdict(log_text)` — `(status, failed, passed)` по логу прогона, status из killed|survived|broken|no-tests;
-  `killers(log_text)` — имена упавших тестов.
+  `killers(log_text)` — имена упавших тестов;
+- `test_source(root, module, suite, name)` — `{"file", "line", "lines", "truncated"}`: файл и тело теста
+  в рабочем дереве (не больше 60 строк) или None.
 """
 import importlib
 

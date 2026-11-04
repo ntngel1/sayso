@@ -170,8 +170,9 @@ def main(argv=None, prog=None):
     root = config.repo_root()
     settings = config.load(args.config, root)
     inputs = Path(args.inputs)
+    pin = validate.pin_meta(inputs) is not None
     head = git(root, "rev-parse", args.head).strip()
-    hunks = {} if args.draft else parse_hunks(git(root, "diff", git(root, "merge-base", args.base, head).strip(), head))
+    hunks = {} if args.draft or pin else parse_hunks(git(root, "diff", git(root, "merge-base", args.base, head).strip(), head))
     added = added_lines(hunks)
     sources = {}
 
@@ -198,10 +199,12 @@ def main(argv=None, prog=None):
         return validate.read_items(inputs / name)[1] or []
 
     items = build_items(items_of("claims.json"), items_of("assumptions.json"), items_of("mutations.json"), step_files,
-                        settings["module_dirs"], args.draft)
+                        settings["module_dirs"], args.draft or pin)
     decisions = annotate_decisions(items_of("decisions.json"), items, step_files, settings["module_dirs"])
     for entry in [*items, *decisions]:
-        entry["excerpts"] = [excerpt(ref, read_file, added) for ref in entry.get("code", [])]
+        tests = ((entry.get("claim") or {}).get("pin") or {}).get("tests")
+        entry["excerpts"] = ([test["excerpt"] for test in tests if test.get("excerpt")] if pin
+                             else [excerpt(ref, read_file, added) for ref in entry.get("code", [])])
     data = {
         "title": args.title,
         "subtitle": args.subtitle,
@@ -214,6 +217,7 @@ def main(argv=None, prog=None):
         "decisions": decisions,
         "modules": order_modules(items, settings["module_order"]),
         "draft": args.draft,
+        "pin": pin,
     }
     template = (Path(__file__).parent / "templates" / "page_template.html").read_text()
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
@@ -223,7 +227,7 @@ def main(argv=None, prog=None):
     Path(args.out).write_text(page)
     branch = args.branch or (git(root, "rev-parse", "--abbrev-ref", "HEAD").strip() if git(root, "rev-parse", "HEAD").strip() == head else "")
     reviewable = len(items) + sum(1 for decision in decisions if decision.get("source") != "owner")
-    summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": branch, "total": reviewable, "draft": args.draft}
+    summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": branch, "total": reviewable, "draft": args.draft, "pin": pin}
     (Path(args.out).parent / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
     print(f"Страница: {args.out} ({Path(args.out).stat().st_size // 1024} КБ, коммит {head[:9]})")
     return 0

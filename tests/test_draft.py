@@ -471,5 +471,10 @@ class GuardHookTests(unittest.TestCase):
         self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIn("mandate approve", output["hookSpecificOutput"]["permissionDecisionReason"])
 
+    def test_write_to_pins_is_denied(self):
+        _, output = self.run_guard("Write", "/repo/spec/changes/KO-1/pins.yaml")
+
+        self.assertIn("mandate pin-approve", output["hookSpecificOutput"]["permissionDecisionReason"])
+
     def test_other_files_pass(self):
         self.assertEqual(self.run_guard("Write", "/repo/spec/changes/KO-1/scenarios.yaml"), (0, None))

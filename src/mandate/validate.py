@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 
-from mandate import adapters, config
+from mandate import adapters, config, pins
 
 DEFAULT_TEST_PATH = re.compile(r"(^|/)tests?/")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
@@ -125,10 +125,19 @@ def test_matcher(tests):
     return matches
 
 
+def pin_meta(inputs):
+    """Пакет pin-pack узнаётся по pin.json: в нём каталог спеки, где лежит pins.yaml."""
+    path = Path(inputs) / "pin.json"
+    return json.loads(path.read_text()) if path.exists() else None
+
+
 def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False):
-    """draft — пакет из черновика спеки до кода: diff и тестов ещё нет, ссылки на код необязательны."""
+    """draft — пакет из черновика спеки до кода: diff и тестов ещё нет, ссылки на код необязательны.
+    Пакет pin-pack проверяется так же, без diff, плюс подписи pins.yaml."""
     report = Report()
     inputs = Path(inputs)
+    pin = pin_meta(inputs)
+    draft = draft or pin is not None
     head = git(root, "rev-parse", head).strip()
     tree = Tree(root, head)
 
@@ -261,6 +270,8 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
                 report.error(where, f"утверждения {linked} нет в claims.json")
         tree.check_ref(report, where, mutation.get("file", ""))
 
+    if pin:
+        pins.check(report, claims, Path(pin["spec"]) / pins.PINS_FILE)
     return report
 
 

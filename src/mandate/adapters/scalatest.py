@@ -81,3 +81,42 @@ def verdict(log_text):
 
 def killers(log_text):
     return FAILED_TEST.findall(log_text)
+
+
+STRING = re.compile(r'""".*?"""|"(?:[^"\\]|\\.)*"')
+BODY_LIMIT = 60
+
+
+def body_from(lines, start):
+    """Тело до закрывающей скобки уровня строки `"<имя>" in {`; скобки внутри строк не считаются."""
+    depth, opened, body = 0, False, []
+    for line in lines[start - 1:start - 1 + BODY_LIMIT]:
+        body.append(line)
+        for char in STRING.sub('""', line):
+            if char == "{":
+                depth, opened = depth + 1, True
+            elif char == "}":
+                depth -= 1
+        if opened and depth <= 0:
+            return body, False
+    return body, True
+
+
+def test_source(root, module, suite, name):
+    """Файл и тело теста `name` из сьюта `suite` в рабочем дереве: `{"file", "line", "lines", "truncated"}` или None.
+    Модуль — id сборки, папка от него может отличаться: при нескольких файлах сьюта выигрывает путь с пакетом, потом с модулем."""
+    root = Path(root)
+    simple = suite.rsplit(".", 1)[-1]
+    files = set(git(root, "ls-files", "--cached", "--others", "--exclude-standard").split())
+    package = suite.replace(".", "/")
+    folder = module.replace("-", "_")
+    candidates = sorted((path for path in files if Path(path).name == f"{simple}.scala" and (root / path).exists()),
+                        key=lambda path: (package not in path, folder not in path, path))
+    for path in candidates:
+        text = (root / path).read_text(errors="replace")
+        for test in index_spec(text, set()):
+            full = f"{test['group']} {test['name']}".strip()
+            if name in (test["name"], full) or full.endswith(f" {name}"):
+                lines, truncated = body_from(text.split("\n"), test["line"])
+                return {"file": path, "line": test["line"], "lines": lines, "truncated": truncated}
+    return None

@@ -2,9 +2,9 @@ import json
 from pathlib import PurePath
 import sys
 
-PROTECTED = "approvals.yaml"
-REASON = ("approvals.yaml — подписи владельца, агенту запись в него запрещена. "
-          "Файл пишет только `mandate approve` по оценкам владельца в консоли; "
+PROTECTED = {"approvals.yaml": "mandate approve", "pins.yaml": "mandate pin-approve"}
+REASON = ("{name} — подписи владельца, агенту запись в него запрещена. "
+          "Файл пишет только `{command}` по оценкам владельца в консоли; "
           "если подпись нужна, попроси владельца разобрать пункт в консоли.")
 
 
@@ -14,9 +14,11 @@ def main():
     except json.JSONDecodeError:
         return 0
     path = (event.get("tool_input") or {}).get("file_path") or ""
-    if PurePath(path).name == PROTECTED:
+    name = PurePath(path).name
+    if name in PROTECTED:
+        reason = REASON.format(name=name, command=PROTECTED[name])
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                 "permissionDecisionReason": REASON}}, ensure_ascii=False))
+                                                 "permissionDecisionReason": reason}}, ensure_ascii=False))
     return 0
 
 

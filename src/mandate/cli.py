@@ -10,6 +10,8 @@ COMMANDS = {
     "mutations": ("mandate.mutations", "мутационная проверка правил тестами"),
     "draft-pack": ("mandate.draft_pack", "черновик спеки в пакет консоли для подписи"),
     "approve": ("mandate.approvals", "подписи владельца по оценкам консоли в approvals.yaml"),
+    "pin-pack": ("mandate.pin_pack", "журнал исполнителя в пакет консоли: тест про сценарий"),
+    "pin-approve": ("mandate.pins", "подписи «тест про это» по оценкам консоли в pins.yaml"),
     "questions": ("mandate.questions", "вопросы продукту по предварительным подписям"),
     "rebase-check": ("mandate.rebase_check", "пересечение черновика и ветки с коммитами master после базы"),
     "rebase-merge": ("mandate.rebase_merge", "результат проверки ребейза в черновик спеки"),
