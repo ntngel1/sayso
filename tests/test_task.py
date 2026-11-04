@@ -223,6 +223,26 @@ console.log(JSON.stringify([staleVerdict("resign", {{ v: "ok" }}), staleVerdict(
 
         self.assertEqual(json.loads(result), [True, False, True, False])
 
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_page_opens_on_first_queued_item_and_counts_only_the_queue(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const inQueue")
+        source = template[start:template.index("\n", template.index("const firstOpen", start))]
+        script = f"""const DATA = {{ task: true }};
+const filter = {{ phase: null }};
+const entries = [{{ id: "pin:S-1", queue: false, phase: "tests" }}, {{ id: "D-35", queue: true, phase: "spec" }}, {{ id: "D-1", readonly: true, phase: "spec" }}];
+const reviewed = id => id === "D-1", answerOf = () => null, isGuard = () => false;
+let currentId = "pin:S-1";
+{source}
+const shown = () => entries.filter(inTask).map(e => e.id);
+const fresh = firstOpen();
+const afterStale = (currentId = !inQueue(entries[0]) ? firstOpen() : currentId, shown());
+console.log(JSON.stringify([fresh, afterStale]));"""
+
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+
+        self.assertEqual(json.loads(result), ["D-35", ["D-35"]])
+
     def test_page_gives_items_the_hash_their_verdict_is_bound_to(self):
         items = self.build_task()
         out = self.pack / "page.html"
