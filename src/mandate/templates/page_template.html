@@ -86,7 +86,7 @@ button { font: inherit; color: inherit; }
 .code > span { display: block; white-space: pre; padding-right: 16px; }
 .code > span > b { display: inline-block; width: 52px; padding-right: 12px; text-align: right; color: var(--faint); font-weight: 400; user-select: none; }
 .code > span.f { background: var(--focus); }
-.para { margin: 0; max-width: 80ch; line-height: 1.6; }
+.para { margin: 0; max-width: 80ch; line-height: 1.6; overflow-wrap: anywhere; }
 .para .lbl { font-weight: 600; color: var(--muted); }
 .para .lbl.alarm { color: var(--bad); }
 .patch { margin: 0; font: 12.5px/1.6 var(--font-mono); white-space: pre-wrap; word-break: break-word; background: var(--code-bg); padding: 8px 12px; border-radius: 6px; }
@@ -229,7 +229,7 @@ p.resign { color: var(--accent); font-weight: 600; }
 .gwt .gwt-lbl { color: var(--muted); }
 .gwt.s-facts { grid-template-columns: 80px minmax(0, 1fr); }
 .f-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px 20px; }
-.f-fact { display: flex; flex-direction: column; gap: 4px; font-size: 14.5px; line-height: 1.55; min-width: 0; }
+.f-fact { display: flex; flex-direction: column; gap: 4px; font-size: 14.5px; line-height: 1.55; min-width: 0; overflow-wrap: anywhere; }
 .f-fact .lbl { font-size: 12px; font-weight: 600; color: var(--muted); }
 .f-fact .lbl.alarm { color: var(--bad); }
 .f-card h1 { font-size: 30px; line-height: 1.2; font-weight: 600; letter-spacing: -.015em; }
@@ -492,7 +492,7 @@ const kindLabel = e => isGuard(e) ? 'сценарий · текущее пове
 const kindHot = e => (e.kind === 'decision' && e.base === 0) || e.tier === 0;
 const flowLabel = e => { const names = e.flows.map(f => flowTitle[f]).filter(Boolean); return names.length ? names[0] + (names.length > 1 ? ` +${names.length - 1}` : '') : ''; };
 const IDENT = /\b([a-z][a-z0-9]*[A-Z][A-Za-z0-9]*|[a-z0-9]+(?:_[a-z0-9]+)+)\b/g;
-const richText = text => esc(text).replace(IDENT, '<code>$1</code>');
+const richText = text => esc(text).replace(/\//g, '/<wbr>').replace(IDENT, '<code>$1</code>');
 const GWT = [['given', 'Дано'], ['when', 'Когда'], ['then', 'Тогда']];
 function guardLineHtml(e, cls) {
   if (!isGuard(e)) return '';
