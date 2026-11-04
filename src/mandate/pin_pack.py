@@ -64,7 +64,7 @@ def pin_claim(scenario, flow, tests, pin):
         **{key: approvals.flat(scenario.get(key)) for key in ("given", "when", "then")},
         "code": [test["excerpt"]["ref"] for test in tests if test["found"]],
         "evidence": {"level": "unit-test", "refs": [f"{test['suite']}: {test['name']}" for test in tests]},
-        "risk": scenario.get("risk"), "assumptions": [], "pin": {"tests": tests, **pin},
+        "risk": scenario.get("risk"), "assumptions": [], "pin": {"tests": tests, **pin}, **draft_pack.summary_of(scenario),
         "hash": approvals.item_hash("scenario", scenario)}
 
 

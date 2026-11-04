@@ -80,12 +80,13 @@ class TaskPackTests(TaskFixture):
     def queue(self, items):
         return [item["id"] for item in sorted((item for item in items.values() if item["queue"]), key=lambda item: item["order"])]
 
-    def test_queue_goes_forks_blocking_first_then_resigns_and_signed_stay_read_only(self):
+    def test_queue_goes_by_flow_with_decision_after_its_scenario_and_signed_stay_read_only(self):
         self.sign([self.signature("S-1-1", verdict="approved"), {**self.signature("S-1-2", verdict="approved"), "hash": "000000000000"}])
 
         items = self.build_task()
 
-        self.assertEqual(self.queue(items), ["D-1-2", "D-1-1", "S-1-2"])
+        self.assertEqual(self.queue(items), ["D-1-1", "S-1-2", "D-1-2"])
+        self.assertEqual([items[item_id]["queue_flow"] for item_id in ("D-1-1", "S-1-2", "D-1-2")], ["f1", "f1", ""])
         self.assertEqual((items["S-1-1"]["readonly"], items["S-1-1"]["signed"]), (True, "верно, anna 2026-11-01T10:00"))
         self.assertIn("текст изменился после подписи", items["S-1-2"]["stale"])
         self.assertEqual((items["pin:S-1-2"]["section"], items["pin:S-1-2"]["queue"]), ("optional", False))
@@ -283,7 +284,7 @@ console.log(JSON.stringify([paragraphsHtml(e), pinMoreHtml(e)]));"""
 class SlotExperimentTests(TaskFixture):
 
     def item(self, item_id, flow, scenario, values=None):
-        return {"id": item_id, "section": "tests", "phase": "tests", "flow": flow, "scenario": scenario,
+        return {"id": item_id, "section": "tests", "phase": "tests", "flow": flow, "scenario": scenario, "claim": "", "pin": {},
                 **({"slots": [{"key": key, "label": key, "value": value} for key, value in values.items()]} if values else {})}
 
     def test_tests_are_ordered_by_flow_then_scenario_when_experiment_runs(self):
@@ -380,6 +381,7 @@ class VerifyRemainderTests(TaskFixture):
         self.assertEqual(checks["verify:c3"]["verify"]["choices"][0], {"v": "ok", "title": "Так и надо — в спеку"})
         self.assertEqual((checks["verify:d1"]["alternatives"], checks["verify:d1"]["claims"]), (["503"], []))
         self.assertTrue(all(item["queue"] and item["section"] == "verify" for item in checks.values()))
+        self.assertEqual({item["queue_flow"] for item in checks.values()}, {"verify"})
         self.assertEqual(validate.validate(self.root, self.pack, "HEAD", self.head).errors, [])
 
     def test_approve_writes_verify_verdicts_apart_from_approvals(self):
@@ -409,6 +411,56 @@ console.log(JSON.stringify(verdictChoices({{ claim: {{ verify: {{ choices: [{{ v
         result = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 
         self.assertEqual(result, [{"key": "ok", "v": "ok", "title": "Так и надо — в спеку"}, {"key": "bad", "v": "bad", "title": "Не так — переделать"}])
+
+
+class FlowOrderTests(TaskFixture):
+
+    def test_summary_is_passed_to_items_and_stays_out_of_the_hash(self):
+        before = self.build_task()
+        scenarios = self.spec / "scenarios.yaml"
+        scenarios.write_text(scenarios.read_text().replace("  title: Админ возвращает продажу\n", "  title: Админ возвращает продажу\n  summary: >-\n    Админ\n    возвращает продажу сразу.\n"))
+
+        after = self.build_task()
+
+        self.assertEqual((after["S-1-1"]["summary"], after["pin:S-1-1"]["summary"]), ("Админ возвращает продажу сразу.",) * 2)
+        self.assertEqual(after["S-1-1"]["hash"], before["S-1-1"]["hash"])
+        self.assertNotIn("summary", after["S-1-2"])
+
+    def test_decision_and_assumption_follow_the_flow_of_their_first_scenario(self):
+        items = [{"id": "S-2", "claim": "", "flow": "f2", "assumptions": ["A-1"], "section": "forks"},
+                 {"id": "S-1", "claim": "", "flow": "f1", "assumptions": [], "section": "forks"},
+                 {"id": "D-1", "decision": "", "claims": ["S-2", "S-1"], "section": "forks"},
+                 {"id": "A-1", "assumption": "", "section": "forks"},
+                 {"id": "D-2", "decision": "", "claims": [], "section": "forks"},
+                 {"id": "pin:S-1", "claim": "", "pin": {}, "scenario": "S-1", "flow": "f1", "section": "tests"}]
+
+        task_pack.queue_order(items, {"S-1": 0, "S-2": 1, "D-1": 2, "D-2": 3, "A-1": 4}, {"f1": 0, "f2": 1})
+
+        self.assertEqual([item["id"] for item in sorted(items, key=lambda item: item["order"])], ["S-1", "pin:S-1", "S-2", "D-1", "A-1", "D-2"])
+        self.assertEqual({item["id"]: item["queue_flow"] for item in items}, {"S-2": "f2", "S-1": "f1", "D-1": "f2", "A-1": "f2", "D-2": "", "pin:S-1": "f1"})
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_page_puts_flow_separators_between_flows_and_summary_above_full_text(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const SEP = ")
+        nav = template[start:template.index("\n}\n", start) + 3]
+        head = template[template.index("const titleBlockHtml"):template.index("function editHtml")]
+        script = f"""const DATA = {{ task: true }}, esc = s => String(s ?? ''), richText = esc, flowTitle = {{ f1: "Возврат", f2: "Отмена" }};
+const sourceOf = e => e.claim || e.decision || {{}}, titleOf = e => e.title, descHtml = () => '<div class="gwt">ДАНО</div>', scenarioFactsHtml = () => '';
+const paragraphsHtml = () => '', signedTextHtml = () => '';
+{nav}
+{head}
+const entries = [{{ id: "S-1", claim: {{ queue_flow: "f1" }} }}, {{ id: "D-1", decision: {{ queue_flow: "f1" }} }}, {{ id: "S-2", claim: {{ queue_flow: "f2" }} }}, {{ id: "D-9", decision: {{ queue_flow: "" }} }}];
+const withSummary = {{ title: "Короткий заголовок", claim: {{ summary: "Одно живое предложение." }} }};
+console.log(JSON.stringify([navIds(entries), flowName(""), titleBlockHtml(withSummary), summaryBodyHtml(withSummary), titleBlockHtml({{ title: "Заголовок", claim: {{}} }})]));"""
+
+        ids, general, title, body, plain = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual(ids, ["S-1", "D-1", "sep:f2", "S-2", "sep:", "D-9"])
+        self.assertEqual(general, "Общее")
+        self.assertEqual(title, '<p class="c-summary">Одно живое предложение.</p><p class="c-title-small">Короткий заголовок</p>')
+        self.assertTrue(body.startswith('<details class="gwt-more"><summary>Полный текст (подписывается он)</summary><div class="gwt">ДАНО</div>'))
+        self.assertEqual(plain, "<h1>Заголовок</h1>")
 
 
 class ResignDiffTests(TaskFixture):

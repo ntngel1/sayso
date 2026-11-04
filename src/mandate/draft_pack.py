@@ -30,6 +30,11 @@ def code_refs(value):
     return refs
 
 
+def summary_of(item):
+    """Одно предложение для человека поверх полного текста; в хэш подписи не входит."""
+    return {"summary": approvals.flat(item["summary"])} if item.get("summary") else {}
+
+
 def unique(values):
     return list(dict.fromkeys(values))
 
@@ -183,7 +188,7 @@ def convert(draft, head, signed=None):
             "claim": f"Дано {approvals.flat(scenario.get('given'))} / Когда {approvals.flat(scenario.get('when'))} / Тогда {approvals.flat(scenario.get('then'))}",
             **{key: approvals.flat(scenario.get(key)) for key in ("given", "when", "then")},
             "code": code, "evidence": {"level": "none", "refs": []}, "risk": scenario.get("risk"),
-            "assumptions": linked, "note": scenario_note(scenario, by_id),
+            "assumptions": linked, "note": scenario_note(scenario, by_id), **summary_of(scenario),
             "facts": scenario_facts(scenario, by_id, negatives.get(scenario["id"], [])),
             **({"guard": {"tests": test_names(scenario)}} if scenario.get("kind") == "guard" else {}),
             "hash": approvals.item_hash("scenario", scenario)})
@@ -196,7 +201,7 @@ def convert(draft, head, signed=None):
         if decision.get("recommendation") is None:
             text += " Рекомендации нет."
         decision_items.append({
-            "id": decision["id"], "title": decision.get("title"), "decision": text,
+            "id": decision["id"], "title": decision.get("title"), "decision": text, **summary_of(decision),
             "options": [option_item(option, decision.get("recommendation"), decision.get("implemented")) for option in decision.get("options") or []],
             **({"context": approvals.flat(decision["context"])} if decision.get("context") else {}),
             "recommendation": decision.get("recommendation"), "raised": decision.get("raised") or "spec",
@@ -220,7 +225,7 @@ def convert(draft, head, signed=None):
         probe = assumption.get("probe")
         assumption_items.append({
             **{key: value for key, value in assumption.items() if key not in ("code", "probe", "evidence")},
-            "title": assumption.get("title") or short_title(assumption.get("assumption")),
+            "title": assumption.get("title") or short_title(assumption.get("assumption")), **summary_of(assumption),
             "assumption": approvals.flat(assumption.get("assumption")), "code": code_refs(assumption.get("code")),
             "evidence": evidence, "probe": probe if isinstance(probe, dict) else {"query": approvals.flat(probe), "result": ""},
             "hash": approvals.item_hash("assumption", assumption)})

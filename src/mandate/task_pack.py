@@ -145,12 +145,37 @@ def pin_items(spec, journal, locate, flow_by_scenario, pinned):
 
 
 def queue_order(items, spec_order, flow_rank=None):
-    """Очередь: развилки (блокирующие первыми), high-тесты по порядку сценариев, переподписи; дальше то, что вне очереди.
-    `flow_rank` — тесты сначала по потоку, внутри потока по порядку сценариев."""
+    """Очередь по потокам в порядке tour, внутри потока — по сценариям спеки: сценарий, его развилки, допущения и тест.
+    Решение — в потоке первого из своих сценариев, допущение — первого сценария, который на него ссылается; без
+    сценария — «общее» в конце. Пункт получает `queue_flow`; пустой — «общее»."""
+    scenarios = {item["id"]: item for item in items if "claim" in item and "pin" not in item and "verify" not in item}
+    by_assumption = {}
+    for scenario_id in sorted(scenarios, key=lambda scenario_id: spec_order.get(scenario_id, len(spec_order))):
+        for assumption_id in scenarios[scenario_id].get("assumptions") or []:
+            by_assumption.setdefault(assumption_id, scenario_id)
+    rank = flow_rank or {}
+
+    def anchor(item):
+        if "verify" in item:
+            return None
+        if "claim" in item:
+            return item.get("scenario", item["id"])
+        if "decision" in item:
+            return next((scenario_id for scenario_id in item.get("claims") or [] if scenario_id in scenarios), None)
+        return by_assumption.get(item["id"])
+
+    def kind(item):
+        return 4 if "verify" in item else 3 if "pin" in item else 0 if item["id"] in scenarios else 1 if "decision" in item else 2
+
+    for item in items:
+        scenario_id = anchor(item)
+        item["queue_flow"] = item.get("flow", "") if "claim" in item or "verify" in item else scenarios[scenario_id]["flow"] if scenario_id else ""
+
     def key(item):
-        return (SECTIONS.index(item["section"]), "decision" not in item, not item.get("blocking"),
-                RISK_ORDER.get(item.get("risk"), 3) if item["section"] == "optional" else 0, item["phase"] == "tests",
-                (flow_rank or {}).get(item.get("flow"), 0) if item["phase"] == "tests" else 0,
+        scenario_id = anchor(item)
+        flow = rank.get(item["queue_flow"], len(rank)) if item["queue_flow"] else len(rank) + 1
+        return (flow, spec_order.get(scenario_id, len(spec_order)) if scenario_id else 0, kind(item),
+                RISK_ORDER.get(item.get("risk"), 3) if item["section"] == "optional" else 0,
                 spec_order.get(item.get("scenario", item["id"]), len(spec_order)))
     for number, item in enumerate(sorted(items, key=key)):
         item["order"] = number
@@ -216,7 +241,7 @@ def verify_items(verify_dir, spec):
         tests = list(row.get("tests") or [])
         claims.append({
             **verify_meta("scenario", row["id"], f"{SCENARIO_GAPS[row['status']]}: {approvals.flat(row.get('note'))}"),
-            "scenario": row["id"], "title": scenario.get("title"), "risk": scenario.get("risk"), "assumptions": [],
+            "scenario": row["id"], "title": scenario.get("title"), "risk": scenario.get("risk"), "assumptions": [], **draft_pack.summary_of(scenario),
             "claim": f"Дано {approvals.flat(scenario.get('given'))} / Когда {approvals.flat(scenario.get('when'))} / Тогда {approvals.flat(scenario.get('then'))}",
             **{key: approvals.flat(scenario.get(key)) for key in ("given", "when", "then")},
             "code": draft_pack.unique(ref for claim_id in row.get("claims") or [] for ref in map_claims.get(claim_id, {}).get("code", [])),
@@ -271,8 +296,7 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
         if any(verify):
             files["tour.json"]["flows"].append(dict(VERIFY_FLOW))
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
-    flow_rank = {flow["id"]: number for number, flow in enumerate(files["tour.json"]["flows"])} if experiment is not None else None
-    queue_order(items, spec_order, flow_rank)
+    queue_order(items, spec_order, {flow["id"]: number for number, flow in enumerate(files["tour.json"]["flows"])})
     if experiment is not None:
         mark_experiment(items, experiment)
     unknown = [str(record["scenario"]) for record in pin_pack.merge_journal(journal) if record["scenario"] not in flow_by_scenario]

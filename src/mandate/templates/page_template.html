@@ -270,6 +270,10 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .edit ins { color: var(--accent); text-decoration: none; font-weight: 500; }
 .edit .d-same { color: var(--muted); }
 .edit .d-none { color: var(--faint); font-style: italic; }
+.c-summary { margin: 0; font-size: 20px; line-height: 1.45; font-weight: 500; }
+.c-title-small { margin: -6px 0 0; font-size: 12.5px; color: var(--muted); }
+.c-flowpos { color: var(--ink); }
+.c-sep { margin: 0; font-size: 20px; line-height: 1.4; }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -542,7 +546,17 @@ const PAGE_SUB = DATA.subtitle;
 const inGuardBlock = e => e.group === GUARD_GROUP && e !== guardBlock;
 const visibleEntries = () => entries.filter(e => inGuardBlock(e) ? e.id === currentId : ((!filter.flow || e.flowKeys.includes(filter.flow)) && (!filter.module || e.modules.includes(filter.module))
   && (filter.group === null || e.group === filter.group) && (DATA.task ? inTask(e) : !filter.hideDone || !reviewed(e.id) || e.id === currentId)))
-  .sort((a, b) => a.group - b.group);
+  .sort((a, b) => DATA.task ? (b.group === 0) - (a.group === 0) : a.group - b.group);
+const SEP = 'sep:';
+const isSep = id => typeof id === 'string' && id.startsWith(SEP);
+const queueFlowOf = e => sourceOf(e).queue_flow ?? '';
+const flowName = flow => flow ? flowTitle[flow] || flow : 'Общее';
+function navIds(visible) {
+  if (!DATA.task) return visible.map(e => e.id);
+  const ids = [];
+  visible.forEach((e, n) => { if (n && queueFlowOf(e) !== queueFlowOf(visible[n - 1])) ids.push(SEP + queueFlowOf(e)); ids.push(e.id); });
+  return ids;
+}
 const PHASES = [['spec', 'Спека'], ['forks', 'Развилки'], ['tests', 'Тесты'], ['check', 'Проверка']];
 function taskHeadHtml() {
   if (!DATA.task) return '';
@@ -558,7 +572,7 @@ function taskHeadHtml() {
   const resign = waiting(entries.filter(e => e.base === TASK_SECTIONS.indexOf('resign'))).map(e => e.id);
   const queue = filter.phase
     ? `<button type="button" class="linkish" data-phase="">← К подписи сейчас: ${queued}</button>`
-    : `<b>К подписи сейчас: ${queued}</b>${LOCK.open_reworks?.length ? `<span class="task-why">переделки: ${esc(LOCK.open_reworks.join(', '))}</span>` : ''}<span class="task-why">сначала развилки (блокируют переделку), потом high-тесты по порядку сценариев, в конце переподписи по изменённому тексту${resign.length ? ` (${esc(resign.join(', '))})` : ''}</span>`;
+    : `<b>К подписи сейчас: ${queued}</b>${LOCK.open_reworks?.length ? `<span class="task-why">переделки: ${esc(LOCK.open_reworks.join(', '))}</span>` : ''}<span class="task-why">по потокам: сценарий, за ним его развилки, допущения и тест; переподписи — по изменённому тексту${resign.length ? ` (${esc(resign.join(', '))})` : ''}</span>`;
   return `<div class="task-head"><div class="task-title"><b>${esc(PAGE_TITLE)}</b><span class="mono">голова ${esc(DATA.head.slice(0, 9))}</span></div>
     <div class="task-tabs" role="group" aria-label="Фазы">${tabs}</div><div class="task-queue">${queue}</div></div>`;
 }
@@ -568,7 +582,7 @@ function setPhase(phase) {
   refreshQueue();
 }
 const taskPos = visible => {
-  const at = visible.findIndex(x => x.id === currentId) + 1;
+  const at = isSep(currentId) ? '–' : visible.findIndex(x => x.id === currentId) + 1;
   return `<button type="button" class="linkish" data-move="-1" aria-label="Предыдущий">←</button> ${at} / ${visible.length} <button type="button" class="linkish" data-move="1" aria-label="Следующий">→</button>`;
 };
 const filterLabel = () => [
@@ -756,16 +770,17 @@ function refreshQueue() {
   const answers = entries.filter(e => e.group === 0).length;
   document.title = (answers ? `(${answers}) ` : '') + PAGE_TITLE;
   const visible = visibleEntries();
-  if (visible.length && !visible.some(e => e.id === currentId)) {
+  if (visible.length && !visible.some(e => e.id === currentId) && !(isSep(currentId) && navIds(visible).includes(currentId))) {
     currentId = (visible.find(e => !reviewed(e.id)) || visible[0]).id;
     store.set('current', currentId);
   }
   codeBar(visible);
   codeNav(visible);
+  if (isSep(currentId)) { separatorDetail(currentId.slice(SEP.length), visible); return; }
   const e = entryById[currentId];
   if (!e && DATA.task && !filter.phase) { $('detail').innerHTML = '<p class="empty">К подписи ничего не осталось. Подписанное — во вкладках фаз.</p>'; return; }
   if (!e) { $('detail').innerHTML = '<p class="empty">Под фильтр ничего не попало. <button type="button" class="linkish" data-clear>Сбросить фильтр</button></p>'; return; }
-  codeDetail(e);
+  codeDetail(e, visible);
 }
 
 function scrollCurrentIntoView() {
@@ -988,6 +1003,10 @@ function slotsHtml(e) {
   return `<div class="slots">${given.map(cell).join('')}${outcome.length ? `<hr class="slots-rule">${outcome.map(cell).join('')}` : ''}</div><p class="c-desc slot-note">${note}</p>`;
 }
 const smallEdit = e => !!sourceOf(e).signed_edit?.small;
+const titleBlockHtml = e => sourceOf(e).summary
+  ? `<p class="c-summary">${richText(sourceOf(e).summary)}</p><p class="c-title-small">${esc(titleOf(e))}</p>` : `<h1>${esc(titleOf(e))}</h1>`;
+const summaryBodyHtml = e => `<details class="gwt-more"><summary>Полный текст (подписывается он)</summary>${descHtml(e, 'c-desc', richText)}${scenarioFactsHtml(e, 'c-desc', richText)}</details>
+  ${paragraphsHtml(e)}${signedTextHtml(e)}`;
 const fullTextHtml = (e, quiet = false) => `${slotVariant(e) ? `${slotsHtml(e)}<details class="gwt-more"><summary>Дано / Когда / Тогда</summary>${descHtml(e, 'c-desc', richText)}</details>` : descHtml(e, 'c-desc', richText)}
   ${paragraphsHtml(e, quiet)}${scenarioFactsHtml(e, 'c-desc', richText)}`;
 const opsHtml = ops => ops.map(([kind, text]) => kind === '=' ? `<span class="d-same">${esc(text)}</span>` : kind === '-' ? `<del>${esc(text)}</del>` : `<ins>${esc(text)}</ins>`).join(' ');
@@ -1005,7 +1024,18 @@ function causePaneHtml(d) {
   return `<div class="c-body c-cause"><p class="para"><span class="lbl">Откуда развилка:</span> ${esc(d.cause)}</p>
     ${scenarios.length ? `<p class="para"><span class="lbl">Зависимые сценарии:</span></p><ul>${scenarios.map(s => `<li><button type="button" class="linkish" data-ref="${esc(s.id)}">${esc(s.id)}</button> ${esc(titleOf(s))}${s.claim?.then ? `<div class="o-sub">Тогда ${esc(s.claim.then)}</div>` : ''}</li>`).join('')}</ul>` : ''}</div>`;
 }
-function codeDetail(e) {
+function separatorDetail(flow, visible) {
+  const count = visible.filter(x => queueFlowOf(x) === flow).length;
+  $('code-pane').innerHTML = '<div class="c-empty"></div>';
+  $('detail').innerHTML = `<div class="c-side-body"><p class="c-sep">Дальше: <b>${esc(flowName(flow))}</b></p><p class="c-desc">${count} ${plural(count, 'пункт', 'пункта', 'пунктов')} в этом потоке</p></div>
+    <div class="c-foot"><span><span class="k">j</span> дальше</span><span><span class="k">k</span> назад</span></div>`;
+}
+function flowPosHtml(e, visible) {
+  if (!DATA.task || !visible) return '';
+  const same = visible.filter(x => queueFlowOf(x) === queueFlowOf(e));
+  return `<span class="c-flowpos">Поток: ${esc(flowName(queueFlowOf(e)))} · ${same.indexOf(e) + 1} из ${same.length}</span>`;
+}
+function codeDetail(e, visible) {
   if (e.kind === 'guards') {
     $('code-pane').innerHTML = `<div class="c-body">${guardTableHtml()}</div>`;
     $('detail').innerHTML = `<div class="c-side-body">${guardHead(e, 'c-desc', 'c-opt')}</div>
@@ -1024,9 +1054,9 @@ function codeDetail(e) {
        <div class="c-body">${testHead}<pre class="code">${codeLines(ex[codeTab])}</pre></div>`
     : e.decision?.cause ? causePaneHtml(e.decision) : `<div class="c-empty">У этого пункта нет ссылок на код.</div>`;
   $('detail').innerHTML = `<div class="c-side-body">
-      <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
-      <h1>${esc(titleOf(e))}</h1>
-      ${smallEdit(e) ? `${paragraphHtml(paragraphs(e).filter(p => p.label === 'Подпись'))}${editHtml(e)}` : fullTextHtml(e) + signedTextHtml(e)}
+      <div class="c-meta">${flowPosHtml(e, visible)}<span class="mono ${DATA.task ? 'push' : ''}">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${!DATA.task && flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
+      ${titleBlockHtml(e)}
+      ${smallEdit(e) ? `${paragraphHtml(paragraphs(e).filter(p => p.label === 'Подпись'))}${editHtml(e)}` : sourceOf(e).summary ? summaryBodyHtml(e) : fullTextHtml(e) + signedTextHtml(e)}
       ${threadHtml(e)}
       ${rechoiceHtml(e, 'c-desc')}
       ${resignHtml(e, 'c-desc')}
@@ -1040,7 +1070,7 @@ function codeDetail(e) {
 
 /* навигация и ответы */
 function selectEntry(id) {
-  if (!entryById[id]) return;
+  if (!entryById[id] && !isSep(id)) return;
   currentId = id;
   codeTab = 0;
   store.set('current', id);
@@ -1050,10 +1080,13 @@ function selectEntry(id) {
 }
 
 function nextUnreviewed() {
-  const ids = visibleEntries().map(e => e.id);
+  const ids = navIds(visibleEntries());
   const at = ids.indexOf(currentId);
-  const next = [...ids.slice(at + 1), ...ids.slice(0, Math.max(at, 0))].find(id => !reviewed(id));
-  if (next) selectEntry(next); else refreshQueue();
+  const order = [...ids.slice(at + 1), ...ids.slice(0, Math.max(at, 0))];
+  const target = order.findIndex(id => !isSep(id) && !reviewed(id));
+  if (target < 0) { refreshQueue(); return; }
+  const separator = order.slice(0, target).filter(isSep).at(-1);
+  selectEntry(separator || order[target]);
 }
 
 function choose(key) {
@@ -1110,7 +1143,7 @@ function undoRechoice(id) {
 }
 
 function moveEntry(delta) {
-  const ids = visibleEntries().map(e => e.id);
+  const ids = navIds(visibleEntries());
   if (!ids.length) return;
   const at = ids.indexOf(currentId);
   selectEntry(ids[Math.max(0, Math.min(ids.length - 1, at < 0 ? 0 : at + delta))]);
