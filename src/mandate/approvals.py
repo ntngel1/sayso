@@ -158,6 +158,13 @@ def build(pack, draft, by, previous=(), now=None):
     return entries, skipped, ungrouped
 
 
+def reworked(entries, draft):
+    """Развилки, где владелец выбрал не тот вариант, что исполнитель уже реализовал: они уходят на переделку."""
+    chosen = {entry.get("id"): entry.get("chosen") for entry in entries if "chosen" in entry}
+    return [f"{item['id']} (реализовано {item['implemented']}, выбрано {chosen[item['id']]})" for item in draft["decision"]
+            if item.get("implemented") and item.get("id") in chosen and chosen[item["id"]] != item["implemented"]]
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Подписи владельца по оценкам консоли: approvals.yaml для черновика спеки")
     parser.add_argument("--pack", required=True, help="каталог пакета консоли с verdicts.json")
@@ -190,6 +197,9 @@ def main(argv=None, prog=None):
     signed = {entry["id"] for entry in entries}
     unsigned = [item["id"] for kind in DRAFT_FILES for item in draft[kind] if item.get("id") not in signed]
     print(f"Без подписи ({len(unsigned)}): {', '.join(unsigned) or 'нет'}")
+    rework = reworked(entries, draft)
+    if rework:
+        print(f"Выбрано не реализованное ({len(rework)}): {', '.join(rework)}")
     if ungrouped:
         print(f"Групповая подпись снята, пункт не guard ({len(ungrouped)}): {', '.join(ungrouped)}")
     return 0

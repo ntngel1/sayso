@@ -539,7 +539,8 @@ function optionsOf(e) {
 }
 function decisionChoices(e) {
   const choices = e.decision.options
-    ? e.decision.options.map((o, n) => ({ key: 'opt' + n, v: o.id === e.decision.recommendation ? 'ok' : 'bad', title: o.title }))
+    ? e.decision.options.map((o, n) => ({ key: 'opt' + n, v: o.id === (e.decision.implemented || e.decision.recommendation) ? 'ok' : 'bad',
+        title: o.id === e.decision.implemented ? 'Подтвердить ' + o.title : o.title }))
     : [{ key: 'keep', v: 'ok', title: 'Оставить как есть' },
       ...(e.decision.alternatives || []).map((a, n) => ({ key: 'alt' + n, v: 'bad', title: a }))];
   return [
@@ -785,7 +786,7 @@ const causeOf = d => ['rebase', 'implementation'].includes(d.raised) && d.cause 
 const raisedText = (d, full = false) => {
   const cause = causeOf(d);
   const shown = cause && (full ? cause : shortCause(cause));
-  const raised = d.raised === 'implementation' && cause ? 'открыл исполнитель: ' + shown : (RAISED[d.raised] || d.raised) + (cause ? ', ' + shown : '');
+  const raised = d.raised === 'implementation' && cause ? (d.implemented ? 'решил исполнитель: ' : 'открыл исполнитель: ') + shown : (RAISED[d.raised] || d.raised) + (cause ? ', ' + shown : '');
   return [raised, ORIGIN[d.origin] || d.origin].filter(Boolean).join(' · ');
 };
 function paragraphs(e) {

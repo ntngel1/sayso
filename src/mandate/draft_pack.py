@@ -60,8 +60,10 @@ def short_title(text):
     return first[:TITLE_LIMIT].rsplit(" ", 1)[0]
 
 
-def option_title(option, recommendation):
+def option_title(option, recommendation, implemented=None):
     title = f"{option.get('id')}: {approvals.flat(option.get('text'))} — {approvals.flat(option.get('consequence'))}"
+    if implemented:
+        return f"{title} (реализовано)" if option.get("id") == implemented else title
     return f"{title} (рекомендовано)" if option.get("id") == recommendation else title
 
 
@@ -193,10 +195,10 @@ def convert(draft, head, signed=None):
             text += " Рекомендации нет."
         decision_items.append({
             "id": decision["id"], "title": decision.get("title"), "decision": text,
-            "options": [{"id": option.get("id"), "title": option_title(option, decision.get("recommendation"))} for option in decision.get("options") or []],
+            "options": [{"id": option.get("id"), "title": option_title(option, decision.get("recommendation"), decision.get("implemented"))} for option in decision.get("options") or []],
             "recommendation": decision.get("recommendation"), "raised": decision.get("raised") or "spec",
             "blocking": bool(decision.get("blocking")),
-            **{key: decision[key] for key in ("cause", "origin") if decision.get(key)},
+            **{key: decision[key] for key in ("cause", "origin", "implemented") if decision.get(key)},
             "alternatives": [f"{approvals.flat(option.get('text'))} — {approvals.flat(option.get('consequence'))}" for option in approvals.alternatives(decision)],
             "consequence": approvals.flat(recommended.get("consequence")), "source": "agent",
             "claims": list(decision.get("scenarios") or []), "assumptions": list(decision.get("assumptions") or []),

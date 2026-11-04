@@ -201,6 +201,15 @@ class DraftPackTests(DraftFixture):
         self.assertEqual((decision["raised"], decision["cause"], decision["origin"]), ("rebase", "коммит a3c0ed821", "both"))
         self.assertNotIn("рекомендовано", " ".join(option["title"] for option in decision["options"]))
 
+    def test_implemented_option_is_marked_instead_of_recommended_and_passed_to_pack(self):
+        self.write_draft([{**DECISIONS[0], "raised": "implementation", "implemented": "a", "cause": "Refund.scala:142"}], ASSUMPTIONS)
+
+        decision = self.items(self.convert(), "decisions.json")["D-1-1"]
+
+        self.assertEqual([option["title"] for option in decision["options"]],
+                         ["a: до сборки — зависит от кассы (реализовано)", "b: пять минут — можно вернуть собранный", "c: всегда — касса может отказать"])
+        self.assertEqual((decision["implemented"], decision["raised"], decision["cause"]), ("a", "implementation", "Refund.scala:142"))
+
     def test_assumption_gets_title_probe_and_verification_method(self):
         assumption = self.items(self.convert(), "assumptions.json")["A-1-1"]
 
@@ -303,6 +312,22 @@ class DraftValidateTests(DraftFixture):
         self.assertIn('"draft": true', out.read_text())
         self.assertTrue(json.loads((self.pack / "pack.json").read_text())["draft"])
 
+    def test_implemented_outside_implementation_or_unknown_option_is_a_warning(self):
+        self.write_draft([{**DECISIONS[0], "raised": "spec", "implemented": "z"}], ASSUMPTIONS)
+        self.convert()
+
+        report = validate.validate(self.root, self.pack, "HEAD", self.head, draft=True)
+
+        self.assertEqual(report.errors, [])
+        self.assertEqual(report.warnings, ["decisions.json:D-1-1: implemented задан при raised: spec, а поле — только для развилок исполнителя",
+                                           "decisions.json:D-1-1: реализованного варианта z среди вариантов нет"])
+
+    def test_implemented_existing_option_of_implementation_fork_has_no_warning(self):
+        self.write_draft([{**DECISIONS[0], "raised": "implementation", "implemented": "a", "cause": "Refund.scala:142"}], ASSUMPTIONS)
+        self.convert()
+
+        self.assertEqual(validate.validate(self.root, self.pack, "HEAD", self.head, draft=True).warnings, [])
+
     def test_without_draft_mode_missing_code_is_an_error(self):
         self.convert()
 
@@ -383,6 +408,28 @@ class ApproveTests(DraftFixture):
 
         self.assertIn("Без подписи (3): S-1-1, S-1-2, A-1-1", output.getvalue())
         self.assertIn("Групповая подпись снята, пункт не guard (1): S-1-1", output.getvalue())
+
+    def test_approve_lists_forks_where_owner_chose_other_than_implemented(self):
+        self.write_draft([{**DECISIONS[0], "raised": "implementation", "implemented": "a", "cause": "Refund.scala:142"}, {**{**DECISIONS[0], "raised": "implementation", "implemented": "a", "cause": "Refund.scala:142"}, "id": "D-1-2"}, {**{**DECISIONS[0], "raised": "implementation", "implemented": "a", "cause": "Refund.scala:142"}, "id": "D-1-3"}], ASSUMPTIONS)
+        self.convert()
+        rounds.write_json(self.pack / "verdicts.json", {"D-1-1": {"v": "ok", "choice": "opt0", "note": ""},
+                                                        "D-1-2": {"v": "bad", "choice": "opt1", "note": ""},
+                                                        "D-1-3": {"v": "bad", "choice": "own", "note": "503"}})
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.draft), "--by", "kirill", "--out", str(self.root / "approvals.yaml")])
+
+        self.assertIn("Выбрано не реализованное (2): D-1-2 (реализовано a, выбрано b), D-1-3 (реализовано a, выбрано own)", output.getvalue())
+
+    def test_approve_without_rework_does_not_print_rework_list(self):
+        rounds.write_json(self.pack / "verdicts.json", {"D-1-1": {"v": "ok", "choice": "opt0", "note": ""}})
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.draft), "--by", "kirill", "--out", str(self.root / "approvals.yaml")])
+
+        self.assertNotIn("Выбрано не реализованное", output.getvalue())
 
     def test_own_scenario_verdict_has_no_chosen_via(self):
         signed, _ = self.sign({"S-1-2": {"v": "ok", "choice": "ok", "note": ""}})

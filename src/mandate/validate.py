@@ -250,6 +250,11 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
             report.error(where, f"источник {decision.get('source')!r}")
         if decision.get("source") == "owner" and not decision.get("source_ref"):
             report.error(where, "«решил владелец» без ссылки на его слова (source_ref)")
+        implemented = decision.get("implemented")
+        if implemented and decision.get("raised") != "implementation":
+            report.warn(where, f"implemented задан при raised: {decision.get('raised')}, а поле — только для развилок исполнителя")
+        if implemented and implemented not in {option.get("id") for option in decision.get("options") or []}:
+            report.warn(where, f"реализованного варианта {implemented} среди вариантов нет")
         for linked in decision.get("claims", []):
             if ids.get(linked) != "claims.json":
                 report.error(where, f"утверждения {linked} нет в claims.json")
