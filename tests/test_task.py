@@ -331,6 +331,74 @@ class SlotExperimentTests(TaskFixture):
         self.assertIn("B                2           2          45      52", timing.table(seconds, signed))
 
 
+class ResignDiffTests(TaskFixture):
+
+    def scenario(self, scenario_id):
+        return next(item for item in approvals.load_draft(self.spec)["scenario"] if item["id"] == scenario_id)
+
+    def resign_after(self, old, new):
+        signed_hash = approvals.item_hash("scenario", self.scenario("S-1-1"))
+        self.sign([self.signature("S-1-1", verdict="approved")])
+        scenarios = self.spec / "scenarios.yaml"
+        scenarios.write_text(scenarios.read_text().replace(old, new))
+        self.git("commit", "-qam", "edit S-1-1")
+        return signed_hash
+
+    def test_signed_text_is_found_in_history_by_signature_hash(self):
+        signed_hash = self.resign_after("then: ответ 200", "then: ответ 200 и письмо")
+
+        text = task_pack.signed_version(self.root, self.spec, "scenario", "S-1-1", signed_hash)
+
+        self.assertEqual((text["then"], text["title"]), ("ответ 200", "Админ возвращает продажу"))
+        self.assertIsNone(task_pack.signed_version(self.root, self.spec, "scenario", "S-1-1", "000000000000"))
+
+    def test_small_edit_has_word_diff_and_big_rewrite_of_then_does_not(self):
+        signed = {"title": "Возврат", "given": "продажа оплачена картой в кассе кинотеатра", "when": "админ вызывает возврат", "then": "ответ 200 продажа refunded"}
+        small = {**signed, "when": "пользователь Kinoplan вызывает возврат"}
+        rewritten = {**signed, "then": "ответ 409 жёлтое подтверждение"}
+
+        edit = task_pack.edit_summary("scenario", signed, small)
+
+        self.assertTrue(edit["small"])
+        self.assertEqual([field["ops"] for field in edit["fields"]],
+                         [None, None, [["-", "админ"], ["+", "пользователь Kinoplan"], ["=", "вызывает возврат"]], None])
+        self.assertFalse(task_pack.edit_summary("scenario", signed, rewritten)["small"])
+        self.assertFalse(task_pack.edit_summary("scenario", signed, {key: f"{value} совсем другой текст тут" for key, value in signed.items()})["small"])
+
+    def test_long_unchanged_run_is_folded_to_five_words_around_the_edit(self):
+        words = " ".join(f"w{n}" for n in range(20))
+
+        self.assertEqual(task_pack.word_ops(f"{words} старое {words}", f"{words} новое {words}"),
+                         [["=", "… w15 w16 w17 w18 w19"], ["-", "старое"], ["+", "новое"], ["=", "w0 w1 w2 w3 w4 …"]])
+
+    def test_task_pack_gives_resign_item_its_signed_edit(self):
+        self.resign_after("then: ответ 200", "then: ответ 200 OK")
+
+        item = self.build_task()["S-1-1"]
+
+        self.assertEqual((item["section"], item["signed_edit"]["small"]), ("resign", True))
+        self.assertEqual(item["signed_edit"]["fields"][3]["ops"], [["=", "ответ 200"], ["+", "OK"]])
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_small_edit_card_shows_word_diff_and_confirm_edit_button(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const opsHtml")
+        source = template[start:template.index("function signedTextHtml", start)]
+        choices = template[template.index("const verdictChoices"):template.index("];", template.index("const verdictChoices")) + 2]
+        script = f"""const esc = s => String(s ?? ''), sourceOf = e => e.claim || {{}}, pinMode = () => false;
+const smallEdit = e => !!sourceOf(e).signed_edit?.small;
+{source}
+{choices}
+const e = {{ claim: {{ signed_edit: {{ small: true, fields: [{{ label: "Дано", ops: null }}, {{ label: "Когда", ops: [["-", "админ"], ["+", "Kinoplan"], ["=", "вызывает"]] }}] }} }} }};
+console.log(JSON.stringify([editHtml(e), verdictChoices(e)[0].title]));"""
+
+        html, first = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertIn('<del>админ</del> <ins>Kinoplan</ins> <span class="d-same">вызывает</span>', html)
+        self.assertIn('<span class="d-none">без изменений</span>', html)
+        self.assertEqual(first, "Подтверждаю правку")
+
+
 class CauseExcerptTests(TaskFixture):
 
     SOURCE = "class A {\n  notify()\n  def notify(): Unit = ()\n}\n"

@@ -1,4 +1,5 @@
 import argparse
+from difflib import SequenceMatcher
 import json
 from pathlib import Path
 import subprocess
@@ -11,6 +12,14 @@ from mandate import adapters, approvals, config, draft_pack, pin_pack, pins, rou
 SECTIONS = ("forks", "tests", "resign", "optional", "signed")
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
 PIN_VERDICTS = {"approved": "тест про это", "rejected": "не про это"}
+DRAFT_KINDS = ("scenario", "decision", "assumption")
+HISTORY_DEPTH = 30
+SMALL_EDIT_SHARE = 1 / 3
+THEN_KEPT_SHARE = 1 / 2
+DIFF_CONTEXT = 5
+EDIT_FIELDS = {"scenario": [("title", "Название"), ("given", "Дано"), ("when", "Когда"), ("then", "Тогда")],
+               "decision": [("title", "Название"), ("question", "Вопрос"), ("options", "Варианты")],
+               "assumption": [("title", "Название"), ("assumption", "Допущение")]}
 
 
 def read_yaml(path):
@@ -20,6 +29,64 @@ def read_yaml(path):
 def signed_text(entry):
     text = f"{draft_pack.signature_text(entry)}, {entry.get('by')} {entry.get('at')}"
     return f"{text}; предварительно, вопрос продукту: {approvals.flat(entry.get('question'))}" if entry.get("provisional") else text
+
+
+def field_text(item, key):
+    if key == "options":
+        return " ".join(f"{option.get('id')}: {approvals.flat(option.get('text'))} — {approvals.flat(option.get('consequence'))};"
+                        for option in item.get("options") or [])
+    return approvals.flat(item.get(key))
+
+
+def signed_version(root, spec_dir, kind, item_id, signed_hash):
+    """Текст пункта, который владелец подписал: последняя версия файла спеки в истории git, где хэш пункта
+    совпадает с хэшем подписи. None — спека вне репозитория или такой версии нет."""
+    try:
+        path = (Path(spec_dir).resolve() / approvals.DRAFT_FILES[kind]).relative_to(Path(root).resolve())
+    except ValueError:
+        return None
+    git = lambda *args: subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+    for sha in git("log", f"-n{HISTORY_DEPTH}", "--format=%H", "--", str(path)).stdout.split():
+        shown = git("show", f"{sha}:{path}")
+        old = next((item for item in (yaml.safe_load(shown.stdout) or [] if shown.returncode == 0 else []) if item.get("id") == item_id), None)
+        if old and approvals.item_hash(kind, old) == signed_hash:
+            return {key: field_text(old, key) for key, _ in EDIT_FIELDS[kind]}
+    return None
+
+
+def word_ops(old, new):
+    """Дифф по словам: `[["=", текст] | ["-", текст] | ["+", текст]]`, длинные общие куски свёрнуты до ±5 слов."""
+    a, b = old.split(), new.split()
+    opcodes = SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes()
+    ops = []
+    for number, (tag, i1, i2, j1, j2) in enumerate(opcodes):
+        if tag == "equal":
+            words = a[i1:i2]
+            head = words[:DIFF_CONTEXT] if number else []
+            tail = words[-DIFF_CONTEXT:] if number < len(opcodes) - 1 else []
+            if len(words) > len(head) + len(tail) + 2:
+                words = [*head, "…", *tail]
+            ops.append(["=", " ".join(words)])
+            continue
+        ops += [["-", " ".join(a[i1:i2])]] if i2 > i1 else []
+        ops += [["+", " ".join(b[j1:j2])]] if j2 > j1 else []
+    return ops
+
+
+def edit_summary(kind, signed, current):
+    """Мелкая правка — изменено не больше трети слов по всем полям, а «Тогда» у сценария не переписано целиком."""
+    fields, changed, total = [], 0, 0
+    for key, label in EDIT_FIELDS[kind]:
+        old, new = signed.get(key, ""), field_text(current, key)
+        matcher = SequenceMatcher(a=old.split(), b=new.split(), autojunk=False)
+        kept = sum(block.size for block in matcher.get_matching_blocks())
+        changed += len(old.split()) + len(new.split()) - 2 * kept
+        total += len(old.split()) + len(new.split())
+        if key == "then" and old != new and kept <= THEN_KEPT_SHARE * max(len(old.split()), len(new.split())):
+            total = -1
+        fields.append({"key": key, "label": label, "ops": word_ops(old, new) if old != new else None, "signed": old})
+    small = total > 0 and changed <= SMALL_EDIT_SHARE * total
+    return {"small": small, "fields": fields}
 
 
 def mark_spec(item, entry):
@@ -105,12 +172,18 @@ def mark_experiment(items, count):
             previous[item["flow"]] = item
 
 
-def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, experiment=None):
+def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, experiment=None, history=None):
+    """`history(kind, id, hash)` — подписанный текст пункта из истории спеки для карточки переподписи."""
     files = draft_pack.convert(spec, head)
     flow_by_scenario = {claim["id"]: claim["flow"] for claim in files["claims.json"]["items"]}
     spec_order = {item["id"]: number for number, item in enumerate([*spec["decision"], *spec["scenario"], *spec["assumption"]])}
-    for name in ("claims.json", "decisions.json", "assumptions.json"):
+    raw = {item["id"]: item for kind in DRAFT_KINDS for item in spec[kind]}
+    for name, kind in zip(("claims.json", "decisions.json", "assumptions.json"), DRAFT_KINDS):
         files[name]["items"] = [mark_spec(item, signed.get(item["id"])) for item in files[name]["items"]]
+        for item in files[name]["items"]:
+            text = history(kind, item["id"], signed[item["id"]]["hash"]) if history and item["section"] == "resign" else None
+            if text:
+                item["signed_edit"] = edit_summary(kind, text, raw[item["id"]])
     tests = pin_items(spec, journal, locate, flow_by_scenario, pinned)
     if lock and lock["tests_locked"]:
         tests = [{**item, "queue": False, "locked": True} if not item.get("readonly") else item for item in tests]
@@ -163,7 +236,8 @@ def main(argv=None, prog=None):
         experiment = int(count)
     files, unknown = convert(spec, pin_pack.load_journal(args.journal),
                              lambda test: adapter.test_source(root, *(str(test.get(key) or "") for key in pin_pack.TEST_KEYS)), head, signed, pinned, lock,
-                             load_slots(args.slots) if args.slots else None, experiment)
+                             load_slots(args.slots) if args.slots else None, experiment,
+                             lambda kind, item_id, signed_hash: signed_version(root, spec_dir, kind, item_id, signed_hash))
     out = Path(args.out)
     for name, data in files.items():
         rounds.write_json(out / name, data)

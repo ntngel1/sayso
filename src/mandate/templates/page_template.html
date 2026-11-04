@@ -264,6 +264,12 @@ details.gwt-more[open] summary { margin-bottom: 6px; }
 details.pin-more { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 10px; }
 details.pin-more summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 details.pin-more[open] summary { margin-bottom: 8px; }
+.edit { display: flex; flex-direction: column; gap: 8px; opacity: 1 !important; }
+.edit-grid { grid-template-columns: 80px minmax(0, 1fr); line-height: 1.55; }
+.edit del { color: var(--muted); text-decoration: line-through; opacity: .8; }
+.edit ins { color: var(--accent); text-decoration: none; font-weight: 500; }
+.edit .d-same { color: var(--muted); }
+.edit .d-none { color: var(--faint); font-style: italic; }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -486,7 +492,7 @@ function guardTableHtml() {
 }
 
 const verdictChoices = e => [
-  { key: 'ok', v: 'ok', title: pinMode(e) ? 'Тест про это' : 'Верно' },
+  { key: 'ok', v: 'ok', title: pinMode(e) ? 'Тест про это' : smallEdit(e) ? 'Подтверждаю правку' : 'Верно' },
   { key: 'bad', v: 'bad', title: pinMode(e) ? 'Не про это — опишу' : 'Ошибка' },
   { key: 'ask', v: 'ask', title: 'Вопрос' }
 ];
@@ -840,7 +846,7 @@ function pinParagraphs(pin, risk) {
 }
 const paragraphHtml = list => list.map(p => `<p class="para"${p.hint ? ` title="${esc(p.hint)}"` : ''}><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(p.label)}:</span> ${withRefs(p.text, p.refs, esc)}</p>${
   !p.patch ? '' : p.collapse ? `<details class="patch-more"><summary>полный патч</summary><pre class="patch">${esc(p.patch)}</pre></details>` : `<pre class="patch">${esc(p.patch)}</pre>`}`).join('');
-const paragraphsHtml = e => paragraphHtml(paragraphs(e).filter(p => !p.more));
+const paragraphsHtml = (e, quiet = false) => paragraphHtml(paragraphs(e).filter(p => !p.more && !(quiet && p.label === 'Подпись')));
 function pinMoreHtml(e) {
   const more = paragraphs(e).filter(p => p.more);
   return more.length ? `<details class="pin-more"><summary>${esc(pinSummary(e.claim.pin, more))}</summary>${paragraphHtml(more)}</details>` : '';
@@ -977,6 +983,19 @@ function slotsHtml(e) {
   const note = first ? `первая в потоке ${esc(c.flow)}` : `Отличие от предыдущей: ${esc(labels || 'нет')}`;
   return `<div class="slots">${given.map(cell).join('')}${outcome.length ? `<hr class="slots-rule">${outcome.map(cell).join('')}` : ''}</div><p class="c-desc slot-note">${note}</p>`;
 }
+const smallEdit = e => !!sourceOf(e).signed_edit?.small;
+const fullTextHtml = (e, quiet = false) => `${slotVariant(e) ? `${slotsHtml(e)}<details class="gwt-more"><summary>Дано / Когда / Тогда</summary>${descHtml(e, 'c-desc', richText)}</details>` : descHtml(e, 'c-desc', richText)}
+  ${paragraphsHtml(e, quiet)}${scenarioFactsHtml(e, 'c-desc', richText)}`;
+const opsHtml = ops => ops.map(([kind, text]) => kind === '=' ? `<span class="d-same">${esc(text)}</span>` : kind === '-' ? `<del>${esc(text)}</del>` : `<ins>${esc(text)}</ins>`).join(' ');
+function editHtml(e) {
+  const fields = sourceOf(e).signed_edit.fields;
+  return `<div class="c-desc edit"><b>Что изменилось</b><div class="gwt edit-grid">${fields.map(f => `<span class="gwt-lbl">${esc(f.label)}</span><span>${f.ops ? opsHtml(f.ops) : '<span class="d-none">без изменений</span>'}</span>`).join('')}</div></div>`;
+}
+function signedTextHtml(e) {
+  const edit = sourceOf(e).signed_edit;
+  if (!edit) return '';
+  return `<details class="gwt-more"><summary>было</summary><div class="gwt edit-grid c-desc">${edit.fields.filter(f => f.signed).map(f => `<span class="gwt-lbl">${esc(f.label)}</span><span>${esc(f.signed)}</span>`).join('')}</div></details>`;
+}
 function causePaneHtml(d) {
   const scenarios = (d.claims || []).map(id => entryById[id]).filter(Boolean);
   return `<div class="c-body c-cause"><p class="para"><span class="lbl">Откуда развилка:</span> ${esc(d.cause)}</p>
@@ -1003,14 +1022,13 @@ function codeDetail(e) {
   $('detail').innerHTML = `<div class="c-side-body">
       <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
       <h1>${esc(titleOf(e))}</h1>
-      ${slotVariant(e) ? `${slotsHtml(e)}<details class="gwt-more"><summary>Дано / Когда / Тогда</summary>${descHtml(e, 'c-desc', richText)}</details>` : descHtml(e, 'c-desc', richText)}
-      ${paragraphsHtml(e)}
-      ${scenarioFactsHtml(e, 'c-desc', richText)}
+      ${smallEdit(e) ? `${paragraphHtml(paragraphs(e).filter(p => p.label === 'Подпись'))}${editHtml(e)}` : fullTextHtml(e) + signedTextHtml(e)}
       ${threadHtml(e)}
       ${rechoiceHtml(e, 'c-desc')}
       ${resignHtml(e, 'c-desc')}
       <div class="c-options" role="group" aria-label="Ответ">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${optionLabel(o)}`)}</div>
       ${noteHtml(e)}
+      ${smallEdit(e) ? `<details class="gwt-more"><summary>полный текст</summary>${fullTextHtml(e, true)}</details>` : ''}
       ${pinMoreHtml(e)}
     </div>
     <div class="c-foot"><span><span class="k">j k</span> пункт</span><span><span class="k">1–${optionsOf(e).length}</span> ответ</span>${canClarify(e.id) ? '<span><span class="k">u</span> уточнить у продукта</span>' : ''}${ex.length > 1 ? '<span><span class="k">]</span> следующее место</span>' : ''}<span><span class="k">s</span> отправить агенту</span></div>`;
