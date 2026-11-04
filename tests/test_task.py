@@ -440,6 +440,24 @@ class FlowOrderTests(TaskFixture):
         self.assertEqual({item["id"]: item["queue_flow"] for item in items}, {"S-2": "f2", "S-1": "f1", "D-1": "f2", "A-1": "f2", "D-2": "", "pin:S-1": "f1"})
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_summary_card_folds_origin_and_scenarios_and_keeps_signature_in_view(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        head = template[template.index("const titleBlockHtml"):template.index("function editHtml")]
+        script = f"""const esc = s => String(s ?? ''), richText = esc, titleOf = e => e.title, sourceOf = e => e.decision || {{}};
+const descHtml = () => '<p>ВОПРОС</p>', scenarioFactsHtml = () => '', signedTextHtml = () => '';
+const paragraphs = () => [{{ label: 'Подпись', text: 'было «a»' }}, {{ label: 'Откуда развилка', text: 'решил исполнитель' }}, {{ label: 'Сценарии', text: 'S-1' }}];
+const paragraphHtml = list => list.map(p => `<p>${{p.label}}: ${{p.text}}</p>`).join('');
+{head}
+console.log(JSON.stringify(summaryBodyHtml({{ title: "T", decision: {{ summary: "Одно предложение." }} }})));"""
+
+        html = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+        folded, shown = html.split("</details>")
+
+        self.assertIn("<p>Откуда развилка: решил исполнитель</p><p>Сценарии: S-1</p>", folded)
+        self.assertIn("<p>Подпись: было «a»</p>", shown)
+        self.assertNotIn("Откуда развилка", shown)
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
     def test_page_puts_flow_separators_between_flows_and_summary_above_full_text(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         start = template.index("const SEP = ")
@@ -447,7 +465,7 @@ class FlowOrderTests(TaskFixture):
         head = template[template.index("const titleBlockHtml"):template.index("function editHtml")]
         script = f"""const DATA = {{ task: true }}, esc = s => String(s ?? ''), richText = esc, flowTitle = {{ f1: "Возврат", f2: "Отмена" }};
 const sourceOf = e => e.claim || e.decision || {{}}, titleOf = e => e.title, descHtml = () => '<div class="gwt">ДАНО</div>', scenarioFactsHtml = () => '';
-const paragraphsHtml = () => '', signedTextHtml = () => '';
+const paragraphsHtml = () => '', signedTextHtml = () => '', paragraphs = () => [], paragraphHtml = () => '';
 {nav}
 {head}
 const entries = [{{ id: "S-1", claim: {{ queue_flow: "f1" }} }}, {{ id: "D-1", decision: {{ queue_flow: "f1" }} }}, {{ id: "S-2", claim: {{ queue_flow: "f2" }} }}, {{ id: "D-9", decision: {{ queue_flow: "" }} }}];

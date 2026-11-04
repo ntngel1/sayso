@@ -1036,8 +1036,12 @@ function slotsHtml(e) {
 const smallEdit = e => !!sourceOf(e).signed_edit?.small;
 const titleBlockHtml = e => sourceOf(e).summary
   ? `<p class="c-summary">${richText(sourceOf(e).summary)}</p><p class="c-title-small">${esc(titleOf(e))}</p>` : `<h1>${esc(titleOf(e))}</h1>`;
-const summaryBodyHtml = e => `<details class="gwt-more"><summary>Полный текст (подписывается он)</summary>${descHtml(e, 'c-desc', richText)}${scenarioFactsHtml(e, 'c-desc', richText)}</details>
-  ${paragraphsHtml(e)}${signedTextHtml(e)}`;
+const SUMMARY_VISIBLE = ['Подпись', 'Подписано', 'Сверка'];
+const summaryBodyHtml = e => {
+  const list = paragraphs(e).filter(p => !p.more);
+  return `<details class="gwt-more"><summary>Полный текст (подписывается он)</summary>${descHtml(e, 'c-desc', richText)}${scenarioFactsHtml(e, 'c-desc', richText)}${paragraphHtml(list.filter(p => !SUMMARY_VISIBLE.includes(p.label)))}</details>
+  ${paragraphHtml(list.filter(p => SUMMARY_VISIBLE.includes(p.label)))}${signedTextHtml(e)}`;
+};
 const fullTextHtml = (e, quiet = false) => `${slotVariant(e) ? `${slotsHtml(e)}<details class="gwt-more"><summary>Дано / Когда / Тогда</summary>${descHtml(e, 'c-desc', richText)}</details>` : descHtml(e, 'c-desc', richText)}
   ${paragraphsHtml(e, quiet)}${scenarioFactsHtml(e, 'c-desc', richText)}`;
 const opsHtml = ops => ops.map(([kind, text]) => kind === '=' ? `<span class="d-same">${esc(text)}</span>` : kind === '-' ? `<del>${esc(text)}</del>` : `<ins>${esc(text)}</ins>`).join(' ');
