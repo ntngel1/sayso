@@ -38,10 +38,16 @@ class TaskFixture(PinFixture):
                           for item in items if item.get("id") == item_id)
         return {"id": item_id, "hash": approvals.item_hash(kind, item), "by": "anna", "at": "2026-11-01T10:00", **fields}
 
-    def build_task(self):
+    def closed_forks(self, chosen="a"):
+        return [self.signature("D-1-1", chosen=chosen, chosen_via="manual"), self.signature("D-1-2", chosen="a", chosen_via="recommendation")]
+
+    def task_meta(self):
+        return json.loads((self.pack / "task.json").read_text())
+
+    def build_task(self, *flags):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             task_pack.main(["--spec", str(self.spec), "--journal", str(self.journal), "--repo", str(self.root), "--out", str(self.pack),
-                            "--head", self.head, "--title", "KO-1"])
+                            "--head", self.head, "--title", "KO-1", *flags])
         self.output = out.getvalue()
         return {item["id"]: item for name in ("claims.json", "decisions.json", "assumptions.json")
                 for item in json.loads((self.pack / name).read_text())["items"]}
@@ -69,19 +75,47 @@ class TaskPackTests(TaskFixture):
         self.assertEqual((items["S-1-1"]["phase"], items["pin:S-1-1"]["phase"], items["pin:S-1-1"]["scenario"]), ("forks", "tests", "S-1-1"))
         self.assertEqual(validate.validate(self.root, self.pack, "HEAD", self.head).errors, [])
 
-    def test_queue_goes_forks_blocking_first_then_high_tests_then_resigns_and_signed_stay_read_only(self):
+    def queue(self, items):
+        return [item["id"] for item in sorted((item for item in items.values() if item["queue"]), key=lambda item: item["order"])]
+
+    def test_queue_goes_forks_blocking_first_then_resigns_and_signed_stay_read_only(self):
         self.sign([self.signature("S-1-1", verdict="approved"), {**self.signature("S-1-2", verdict="approved"), "hash": "000000000000"}])
 
         items = self.build_task()
-        queue = sorted((item for item in items.values() if item["queue"]), key=lambda item: item["order"])
 
-        self.assertEqual([item["id"] for item in queue], ["D-1-2", "D-1-1", "pin:S-1-1", "S-1-2"])
+        self.assertEqual(self.queue(items), ["D-1-2", "D-1-1", "S-1-2"])
         self.assertEqual((items["S-1-1"]["readonly"], items["S-1-1"]["signed"]), (True, "верно, anna 2026-11-01T10:00"))
         self.assertIn("текст изменился после подписи", items["S-1-2"]["stale"])
         self.assertEqual((items["pin:S-1-2"]["section"], items["pin:S-1-2"]["queue"]), ("optional", False))
-        self.assertEqual(json.loads((self.pack / "pack.json").read_text())["total"], 4)
+        self.assertEqual(json.loads((self.pack / "pack.json").read_text())["total"], 3)
+
+    def test_unsigned_decision_locks_test_signing(self):
+        self.sign(self.closed_forks()[1:])
+
+        items = self.build_task()
+
+        self.assertEqual(self.task_meta()["tests_locked"], True)
+        self.assertEqual((self.task_meta()["open_forks"], self.task_meta()["open_reworks"]), (["D-1-1"], []))
+        self.assertEqual((items["pin:S-1-1"]["queue"], items["pin:S-1-1"]["locked"]), (False, True))
+
+    def test_choice_other_than_implemented_locks_tests_until_rework_is_accepted(self):
+        self.sign(self.closed_forks(chosen="b"))
+
+        self.build_task()
+
+        self.assertEqual((self.task_meta()["tests_locked"], self.task_meta()["open_forks"], self.task_meta()["open_reworks"]), (True, [], ["D-1-1"]))
+
+    def test_accepted_rework_and_closed_forks_open_high_tests_before_resigns(self):
+        self.sign([*self.closed_forks(chosen="b"), {**self.signature("S-1-2", verdict="approved"), "hash": "000000000000"}])
+
+        items = self.build_task("--rework-done", "D-1-1")
+
+        self.assertEqual(self.task_meta()["tests_locked"], False)
+        self.assertEqual(self.queue(items), ["S-1-1", "pin:S-1-1", "S-1-2"])
+        self.assertNotIn("locked", items["pin:S-1-1"])
 
     def test_pinned_test_with_current_body_leaves_queue_and_changed_body_returns_as_stale(self):
+        self.sign(self.closed_forks())
         tests = self.build_task()["pin:S-1-1"]["pin"]["tests"]
         pins = [{"scenario": "S-1-1", "test": pin_pack.test_key(test), "body_hash": test["body_hash"], "by": "anna", "at": "2026-11-01T10:00",
                  "verdict": "approved"} for test in tests]
@@ -115,6 +149,9 @@ class TaskPackTests(TaskFixture):
         self.assertTrue(data["task"])
         self.assertEqual(items["pin:S-1-1"]["excerpts"][0]["focus"], [11, 11])
         self.assertEqual(items["S-1-1"]["excerpts"], [])
+        self.assertEqual(data["taskLock"], {"tests_locked": True, "open_forks": ["D-1-1", "D-1-2"], "open_reworks": []})
+        self.assertFalse(any(item["claim"]["queue"] for item in data["items"] if item["id"].startswith("pin:")))
+        self.assertEqual(json.loads((self.pack / "pack.json").read_text())["total"], 4)
 
 
 class TaskApproveTests(TaskFixture):
@@ -128,7 +165,7 @@ class TaskApproveTests(TaskFixture):
         (self.spec / "pins.yaml").write_text(yaml.safe_dump([self.other_pin], allow_unicode=True))
         self.items = self.build_task()
 
-    def test_approve_writes_spec_verdicts_to_approvals_and_pin_verdicts_to_pins_keeping_others(self):
+    def test_approve_writes_spec_verdicts_to_approvals_and_pin_verdicts_to_pins_keeping_others_even_while_tests_locked(self):
         signed, pinned, output = self.approve_task({"D-1-1": {"v": "bad", "choice": "opt1"}, "pin:S-1-1": {"v": "ok", "choice": "ok"}})
 
         self.assertEqual([(entry["id"], entry.get("chosen", entry.get("verdict"))) for entry in signed], [("S-1-2", "approved"), ("D-1-1", "b")])

@@ -72,13 +72,26 @@ def queue_order(items, spec_order):
         item["order"] = number
 
 
-def convert(spec, journal, locate, head, signed, pinned):
+def test_lock(spec, signed, rework_done):
+    """Тесты подписываются один раз, в конце: пока есть решение без действующей подписи или выбор владельца,
+    отличный от реализованного варианта, а ведущий не принял переделку, подпись тестов закрыта."""
+    forks = [decision["id"] for decision in spec["decision"]
+             if signed.get(decision["id"], {}).get("hash") != approvals.item_hash("decision", decision)]
+    reworks = [decision["id"] for decision in spec["decision"] if decision.get("implemented") and decision["id"] not in rework_done
+               and "chosen" in signed.get(decision["id"], {}) and signed[decision["id"]]["chosen"] != decision["implemented"]]
+    return {"tests_locked": bool(forks or reworks), "open_forks": forks, "open_reworks": reworks}
+
+
+def convert(spec, journal, locate, head, signed, pinned, lock=None):
     files = draft_pack.convert(spec, head)
     flow_by_scenario = {claim["id"]: claim["flow"] for claim in files["claims.json"]["items"]}
     spec_order = {item["id"]: number for number, item in enumerate([*spec["decision"], *spec["scenario"], *spec["assumption"]])}
     for name in ("claims.json", "decisions.json", "assumptions.json"):
         files[name]["items"] = [mark_spec(item, signed.get(item["id"])) for item in files[name]["items"]]
-    files["claims.json"]["items"] += pin_items(spec, journal, locate, flow_by_scenario, pinned)
+    tests = pin_items(spec, journal, locate, flow_by_scenario, pinned)
+    if lock and lock["tests_locked"]:
+        tests = [{**item, "queue": False, "locked": True} if not item.get("readonly") else item for item in tests]
+    files["claims.json"]["items"] += tests
     queue_order([item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]], spec_order)
     unknown = [str(record["scenario"]) for record in pin_pack.merge_journal(journal) if record["scenario"] not in flow_by_scenario]
     return files, unknown
@@ -93,6 +106,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--head", required=True, help="коммит worktree, по которому собран пакет")
     parser.add_argument("--title", required=True, help="название страницы")
     parser.add_argument("--subtitle", default="", help="подзаголовок")
+    parser.add_argument("--rework-done", default="", help="решения через запятую, переделку по которым ведущий принял: D-…,D-…")
     config.add_argument(parser)
     args = parser.parse_args(argv)
     root = config.repo_root(args.repo)
@@ -107,12 +121,13 @@ def main(argv=None, prog=None):
     spec["groups"] = draft_pack.section_groups(spec_dir / "scenarios.yaml")
     signed = {entry.get("id"): entry for entry in read_yaml(spec_dir / "approvals.yaml")}
     pinned = {(entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values()): entry for entry in read_yaml(spec_dir / pins.PINS_FILE)}
+    lock = test_lock(spec, signed, {item.strip() for item in args.rework_done.split(",") if item.strip()})
     files, unknown = convert(spec, pin_pack.load_journal(args.journal),
-                             lambda test: adapter.test_source(root, *(str(test.get(key) or "") for key in pin_pack.TEST_KEYS)), head, signed, pinned)
+                             lambda test: adapter.test_source(root, *(str(test.get(key) or "") for key in pin_pack.TEST_KEYS)), head, signed, pinned, lock)
     out = Path(args.out)
     for name, data in files.items():
         rounds.write_json(out / name, data)
-    rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve())})
+    rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve()), **lock})
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     queued = [item for item in items if item.get("queue")]
     summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": "", "total": len(queued), "draft": False, "pin": False, "task": True}
@@ -122,13 +137,15 @@ def main(argv=None, prog=None):
     missing = [f"{item['scenario']}: {test['suite']} «{test['name']}»" for item in items if item.get("phase") == "tests" for test in item["pin"]["tests"] if not test["found"]]
     for line in missing:
         print(f"Тест не найден в worktree: {line}")
-    sections = {section: sum(1 for item in items if item["section"] == section) for section in SECTIONS}
+    sections = {section: sum(1 for item in items if item["section"] == section and (item.get("queue") or section == "optional")) for section in SECTIONS}
     spec_items = [item for item in items if item["phase"] == "spec"]
     tests = [item for item in items if item["phase"] == "tests"]
     print(f"Пакет {out}: к подписи {len(queued)} — развилки {sections['forks']}, high-тесты {sections['tests']}, переподписи {sections['resign']}")
     print(f"Спека: подписано {sum(1 for item in spec_items if item.get('readonly'))} из {len(spec_items)}; "
           f"тесты: сценариев {len(tests)}, подписано {sum(1 for item in tests if item.get('readonly'))}, не high без подписи {sections['optional']}, "
           f"тестов не найдено {len(missing)}")
+    if lock["tests_locked"]:
+        print(f"Подпись тестов закрыта: развилки {', '.join(lock['open_forks']) or 'нет'}; переделки {', '.join(lock['open_reworks']) or 'нет'}")
     resign = [item["id"] for item in items if item["section"] == "resign"]
     if resign:
         print(f"Переподпись ({len(resign)}): {', '.join(resign)}")

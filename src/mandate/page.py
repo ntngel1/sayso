@@ -171,7 +171,8 @@ def main(argv=None, prog=None):
     settings = config.load(args.config, root)
     inputs = Path(args.inputs)
     pin = validate.pin_meta(inputs) is not None
-    task = approvals.task_meta(inputs) is not None
+    task_meta = approvals.task_meta(inputs)
+    task = task_meta is not None
     head = git(root, "rev-parse", args.head).strip()
     hunks = {} if args.draft or pin or task else parse_hunks(git(root, "diff", git(root, "merge-base", args.base, head).strip(), head))
     added = added_lines(hunks)
@@ -220,6 +221,7 @@ def main(argv=None, prog=None):
         "draft": args.draft,
         "pin": pin,
         "task": task,
+        "taskLock": {key: task_meta.get(key) for key in ("tests_locked", "open_forks", "open_reworks")} if task else None,
     }
     template = (Path(__file__).parent / "templates" / "page_template.html").read_text()
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")

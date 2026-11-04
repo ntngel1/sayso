@@ -149,6 +149,7 @@ p.resign { color: var(--accent); font-weight: 600; }
 .task-queue { display: flex; flex-direction: column; gap: 2px; }
 .task-queue b { color: inherit; font-weight: 600; }
 .task-why { opacity: .8; }
+.lock-note { color: var(--muted); font-size: 13.5px; }
 
 .no-server { max-width: 640px; margin: 15vh auto 0; padding-inline: max(20px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 12px; }
 .no-server h1 { font-size: 22px; font-weight: 600; }
@@ -560,7 +561,7 @@ const verdictChoices = e => [
 ];
 function optionsOf(e) {
   if (e.kind === 'guards') return [{ key: 'group', v: 'ok', title: 'Текущее поведение сохраняется' }];
-  if (e.readonly) return [];
+  if (e.readonly || sourceOf(e).locked) return [];
   if (awaitsSign(e.id)) return e.kind === 'decision' ? decisionChoices(e) : verdictChoices(e);
   if (answerOf(e.id)) return [
     { key: 'accept', v: 'ok', title: 'Принять ответ' },
@@ -612,14 +613,15 @@ function taskHeadHtml() {
   const waiting = list => list.filter(e => !e.readonly && !reviewed(e.id));
   const of = phase => entries.filter(e => e.phase === phase);
   const spec = of('spec'), forks = waiting(of('forks')), tests = waiting(of('tests')).filter(e => e.queue);
+  const lockedHigh = of('tests').filter(e => sourceOf(e).locked && e.claim.risk === 'high').length;
   const text = { spec: `✓ ${spec.length - waiting(spec).length}/${spec.length}`, forks: forks.length ? `· ${forks.length} ждут` : '✓',
-    tests: tests.length ? `· ${tests.length} high ждут` : '✓', check: '· —' };
+    tests: LOCK.tests_locked ? `· ${lockedHigh} high, откроются после ${lockReason()}` : tests.length ? `· ${tests.length} high ждут` : '✓', check: '· —' };
   const tabs = PHASES.map(([phase, name]) => `<button type="button" data-phase="${phase}" aria-pressed="${filter.phase === phase}"${phase === 'check' ? ' disabled' : ''}>${name} ${text[phase]}</button>`).join('');
   const queued = entries.filter(inQueue).length;
   const resign = waiting(entries.filter(e => e.base === TASK_SECTIONS.indexOf('resign'))).map(e => e.id);
   const queue = filter.phase
     ? `<button type="button" class="linkish" data-phase="">← К подписи сейчас: ${queued}</button>`
-    : `<b>К подписи сейчас: ${queued}</b><span class="task-why">сначала развилки (блокируют переделку), потом high-тесты по порядку сценариев, в конце переподписи по изменённому тексту${resign.length ? ` (${esc(resign.join(', '))})` : ''}</span>`;
+    : `<b>К подписи сейчас: ${queued}</b>${LOCK.open_reworks?.length ? `<span class="task-why">переделки: ${esc(LOCK.open_reworks.join(', '))}</span>` : ''}<span class="task-why">сначала развилки (блокируют переделку), потом high-тесты по порядку сценариев, в конце переподписи по изменённому тексту${resign.length ? ` (${esc(resign.join(', '))})` : ''}</span>`;
   return `<div class="task-head"><div class="task-title"><b>${esc(PAGE_TITLE)}</b><span class="mono">голова ${esc(DATA.head.slice(0, 9))}</span></div>
     <div class="task-tabs" role="group" aria-label="Фазы">${tabs}</div><div class="task-queue">${queue}</div></div>`;
 }
@@ -939,7 +941,10 @@ function codeLines(x) {
 }
 const refLabel = ref => { const m = String(ref).match(/^(.+?)(?::(\d+(?:-\d+)?))?$/); return { file: m[1].split('/').pop(), line: m[2] ? ':' + m[2] : '' }; };
 
+const LOCK = DATA.taskLock || {};
+const lockReason = () => LOCK.open_reworks?.length ? 'развилок и переделок' : 'развилок';
 function optionButtons(e, cls, label) {
+  if (sourceOf(e).locked) return `<span class="lock-note">Подпись после закрытия ${lockReason()}</span>`;
   const options = optionsOf(e);
   return options.map((o, n) => `<button type="button" class="${cls}" data-choose="${o.key}" data-v="${o.v}" aria-pressed="${pressed(e, o)}">${label(o, n + 1)}</button>`).join('');
 }
