@@ -12,6 +12,8 @@ DRAFT_FILES = {"scenario": "scenarios.yaml", "decision": "decisions.yaml", "assu
 PACK_FILES = {"scenario": "claims.json", "decision": "decisions.json", "assumption": "assumptions.json"}
 HASH_LENGTH = 12
 PIN_PREFIX = "pin:"
+VERIFY_PREFIX = "verify:"
+VERIFY_FILE = "verify-verdicts.yaml"
 TASK_FILE = "task.json"
 
 
@@ -166,7 +168,7 @@ def build(pack, draft, by, previous=(), now=None):
     владелец видел другой текст. Групповая подпись «Что не ломаем» действует только на guard-сценарий.
     Пункт пакета задачи, показанный только для чтения, уже подписан — его оценка не трогается; pin-оценки — в pins.yaml."""
     verdicts = {key: value for key, value in (rounds.read_complete_json(Path(pack) / "verdicts.json") or {}).items()
-                if not key.startswith(PIN_PREFIX)}
+                if not key.startswith((PIN_PREFIX, VERIFY_PREFIX))}
     packed = packed_items(pack)
     previous = {entry.get("id"): entry for entry in previous or []}
     at = (now or datetime.now()).strftime("%Y-%m-%dT%H:%M")
@@ -227,6 +229,22 @@ def verdict_report(pack, draft):
     return report
 
 
+def verify_verdicts(pack, by, now=None):
+    """Оценки остатка сверки — не подписи спеки: их разбирают вручную в сценарии и развилки."""
+    verdicts = rounds.read_complete_json(Path(pack) / "verdicts.json") or {}
+    packed = packed_items(pack)
+    at = (now or datetime.now()).strftime("%Y-%m-%dT%H:%M")
+    entries = []
+    for item_id, verdict in verdicts.items():
+        item = packed.get(item_id)
+        if not item_id.startswith(VERIFY_PREFIX) or not item or not isinstance(verdict, dict) or verdict.get("v") not in ("ok", "bad"):
+            continue
+        entries.append({"id": item_id[len(VERIFY_PREFIX):], "kind": item["verify"]["kind"], "verdict": verdict.get("choiceText") or verdict["v"],
+                        **({"note": verdict["note"].strip()} if (verdict.get("note") or "").strip() else {}), "by": by,
+                        "at": (verdict.get("at") or at)[:16]})
+    return entries
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Подписи владельца по оценкам консоли: approvals.yaml для черновика спеки")
     parser.add_argument("--pack", required=True, help="каталог пакета консоли с verdicts.json; у пакета задачи pin-оценки уходят в pins.yaml")
@@ -274,6 +292,11 @@ def main(argv=None, prog=None):
         # pins импортирует approvals: импорт на уровне модуля замкнул бы цикл
         from mandate import pins
         pins.approve_task(args.pack, args.draft, task["journal"], args.by, PIN_PREFIX)
+        checked = verify_verdicts(args.pack, args.by)
+        if checked:
+            target = Path(args.draft) / VERIFY_FILE
+            target.write_text(yaml.safe_dump(checked, allow_unicode=True, sort_keys=False, width=1000))
+            print(f"Оценки остатка сверки ({len(checked)}): {target}")
     return 0
 
 

@@ -9,10 +9,19 @@ import yaml
 
 from mandate import adapters, approvals, config, draft_pack, pin_pack, pins, rounds
 
-SECTIONS = ("forks", "tests", "resign", "optional", "signed")
+SECTIONS = ("forks", "tests", "resign", "verify", "optional", "signed")
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
 PIN_VERDICTS = {"approved": "тест про это", "rejected": "не про это"}
 DRAFT_KINDS = ("scenario", "decision", "assumption")
+VERIFY_FLOW = {"id": "verify", "title": "Проверка: остаток сверки", "files": []}
+SCENARIO_GAPS = {"contradicted": "код делает не то, что заказано", "partial": "сделано частично", "not_built": "не сделано"}
+VERIFY_KINDS = {
+    "scenario": ("сверка · сценарий", [("ok", "Принять, как сделано"), ("bad", "Не так — переделать по спеке"), ("ask", "Вопрос")]),
+    "hidden": ("скрытое поведение", [("ok", "Так и надо — в спеку"), ("bad", "Не так — переделать"), ("ask", "Вопрос")]),
+    "decision": ("решение карты", None),
+    "assumption": ("допущение карты", [("ok", "Верно — в спеку"), ("bad", "Неверно — опишу"), ("ask", "Вопрос")]),
+    "mutation": ("мутация выжила", [("ok", "Допустимо, тест не нужен"), ("bad", "Нужен тест"), ("ask", "Вопрос")]),
+}
 HISTORY_DEPTH = 30
 SMALL_EDIT_SHARE = 1 / 3
 THEN_KEPT_SHARE = 1 / 2
@@ -108,10 +117,16 @@ def pin_status(claim, pinned):
         text = f"{PIN_VERDICTS['rejected']}: {first.get('note', '')}" if rejected else PIN_VERDICTS["approved"]
         return {"section": "signed", "queue": False, "readonly": True, "signed": f"{text}, {first.get('by')} {first.get('at')}"}
     previous = next((entry for entry in entries if entry), None)
-    stale = {"stale": f"тесты изменились после подписи: было «{PIN_VERDICTS.get(previous.get('verdict'), previous.get('verdict'))}», "
-                      f"{previous.get('by')} {previous.get('at')}"} if previous else {}
-    high = claim.get("risk") == "high"
-    return {"section": "tests" if high else "optional", "queue": high, **stale}
+    rejected = next((entry for entry in entries if entry and entry.get("verdict") == "rejected"), None)
+    if rejected:
+        stale = {"stale": f"прежняя подпись: не про это · тесты изменились ({rejected.get('by')} {rejected.get('at')})"}
+    elif previous:
+        stale = {"stale": f"тесты изменились после подписи: было «{PIN_VERDICTS.get(previous.get('verdict'), previous.get('verdict'))}», "
+                          f"{previous.get('by')} {previous.get('at')}"}
+    else:
+        stale = {}
+    queued = claim.get("risk") == "high" or rejected is not None
+    return {"section": "tests" if queued else "optional", "queue": queued, **stale}
 
 
 def pin_items(spec, journal, locate, flow_by_scenario, pinned):
@@ -172,7 +187,66 @@ def mark_experiment(items, count):
             previous[item["flow"]] = item
 
 
-def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, experiment=None, history=None):
+def read_items(path):
+    data = json.loads(path.read_text()) if path.exists() else []
+    return data.get("items", []) if isinstance(data, dict) else data
+
+
+def verify_meta(kind, source_id, note):
+    label, choices = VERIFY_KINDS[kind]
+    return {"id": approvals.VERIFY_PREFIX + source_id, "flow": VERIFY_FLOW["id"], "phase": "check", "section": "verify", "queue": True,
+            "mode": "verify", "verify": {"kind": kind, "label": label, "note": note,
+                                         **({"choices": [{"v": v, "title": title} for v, title in choices]} if choices else {})}}
+
+
+def verify_items(verify_dir, spec):
+    """Остаток сверки Verify из пакета карты: сценарии contradicted/partial/not_built, скрытые утверждения,
+    новые решения и допущения карты, выжившие мутации. Возвращает (утверждения, решения, допущения)."""
+    verify_dir = Path(verify_dir)
+    compare = yaml.safe_load((verify_dir / "compare.yaml").read_text()) or {}
+    map_claims = {item["id"]: item for item in read_items(verify_dir / "claims.json")}
+    map_decisions = {item["id"]: item for item in read_items(verify_dir / "decisions.json")}
+    map_assumptions = {item["id"]: item for item in read_items(verify_dir / "assumptions.json")}
+    scenarios = {item["id"]: item for item in spec["scenario"]}
+    claims, decisions, assumptions = [], [], []
+    for row in compare.get("scenarios") or []:
+        scenario = scenarios.get(row.get("id"))
+        if row.get("status") not in SCENARIO_GAPS or scenario is None:
+            continue
+        tests = list(row.get("tests") or [])
+        claims.append({
+            **verify_meta("scenario", row["id"], f"{SCENARIO_GAPS[row['status']]}: {approvals.flat(row.get('note'))}"),
+            "scenario": row["id"], "title": scenario.get("title"), "risk": scenario.get("risk"), "assumptions": [],
+            "claim": f"Дано {approvals.flat(scenario.get('given'))} / Когда {approvals.flat(scenario.get('when'))} / Тогда {approvals.flat(scenario.get('then'))}",
+            **{key: approvals.flat(scenario.get(key)) for key in ("given", "when", "then")},
+            "code": draft_pack.unique(ref for claim_id in row.get("claims") or [] for ref in map_claims.get(claim_id, {}).get("code", [])),
+            "evidence": {"level": "unit-test" if tests else "none", "refs": tests}})
+    for row in compare.get("claims") or []:
+        claim = map_claims.get(row.get("id"))
+        if row.get("status") == "hidden" and claim:
+            claims.append({**verify_meta("hidden", claim["id"], approvals.flat(row.get("note"))), "title": claim.get("title"), "claim": claim.get("claim"),
+                           "risk": claim.get("risk") or "medium", "code": claim.get("code", []), "assumptions": [],
+                           "evidence": claim.get("evidence") or {"level": "none", "refs": []}})
+    for row in compare.get("decisions") or []:
+        decision = map_decisions.get(row.get("id"))
+        if row.get("status") == "new" and decision:
+            decisions.append({**decision, **verify_meta("decision", decision["id"], approvals.flat(row.get("note"))), "claims": [], "assumptions": []})
+    for row in compare.get("assumptions") or []:
+        assumption = map_assumptions.get(row.get("id"))
+        if row.get("status") == "new" and assumption:
+            assumptions.append({**assumption, "title": assumption.get("title") or draft_pack.short_title(assumption.get("assumption")),
+                                **verify_meta("assumption", assumption["id"], approvals.flat(row.get("note")))})
+    for mutation in read_items(verify_dir / "mutations.json"):
+        if mutation.get("status") == "survived":
+            claims.append({**verify_meta("mutation", mutation["id"], f"{mutation.get('old')} → {mutation.get('new')}: ни один тест не упал"),
+                           "title": f"Мутация выжила: {Path(mutation.get('file', '')).name}",
+                           "claim": mutation.get("claim") or f"Правка в {mutation.get('file')} не ломает ни одного теста",
+                           "risk": "high", "code": [mutation["file"]] if mutation.get("file") else [], "assumptions": [],
+                           "evidence": {"level": "none", "refs": []}})
+    return claims, decisions, assumptions
+
+
+def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, experiment=None, history=None, verify=None):
     """`history(kind, id, hash)` — подписанный текст пункта из истории спеки для карточки переподписи."""
     files = draft_pack.convert(spec, head)
     flow_by_scenario = {claim["id"]: claim["flow"] for claim in files["claims.json"]["items"]}
@@ -191,6 +265,11 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
         dimensions, values = slots
         tests = [{**item, "slots": slot_cells(dimensions, values[item["scenario"]])} if item["scenario"] in values else item for item in tests]
     files["claims.json"]["items"] += tests
+    if verify:
+        for name, extra in zip(("claims.json", "decisions.json", "assumptions.json"), verify):
+            files[name]["items"] += extra
+        if any(verify):
+            files["tour.json"]["flows"].append(dict(VERIFY_FLOW))
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     flow_rank = {flow["id"]: number for number, flow in enumerate(files["tour.json"]["flows"])} if experiment is not None else None
     queue_order(items, spec_order, flow_rank)
@@ -209,6 +288,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--head", required=True, help="коммит worktree, по которому собран пакет")
     parser.add_argument("--title", required=True, help="название страницы")
     parser.add_argument("--subtitle", default="", help="подзаголовок")
+    parser.add_argument("--verify", help="каталог пакета Verify с compare.yaml: остаток сверки — во вкладку «Проверка»")
     parser.add_argument("--slots", help="эксперимент: slots.yaml — dimensions и значения слотов по сценариям для шапки pin-карточки")
     parser.add_argument("--experiment", help="эксперимент читаемости slots:N — тесты по потокам, первые N high-тестов очереди — вариант B")
     parser.add_argument("--rework-done", default="", help="решения через запятую, переделку по которым ведущий принял: D-…,D-…")
@@ -237,7 +317,8 @@ def main(argv=None, prog=None):
     files, unknown = convert(spec, pin_pack.load_journal(args.journal),
                              lambda test: adapter.test_source(root, *(str(test.get(key) or "") for key in pin_pack.TEST_KEYS)), head, signed, pinned, lock,
                              load_slots(args.slots) if args.slots else None, experiment,
-                             lambda kind, item_id, signed_hash: signed_version(root, spec_dir, kind, item_id, signed_hash))
+                             lambda kind, item_id, signed_hash: signed_version(root, spec_dir, kind, item_id, signed_hash),
+                             verify_items(args.verify, spec) if args.verify and (Path(args.verify) / "compare.yaml").exists() else None)
     out = Path(args.out)
     for name, data in files.items():
         rounds.write_json(out / name, data)
@@ -254,7 +335,8 @@ def main(argv=None, prog=None):
     sections = {section: sum(1 for item in items if item["section"] == section and (item.get("queue") or section == "optional")) for section in SECTIONS}
     spec_items = [item for item in items if item["phase"] == "spec"]
     tests = [item for item in items if item["phase"] == "tests"]
-    print(f"Пакет {out}: к подписи {len(queued)} — развилки {sections['forks']}, high-тесты {sections['tests']}, переподписи {sections['resign']}")
+    print(f"Пакет {out}: к подписи {len(queued)} — развилки {sections['forks']}, high-тесты {sections['tests']}, переподписи {sections['resign']}, "
+          f"проверка {sections['verify']}")
     print(f"Спека: подписано {sum(1 for item in spec_items if item.get('readonly'))} из {len(spec_items)}; "
           f"тесты: сценариев {len(tests)}, подписано {sum(1 for item in tests if item.get('readonly'))}, не high без подписи {sections['optional']}, "
           f"тестов не найдено {len(missing)}")

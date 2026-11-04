@@ -331,6 +331,86 @@ class SlotExperimentTests(TaskFixture):
         self.assertIn("B                2           2          45      52", timing.table(seconds, signed))
 
 
+class StaleRejectedPinTests(TaskFixture):
+
+    def test_rejected_pin_whose_tests_changed_is_queued_even_if_not_high(self):
+        self.sign(self.closed_forks())
+        test = self.build_task()["pin:S-1-2"]["pin"]["tests"][0]
+        rejected = {"scenario": "S-1-2", "test": pin_pack.test_key(test), "body_hash": "000000000000", "by": "anna", "at": "2026-11-01T10:00",
+                    "verdict": "rejected", "note": "не тот код"}
+        (self.spec / "pins.yaml").write_text(yaml.safe_dump([rejected], allow_unicode=True))
+
+        item = self.build_task()["pin:S-1-2"]
+
+        self.assertEqual((item["risk"], item["queue"], item["section"]), ("medium", True, "tests"))
+        self.assertEqual(item["stale"], "прежняя подпись: не про это · тесты изменились (anna 2026-11-01T10:00)")
+
+
+class VerifyRemainderTests(TaskFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.verify = self.root / "verify"
+        self.verify.mkdir()
+        (self.verify / "compare.yaml").write_text(yaml.safe_dump({
+            "scenarios": [{"id": "S-1-1", "status": "contradicted", "claims": ["c1"], "tests": ["RefundSpec: S-1-1"], "note": "код отвечает 409"},
+                          {"id": "S-1-2", "status": "built", "claims": ["c2"]}],
+            "claims": [{"id": "c1", "status": "ordered"}, {"id": "c3", "status": "hidden", "note": "сбой — 401"}],
+            "decisions": [{"id": "d1", "status": "new", "note": "в спеке нет"}, {"id": "d2", "status": "decided"}],
+            "assumptions": [{"id": "a1", "status": "new", "note": "email пустой"}, {"id": "a2", "status": "listed"}]}, allow_unicode=True))
+        claim = lambda claim_id: {"id": claim_id, "flow": "f1", "title": f"утверждение {claim_id}", "claim": "текст", "code": [f"{SPEC_FILE}:7"],
+                                  "evidence": {"level": "none", "refs": []}, "risk": "high"}
+        rounds.write_json(self.verify / "claims.json", {"head": "x", "items": [claim("c1"), claim("c3")]})
+        rounds.write_json(self.verify / "decisions.json", {"head": "x", "items": [
+            {"id": "d1", "title": "Авария — 401", "decision": "любая ошибка — 401", "alternatives": ["503"], "consequence": "разлогинит",
+             "source": "agent", "claims": ["c3"], "assumptions": ["a1"], "code": []}, {"id": "d2", "decision": "x", "source": "agent"}]})
+        rounds.write_json(self.verify / "assumptions.json", {"head": "x", "items": [
+            {"id": "a1", "system": "Kinoplan", "assumption": "email есть всегда", "status": "unverified", "severity": "medium", "code": []}]})
+        rounds.write_json(self.verify / "mutations.json", {"head": "x", "items": [
+            {"id": "m1", "file": SPEC_FILE, "old": "a", "new": "b", "status": "survived"}, {"id": "m2", "file": SPEC_FILE, "status": "killed"}]})
+
+    def test_verify_remainder_becomes_check_items_with_their_own_answers(self):
+        items = self.build_task("--verify", str(self.verify))
+        checks = {item_id: item for item_id, item in items.items() if item.get("phase") == "check"}
+
+        self.assertEqual(sorted(checks), ["verify:S-1-1", "verify:a1", "verify:c3", "verify:d1", "verify:m1"])
+        self.assertEqual([checks[item_id]["verify"]["kind"] for item_id in sorted(checks)], ["scenario", "assumption", "hidden", "decision", "mutation"])
+        self.assertEqual(checks["verify:S-1-1"]["verify"]["note"], "код делает не то, что заказано: код отвечает 409")
+        self.assertEqual((checks["verify:S-1-1"]["then"], checks["verify:S-1-1"]["code"]), ("ответ 200", [f"{SPEC_FILE}:7"]))
+        self.assertEqual(checks["verify:c3"]["verify"]["choices"][0], {"v": "ok", "title": "Так и надо — в спеку"})
+        self.assertEqual((checks["verify:d1"]["alternatives"], checks["verify:d1"]["claims"]), (["503"], []))
+        self.assertTrue(all(item["queue"] and item["section"] == "verify" for item in checks.values()))
+        self.assertEqual(validate.validate(self.root, self.pack, "HEAD", self.head).errors, [])
+
+    def test_approve_writes_verify_verdicts_apart_from_approvals(self):
+        self.build_task("--verify", str(self.verify))
+        rounds.write_json(self.pack / "verdicts.json", {"verify:c3": {"v": "ok", "choice": "ok", "choiceText": "Так и надо — в спеку", "at": "2026-11-05T10:00:00"},
+                                                        "verify:d1": {"v": "bad", "choice": "own", "note": "503"}, "verify:a1": {"v": "ask", "choice": "ask"}})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        written = yaml.safe_load((self.spec / approvals.VERIFY_FILE).read_text())
+        self.assertEqual([(entry["id"], entry["kind"], entry["verdict"], entry.get("note")) for entry in written],
+                         [("c3", "hidden", "Так и надо — в спеку", None), ("d1", "decision", "bad", "503")])
+        self.assertEqual(written[0]["at"], "2026-11-05T10:00")
+        self.assertNotIn("verify:", (self.spec / "approvals.yaml").read_text() if (self.spec / "approvals.yaml").exists() else "")
+        self.assertNotIn("такого пункта в черновике нет", out.getvalue())
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_verify_item_gets_its_own_buttons(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const verdictChoices")
+        choices = template[start:template.index("];", start) + 2]
+        script = f"""const sourceOf = e => e.claim || {{}}, pinMode = () => false, smallEdit = () => false;
+{choices}
+console.log(JSON.stringify(verdictChoices({{ claim: {{ verify: {{ choices: [{{ v: "ok", title: "Так и надо — в спеку" }}, {{ v: "bad", title: "Не так — переделать" }}] }} }} }})));"""
+
+        result = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual(result, [{"key": "ok", "v": "ok", "title": "Так и надо — в спеку"}, {"key": "bad", "v": "bad", "title": "Не так — переделать"}])
+
+
 class ResignDiffTests(TaskFixture):
 
     def scenario(self, scenario_id):
@@ -433,9 +513,10 @@ class TaskApproveTests(TaskFixture):
         super().setUp()
         self.old = self.signature("S-1-2", verdict="approved")
         self.sign([self.old])
-        self.other_pin = {"scenario": "S-1-9", "test": {"module": "m", "suite": "s", "name": "n"}, "body_hash": "aaaaaaaaaaaa",
+        self.other_pin = {"scenario": "S-1-2", "test": pin_pack.test_key(JOURNAL[0]["tests"][0]), "body_hash": "aaaaaaaaaaaa",
                           "by": "anna", "at": "2026-11-01T10:00", "verdict": "approved"}
-        (self.spec / "pins.yaml").write_text(yaml.safe_dump([self.other_pin], allow_unicode=True))
+        self.removed_pin = {**self.other_pin, "scenario": "S-1-9", "test": {"module": "m", "suite": "s", "name": "n"}}
+        (self.spec / "pins.yaml").write_text(yaml.safe_dump([self.other_pin, self.removed_pin], allow_unicode=True))
         self.items = self.build_task()
 
     def test_approve_writes_spec_verdicts_to_approvals_and_pin_verdicts_to_pins_keeping_others_even_while_tests_locked(self):
@@ -444,7 +525,8 @@ class TaskApproveTests(TaskFixture):
         self.assertEqual([(entry["id"], entry.get("chosen", entry.get("verdict"))) for entry in signed], [("S-1-2", "approved"), ("D-1-1", "b")])
         self.assertEqual(signed[0], self.old)
         self.assertEqual([(entry["scenario"], entry["test"]["name"]) for entry in pinned],
-                         [("S-1-1", "S-1-1 админ возвращает продажу"), ("S-1-1", "S-1-2 возврат без права отклонён"), ("S-1-9", "n")])
+                         [("S-1-2", "S-1-2 возврат без права отклонён"), ("S-1-1", "S-1-1 админ возвращает продажу"), ("S-1-1", "S-1-2 возврат без права отклонён")])
+        self.assertIn("Удалены подписи несуществующих тестов (1): S-1-9 s n", output)
         self.assertIn("Выбрано не реализованное (1): D-1-1 (реализовано a, выбрано b)", output)
 
     def test_verdict_on_read_only_item_is_neither_resigned_nor_reported(self):

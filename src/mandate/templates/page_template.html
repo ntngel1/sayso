@@ -337,10 +337,11 @@ const TASK_GROUPS = [
   { name: 'Развилки', why: 'новые пункты спеки без подписи' },
   { name: 'Тесты', why: 'high: тест про сценарий?' },
   { name: 'Переподписи', why: 'текст изменился после подписи' },
+  { name: 'Проверка', why: 'остаток сверки заказанного и сделанного' },
   { name: 'Тесты не high', why: 'подпись не обязательна' },
   { name: 'Подписано', why: 'только для чтения' }
 ];
-const TASK_SECTIONS = ['forks', 'tests', 'resign', 'optional', 'signed'];
+const TASK_SECTIONS = ['forks', 'tests', 'resign', 'verify', 'optional', 'signed'];
 const GROUPS = DATA.task ? TASK_GROUPS : [
   { name: 'Ответы', why: 'агент ответил на пачку' },
   { name: 'Решения', why: 'поведение выбрал не ты' },
@@ -421,7 +422,7 @@ const regroup = () => entries.forEach(e => { e.group = answerPending(e.id) ? 0 :
 regroup();
 const titleOf = e => e.title || e.text;
 const descOf = e => e.title ? e.text : '';
-const kindLabel = e => isGuard(e) ? 'сценарий · текущее поведение' : e.kind === 'decision'
+const kindLabel = e => sourceOf(e).verify ? sourceOf(e).verify.label : isGuard(e) ? 'сценарий · текущее поведение' : e.kind === 'decision'
   ? e.decision.options ? (e.decision.blocking ? 'развилка · блокирующая' : 'развилка') : ({ agent: 'решение агента', docs: 'решение из docs', owner: 'твоё решение' })[e.decision.source] || 'решение'
   : e.kind === 'assumption' ? `допущение · ${e.assumption.system}` : DATA.task && pinMode(e) ? 'тест сценария' : KIND[e.kind];
 const kindHot = e => (e.kind === 'decision' && e.base === 0) || e.tier === 0;
@@ -436,7 +437,7 @@ function guardLineHtml(e, cls) {
   return `<p class="${cls}">Уже так работает, задача это не меняет. ${pinned} <button type="button" class="linkish" data-ref="${GUARD_ID}">Все «Что не ломаем»</button></p>`;
 }
 function descHtml(e, cls, render) {
-  const c = (draftMode(e) || pinMode(e)) && e.claim?.given ? e.claim : null;
+  const c = (draftMode(e) || pinMode(e) || !!e.claim?.verify) && e.claim?.given ? e.claim : null;
   if (c) return `${guardLineHtml(e, cls)}<div class="${cls} gwt">${GWT.map(([key, label]) => `<span class="gwt-lbl">${label}</span><span>${richText(c[key])}</span>`).join('')}</div>`;
   const context = e.decision?.context;
   if (context) return `<p class="${cls} c-question">${render(e.text)}</p><p class="${cls} c-context">контекст: ${render(context)}</p>`;
@@ -491,7 +492,7 @@ function guardTableHtml() {
   }).join('')}</tbody></table></div>`;
 }
 
-const verdictChoices = e => [
+const verdictChoices = e => sourceOf(e).verify?.choices ? sourceOf(e).verify.choices.map(c => ({ key: c.v, v: c.v, title: c.title })) : [
   { key: 'ok', v: 'ok', title: pinMode(e) ? 'Тест про это' : smallEdit(e) ? 'Подтверждаю правку' : 'Верно' },
   { key: 'bad', v: 'bad', title: pinMode(e) ? 'Не про это — опишу' : 'Ошибка' },
   { key: 'ask', v: 'ask', title: 'Вопрос' }
@@ -547,11 +548,12 @@ function taskHeadHtml() {
   if (!DATA.task) return '';
   const waiting = list => list.filter(e => !e.readonly && !reviewed(e.id));
   const of = phase => entries.filter(e => e.phase === phase);
-  const spec = of('spec'), forks = waiting(of('forks')), tests = waiting(of('tests')).filter(e => e.queue);
+  const spec = of('spec'), forks = waiting(of('forks')), tests = waiting(of('tests')).filter(e => e.queue), check = of('check');
   const lockedHigh = of('tests').filter(e => sourceOf(e).locked && e.claim.risk === 'high').length;
   const text = { spec: `✓ ${spec.length - waiting(spec).length}/${spec.length}`, forks: forks.length ? `· ${forks.length} ждут` : '✓',
-    tests: LOCK.tests_locked ? `· ${lockedHigh} high, откроются после ${lockReason()}` : tests.length ? `· ${tests.length} high ждут` : '✓', check: '· —' };
-  const tabs = PHASES.map(([phase, name]) => `<button type="button" data-phase="${phase}" aria-pressed="${filter.phase === phase}"${phase === 'check' ? ' disabled' : ''}>${name} ${text[phase]}</button>`).join('');
+    tests: LOCK.tests_locked ? `· ${lockedHigh} high, откроются после ${lockReason()}` : tests.length ? `· ${tests.length} high ждут` : '✓',
+    check: !check.length ? '· —' : waiting(check).length ? `· ${waiting(check).length}` : '✓' };
+  const tabs = PHASES.map(([phase, name]) => `<button type="button" data-phase="${phase}" aria-pressed="${filter.phase === phase}"${phase === 'check' && !check.length ? ' disabled' : ''}>${name} ${text[phase]}</button>`).join('');
   const queued = entries.filter(inQueue).length;
   const resign = waiting(entries.filter(e => e.base === TASK_SECTIONS.indexOf('resign'))).map(e => e.id);
   const queue = filter.phase
@@ -791,6 +793,8 @@ function paragraphs(e) {
   const { stale, signed } = sourceOf(e);
   if (stale) out.push({ label: 'Подпись', text: stale, alarm: true });
   if (signed) out.push({ label: 'Подписано', text: signed });
+  const verify = sourceOf(e).verify;
+  if (verify?.note) out.push({ label: 'Сверка', text: verify.note, alarm: verify.kind === 'scenario' });
   if (e.kind === 'decision') {
     const d = e.decision;
     if (d.options) out.push({ label: 'Откуда развилка', text: raisedText(d), hint: causeOf(d) ? raisedText(d, true) : '' });

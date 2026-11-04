@@ -85,11 +85,21 @@ def approve_task(pack, spec_dir, journal_path, by, prefix):
     spec = approvals.load_draft(spec_dir)
     journal = pin_pack.load_journal(journal_path)
     entries, skipped = build(pack, spec, journal, by, previous, prefix=prefix)
-    entries = merge(previous, entries, journal)
+    entries, removed = prune(merge(previous, entries, journal), journal)
     out.write_text(yaml.safe_dump(entries, allow_unicode=True, sort_keys=False, width=1000) if entries else "[]\n")
     for line in skipped:
         print(f"Пропущено: {line}")
+    if removed:
+        print(f"Удалены подписи несуществующих тестов ({len(removed)}): "
+              + "; ".join(f"{entry.get('scenario')} {(entry.get('test') or {}).get('suite')} {(entry.get('test') or {}).get('name')}" for entry in removed))
     summary(entries, spec, journal, out)
+
+
+def prune(entries, journal):
+    """Подписи тестов, которых нет ни в одной записи журнала (пара сьют и имя): тест переименован или удалён."""
+    known = {(test.get("suite"), test.get("name")) for record in journal for test in record.get("tests") or []}
+    kept = [entry for entry in entries if ((entry.get("test") or {}).get("suite"), (entry.get("test") or {}).get("name")) in known]
+    return kept, [entry for entry in entries if entry not in kept]
 
 
 def check(report, claims, pins_path):
