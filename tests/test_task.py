@@ -243,6 +243,29 @@ console.log(JSON.stringify([fresh, afterStale]));"""
 
         self.assertEqual(json.loads(result), ["D-35", ["D-35"]])
 
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_pin_card_keeps_tests_red_runs_mutations_and_commits_in_one_closed_section(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("function paragraphs(e)")
+        summary = template.index("function pinSummary")
+        source = template[start:template.index("\n}\n", summary) + 3]
+        script = f"""const esc = s => String(s ?? ''), withRefs = (text, refs, render) => render(text), draftMode = () => false;
+const sourceOf = e => e.claim || {{}}, causeOf = () => '', raisedText = () => '';
+const EVIDENCE = {{}}, STATUS = {{}}, MSTATUS = {{}}, SOURCE = {{}};
+const plural = (n, one, few, many) => n === 1 ? one : n < 5 ? few : many;
+{source}
+const test = n => ({{ module: "ok-admin", suite: "RefundSpec", name: "S-1 тест " + n, found: true }});
+const mutation = {{ file: "A.scala", old: "a || b", new: "a || !b" }};
+const e = {{ kind: "claim", claim: {{ risk: "high", stale: "", pin: {{ tests: [test(1), test(2), test(3)], reds: [{{ how: "assert" }}],
+  commits: ["abc1234"], mutations: [mutation, mutation] }} }} }};
+console.log(JSON.stringify([paragraphsHtml(e), pinMoreHtml(e)]));"""
+
+        top, more = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertNotIn("тест 1", top)
+        self.assertTrue(more.startswith('<details class="pin-more"><summary>Подробности: 3 теста · красный прогон · мутации · коммиты</summary>'))
+        self.assertEqual((more.count("S-1 тест"), more.count("Мутация:"), "open" in more.split(">", 1)[0]), (3, 2, False))
+
     def test_page_gives_items_the_hash_their_verdict_is_bound_to(self):
         items = self.build_task()
         out = self.pack / "page.html"

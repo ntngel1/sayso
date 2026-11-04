@@ -261,6 +261,9 @@ p.resign { color: var(--accent); font-weight: 600; }
 .slot-note { font-size: 12.5px; color: var(--muted); }
 details.gwt-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 details.gwt-more[open] summary { margin-bottom: 6px; }
+details.pin-more { border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+details.pin-more summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+details.pin-more[open] summary { margin-bottom: 8px; }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -799,7 +802,7 @@ function paragraphs(e) {
   if (e.claim) {
     const c = e.claim, refs = c.evidence?.refs || [];
     const weak = ['none', 'assumption'].includes(c.evidence?.level);
-    if (c.pin) out.push(...pinParagraphs(c.pin, c.risk));
+    if (c.pin) out.push(...pinParagraphs(c.pin, c.risk).map(p => ({ ...p, more: true })));
     else if (!draftMode(e)) out.push({ label: EVIDENCE[c.evidence?.level] || c.evidence?.level, text: refs.length ? refs.join('; ') : 'Теста на это нет.', alarm: weak && c.risk === 'high' });
     else if (refs.length) out.push({ label: 'Существующие тесты', text: refs.join('; ') });
     if (c.note && !(draftMode(e) && c.facts?.length)) out.push({ label: draftMode(e) ? 'О сценарии' : 'Что смущает', text: c.note });
@@ -835,9 +838,19 @@ function pinParagraphs(pin, risk) {
   if (!mutations.length && risk === 'high') out.push({ label: 'Мутация', text: 'Не сдана, а для high обязательна.', alarm: true });
   return out;
 }
-function paragraphsHtml(e) {
-  const patchHtml = p => !p.patch ? '' : p.collapse ? `<details class="patch-more"><summary>полный патч</summary><pre class="patch">${esc(p.patch)}</pre></details>` : `<pre class="patch">${esc(p.patch)}</pre>`;
-  return paragraphs(e).map(p => `<p class="para"${p.hint ? ` title="${esc(p.hint)}"` : ''}><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(p.label)}:</span> ${withRefs(p.text, p.refs, esc)}</p>${patchHtml(p)}`).join('');
+const paragraphHtml = list => list.map(p => `<p class="para"${p.hint ? ` title="${esc(p.hint)}"` : ''}><span class="lbl ${p.alarm ? 'alarm' : ''}">${esc(p.label)}:</span> ${withRefs(p.text, p.refs, esc)}</p>${
+  !p.patch ? '' : p.collapse ? `<details class="patch-more"><summary>полный патч</summary><pre class="patch">${esc(p.patch)}</pre></details>` : `<pre class="patch">${esc(p.patch)}</pre>`}`).join('');
+const paragraphsHtml = e => paragraphHtml(paragraphs(e).filter(p => !p.more));
+function pinMoreHtml(e) {
+  const more = paragraphs(e).filter(p => p.more);
+  return more.length ? `<details class="pin-more"><summary>${esc(pinSummary(e.claim.pin, more))}</summary>${paragraphHtml(more)}</details>` : '';
+}
+function pinSummary(pin, more) {
+  const n = pin.tests.length;
+  const parts = [`${n} ${plural(n, 'тест', 'теста', 'тестов')}`, 'красный прогон',
+    ...((pin.mutations || (pin.mutation ? [pin.mutation] : [])).length ? ['мутации'] : []), ...(pin.commits.length ? ['коммиты'] : []),
+    ...(more.some(p => p.alarm) ? ['есть замечания'] : [])];
+  return `Подробности: ${parts.join(' · ')}`;
 }
 
 const LANG_BY_EXT = { scala: 'scala', sbt: 'scala', sc: 'scala', json: 'json', yml: 'yaml', yaml: 'yaml', sql: 'sql', js: 'javascript', ts: 'typescript', html: 'xml', xml: 'xml', py: 'python', sh: 'bash' };
@@ -998,6 +1011,7 @@ function codeDetail(e) {
       ${resignHtml(e, 'c-desc')}
       <div class="c-options" role="group" aria-label="Ответ">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${optionLabel(o)}`)}</div>
       ${noteHtml(e)}
+      ${pinMoreHtml(e)}
     </div>
     <div class="c-foot"><span><span class="k">j k</span> пункт</span><span><span class="k">1–${optionsOf(e).length}</span> ответ</span>${canClarify(e.id) ? '<span><span class="k">u</span> уточнить у продукта</span>' : ''}${ex.length > 1 ? '<span><span class="k">]</span> следующее место</span>' : ''}<span><span class="k">s</span> отправить агенту</span></div>`;
 }
