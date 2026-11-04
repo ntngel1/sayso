@@ -249,6 +249,8 @@ p.resign { color: var(--accent); font-weight: 600; }
 .code > span.chk > b { color: var(--accent); }
 .c-test-head { padding: 10px 16px 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--muted); }
 .c-test-head b { color: var(--ink); font-weight: 500; }
+.c-cause { padding: 20px 24px; display: flex; flex-direction: column; gap: 10px; }
+.c-cause ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -925,6 +927,11 @@ function codeNav(visible) {
   }).join('');
 }
 
+function causePaneHtml(d) {
+  const scenarios = (d.claims || []).map(id => entryById[id]).filter(Boolean);
+  return `<div class="c-body c-cause"><p class="para"><span class="lbl">Откуда развилка:</span> ${esc(d.cause)}</p>
+    ${scenarios.length ? `<p class="para"><span class="lbl">Зависимые сценарии:</span></p><ul>${scenarios.map(s => `<li><button type="button" class="linkish" data-ref="${esc(s.id)}">${esc(s.id)}</button> ${esc(titleOf(s))}${s.claim?.then ? `<div class="o-sub">Тогда ${esc(s.claim.then)}</div>` : ''}</li>`).join('')}</ul>` : ''}</div>`;
+}
 function codeDetail(e) {
   if (e.kind === 'guards') {
     $('code-pane').innerHTML = `<div class="c-body">${guardTableHtml()}</div>`;
@@ -942,7 +949,7 @@ function codeDetail(e) {
   $('code-pane').innerHTML = ex.length
     ? `<div class="c-tabs" role="tablist">${ex.map((x, n) => `<button type="button" class="c-tab" role="tab" data-codetab="${n}" aria-selected="${n === codeTab}">${esc(tabLabel(x, n))}</button>`).join('')}</div>
        <div class="c-body">${testHead}<pre class="code">${codeLines(ex[codeTab])}</pre></div>`
-    : `<div class="c-empty">У этого пункта нет ссылок на код.</div>`;
+    : e.decision?.cause ? causePaneHtml(e.decision) : `<div class="c-empty">У этого пункта нет ссылок на код.</div>`;
   $('detail').innerHTML = `<div class="c-side-body">
       <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
       <h1>${esc(titleOf(e))}</h1>
@@ -1040,7 +1047,7 @@ function openEntry(id) {
   if (!e) return;
   if (!inGuardBlock(e) && !visibleEntries().includes(e)) {
     clearFilters();
-    if (DATA.task && !inQueue(e)) filter.phase = e.phase;
+    if (DATA.task) filter.phase = inQueue(e) ? null : e.phase;
   }
   currentId = id;
   codeTab = 0;

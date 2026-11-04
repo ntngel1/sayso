@@ -12,6 +12,7 @@ HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
 WEAK_EVIDENCE = {"none", "assumption"}
 EXCERPT_BEFORE, EXCERPT_AFTER, EXCERPT_MAX = 6, 12, 40
+CAUSE_REF = re.compile(r"((?:[\w.-]+/)+[\w.-]+\.\w+)(?::(\d+))?(?:\s+([A-Za-z_]\w*))?")
 
 
 def git(root, *args):
@@ -73,6 +74,29 @@ def excerpt(ref, read_file, added):
     marked = added.get(path, set())
     return {"ref": ref, "path": path, "focus": [first, last],
             "lines": [[n, lines[n - 1], n in marked] for n in range(start, end + 1)]}
+
+
+def cause_refs(cause, read_file):
+    """Ссылки на код из `cause` развилки: `путь:строка`, а без строки — определение идентификатора после пути,
+    иначе его первое вхождение. Путь без строки и идентификатора и файлы, которых нет в коммите, пропускаются."""
+    refs = []
+    for path, line, ident in CAUSE_REF.findall(cause or ""):
+        source = read_file(path)
+        if source is None:
+            continue
+        if line:
+            refs.append(f"{path}:{line}")
+            continue
+        if not ident:
+            continue
+        lines = source.split("\n")
+        definition = re.compile(rf"\b(?:def|val|var|class|object|trait)\s+{ident}\b")
+        used = re.compile(rf"\b{ident}\b")
+        found = next((n for n, text in enumerate(lines, 1) if definition.search(text)), None) or \
+            next((n for n, text in enumerate(lines, 1) if used.search(text)), None)
+        if found:
+            refs.append(f"{path}:{found}")
+    return list(dict.fromkeys(refs))
 
 
 def claim_rank(claim, mutation, draft=False):
@@ -205,8 +229,9 @@ def main(argv=None, prog=None):
     decisions = annotate_decisions(items_of("decisions.json"), items, step_files, settings["module_dirs"])
     for entry in [*items, *decisions]:
         tests = ((entry.get("claim") or {}).get("pin") or {}).get("tests")
+        code = entry.get("code") or cause_refs(entry.get("cause"), read_file)
         entry["excerpts"] = ([test["excerpt"] for test in tests if test.get("excerpt")] if tests is not None
-                             else [excerpt(ref, read_file, added) for ref in entry.get("code", [])])
+                             else [excerpt(ref, read_file, added) for ref in code])
     data = {
         "title": args.title,
         "subtitle": args.subtitle,

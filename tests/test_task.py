@@ -7,8 +7,8 @@ import unittest
 
 import yaml
 
-from mandate import approvals, pin_pack, rounds, task_pack, validate
-from test_pin import JOURNAL, PinFixture
+from mandate import approvals, page, pin_pack, rounds, task_pack, validate
+from test_pin import JOURNAL, SPEC_FILE, PinFixture
 
 DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "что отвечать",
               "options": [{"id": "a", "text": "409", "consequence": "как параллельный"}, {"id": "b", "text": "503", "consequence": "текст ошибки"}],
@@ -156,6 +156,34 @@ class TaskPackTests(TaskFixture):
         self.assertEqual(data["taskLock"], {"tests_locked": True, "open_forks": ["D-1-1", "D-1-2"], "open_reworks": []})
         self.assertFalse(any(item["claim"]["queue"] for item in data["items"] if item["id"].startswith("pin:")))
         self.assertEqual(json.loads((self.pack / "pack.json").read_text())["total"], 4)
+
+
+class CauseExcerptTests(TaskFixture):
+
+    SOURCE = "class A {\n  notify()\n  def notify(): Unit = ()\n}\n"
+
+    def refs(self, cause):
+        return page.cause_refs(cause, lambda path: self.SOURCE if path == "app/A.scala" else None)
+
+    def test_line_after_path_wins_then_definition_of_identifier_then_its_first_use(self):
+        self.assertEqual(self.refs("app/A.scala:4 что-то; app/A.scala notify — письмо"), ["app/A.scala:4", "app/A.scala:3"])
+        self.assertEqual(page.cause_refs("app/A.scala notify", lambda path: "class A {\n  notify()\n}"), ["app/A.scala:2"])
+
+    def test_cause_without_path_or_with_missing_file_gives_no_refs(self):
+        self.assertEqual(self.refs("расхождение черновиков A/B; Refund.scala:142; app/Gone.scala:3; docs/x.md"), [])
+
+    def test_decision_page_shows_excerpt_from_cause_when_it_has_no_code(self):
+        self.write("spec/changes/KO-1/decisions.yaml", yaml.safe_dump([{**DECISIONS[0], "cause": f"{SPEC_FILE} call — без права"}, DECISIONS[1]], allow_unicode=True))
+        self.build_task()
+        out = self.pack / "page.html"
+
+        subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
+                        "--out", str(out)], cwd=self.root, capture_output=True, text=True, check=True)
+
+        data = json.loads(out.read_text().split("const DATA = ", 1)[1].split(";\n", 1)[0])
+        decisions = {decision["id"]: decision for decision in data["decisions"]}
+        self.assertEqual([excerpt["ref"] for excerpt in decisions["D-1-1"]["excerpts"]], [f"{SPEC_FILE}:7"])
+        self.assertEqual(decisions["D-1-2"]["excerpts"], [])
 
 
 class TaskApproveTests(TaskFixture):
