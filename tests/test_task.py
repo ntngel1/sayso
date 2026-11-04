@@ -232,7 +232,7 @@ console.log(JSON.stringify([staleVerdict("resign", {{ v: "ok" }}), staleVerdict(
         script = f"""const DATA = {{ task: true }};
 const filter = {{ phase: null }};
 const entries = [{{ id: "pin:S-1", queue: false, phase: "tests" }}, {{ id: "D-35", queue: true, phase: "spec" }}, {{ id: "D-1", readonly: true, phase: "spec" }}];
-const reviewed = id => id === "D-1", answerOf = () => null, isGuard = () => false;
+const reviewed = id => id === "D-1", answerOf = () => null, isGuard = () => false, inGroup = () => false;
 let currentId = "pin:S-1";
 {source}
 const shown = () => entries.filter(inTask).map(e => e.id);
@@ -600,6 +600,58 @@ console.log(JSON.stringify([cards.map(card => (card.match(/data-product-act/g) |
         self.assertEqual(buttons, [4, 4, 0])
         self.assertEqual(statuses, ["открыт", "задан 05.11", "закрыт: снят"])
         self.assertEqual(plain, "D-1 · Письмо · выбрано: b · вопрос: нужно ли?\nD-2 · Бар · выбрано: a · вопрос: устроит?")
+
+
+class GroupSigningTests(TaskFixture):
+
+    def test_unsigned_medium_low_and_guard_scenarios_form_one_group_counted_once(self):
+        items = self.build_task()
+
+        self.assertEqual(({item_id for item_id, item in items.items() if item.get("group")}), {"S-1-2"})
+        self.assertNotIn("group", items["S-1-1"])
+        self.assertEqual(json.loads((self.pack / "pack.json").read_text())["total"], 4)
+
+    def test_group_verdict_is_signed_with_chosen_via_group(self):
+        self.build_task()
+        rounds.write_json(self.pack / "verdicts.json", {"S-1-2": {"v": "ok", "choice": "group", "choiceText": "подписано группой"}})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        signed = {entry["id"]: entry for entry in yaml.safe_load((self.spec / "approvals.yaml").read_text())}
+        self.assertEqual((signed["S-1-2"]["verdict"], signed["S-1-2"]["chosen_via"]), ("approved", "group"))
+        self.assertNotIn("больше не guard", out.getvalue())
+
+    def test_answer_actions_are_checked_against_the_pack(self):
+        items = self.build_task()
+        request = {"items": [{"id": "D-1-1"}]}
+        answer = lambda *actions: {"items": [{"id": "D-1-1", "status": "answered", "text": "см. D-1-2", "actions": list(actions)}]}
+
+        self.assertEqual(rounds.check_response(request, answer({"kind": "choose", "id": "D-1-2", "choice": "b"}, {"kind": "open", "id": "S-1-1"}), items), [])
+        self.assertEqual(rounds.check_response(request, answer({"kind": "choose", "id": "D-1-2", "choice": "z"}, {"kind": "open", "id": "S-9"},
+                                                               {"kind": "drop", "id": "S-1-1"}), items),
+                         ["D-1-1: в D-1-2 нет варианта 'z'", "D-1-1: действие на S-9, а такого пункта в пакете нет",
+                          "D-1-1: действие 'drop', ожидается одно из ['choose', 'open']"])
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_answer_shows_action_buttons_and_links_item_ids(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const ITEM_ID")
+        source = template[start:template.index("function chooseFor", start)]
+        refs = template[template.index("const escapeRe"):template.index("function scenarioFactsHtml")]
+        script = f"""const esc = s => String(s ?? ''), entryById = {{ "D-6169-56": {{}}, "S-6169-125": {{}} }};
+{refs}
+{source}
+console.log(JSON.stringify([answerText("Выбери c в D-6169-56, сценарий S-6169-125 и S-6169-999 уже нет."),
+  actionsHtml({{ actions: [{{ kind: "choose", id: "D-6169-56", choice: "c", label: "Выбрать в D-56 вариант c" }}, {{ kind: "open", id: "S-6169-125" }}] }})]));"""
+
+        text, actions = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertIn('data-ref="D-6169-56">D-6169-56</button>', text)
+        self.assertIn('data-ref="S-6169-125"', text)
+        self.assertNotIn('data-ref="S-6169-999"', text)
+        self.assertIn('data-act-choose="D-6169-56" data-act-choice="c" data-act-source="">Выбрать в D-56 вариант c</button>', actions)
+        self.assertIn('data-ref="S-6169-125">Открыть S-6169-125</button>', actions)
 
 
 class ResignDiffTests(TaskFixture):

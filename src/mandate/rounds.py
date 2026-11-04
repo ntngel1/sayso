@@ -89,7 +89,34 @@ def release_round(inputs, number):
     (rounds_dir(inputs) / f"{number}-claim.json").unlink(missing_ok=True)
 
 
-def check_response(request, response):
+PACK_ITEMS = ("claims.json", "decisions.json", "assumptions.json")
+ACTIONS = {"choose", "open"}
+
+
+def pack_items(inputs):
+    items = {}
+    for name in PACK_ITEMS:
+        data = read_complete_json(Path(inputs) / name) or {}
+        items.update({item["id"]: item for item in (data.get("items", []) if isinstance(data, dict) else data)})
+    return items
+
+
+def check_actions(item, items):
+    """Действия ответа: `open` — пункт есть в пакете, `choose` — ещё и вариант есть среди вариантов развилки."""
+    problems = []
+    for action in item.get("actions") or []:
+        target = items.get(action.get("id"))
+        if action.get("kind") not in ACTIONS:
+            problems.append(f"{item['id']}: действие {action.get('kind')!r}, ожидается одно из {sorted(ACTIONS)}")
+        elif target is None:
+            problems.append(f"{item['id']}: действие на {action.get('id')}, а такого пункта в пакете нет")
+        elif action["kind"] == "choose" and action.get("choice") not in {option.get("id") for option in target.get("options") or []}:
+            problems.append(f"{item['id']}: в {action['id']} нет варианта {action.get('choice')!r}")
+    return problems
+
+
+def check_response(request, response, items=None):
+    """`items` — пункты пакета для проверки действий ответа; без них действия не проверяются."""
     problems = []
     asked = [item["id"] for item in request.get("items", [])]
     answered = {}
@@ -103,6 +130,8 @@ def check_response(request, response):
             problems.append(f"{item['id']}: пустой ответ")
         if item.get("status") == "fixed" and not item.get("commits"):
             problems.append(f"{item['id']}: исправлено, но не указан коммит")
+        if items is not None:
+            problems += check_actions(item, items)
         answered[item["id"]] = item
     problems += [f"{item_id}: нет ответа" for item_id in asked if item_id not in answered]
     return problems
@@ -152,7 +181,7 @@ def main(argv=None, prog=None):
     if not response_path.exists():
         print(f"Нет ответа: {response_path}")
         return 1
-    problems = check_response(json.loads(request_path.read_text()), json.loads(response_path.read_text()))
+    problems = check_response(json.loads(request_path.read_text()), json.loads(response_path.read_text()), pack_items(args.inputs))
     print("\n".join(problems) if problems else f"Ответ на пачку {args.round} в порядке")
     return 1 if problems else 0
 

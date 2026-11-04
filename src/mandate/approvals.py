@@ -220,7 +220,7 @@ def build(pack, draft, by, previous=(), now=None):
             if packed.get(item["id"], {}).get("hash") != current:
                 skipped.append(f"{item['id']}: текст в черновике изменился после сборки пакета, пересобери draft-pack")
                 continue
-            if verdict.get("choice") == "group" and item.get("kind") != "guard":
+            if verdict.get("choice") == "group" and item.get("kind") != "guard" and not shown.get("group"):
                 ungrouped.append(item["id"])
                 skipped.append(f"{item['id']}: групповая подпись «Что не ломаем», а пункт больше не guard — подпиши заново")
                 continue

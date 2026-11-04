@@ -295,6 +295,8 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
     for name, kind in zip(("claims.json", "decisions.json", "assumptions.json"), DRAFT_KINDS):
         files[name]["items"] = [mark_spec(item, signed.get(item["id"])) for item in files[name]["items"]]
         for item in files[name]["items"]:
+            if kind == "scenario" and item["section"] == "forks" and (item.get("risk") in ("medium", "low") or raw[item["id"]].get("kind") == "guard"):
+                item["group"] = True
             text = history(kind, item["id"], signed[item["id"]]["hash"]) if history and item["section"] == "resign" else None
             if text:
                 item["signed_edit"] = edit_summary(kind, text, raw[item["id"]])
@@ -365,7 +367,8 @@ def main(argv=None, prog=None):
     rounds.write_json(out / approvals.PRODUCT_PACK, {"head": head, "items": products})
     rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve()), **lock})
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
-    queued = [item for item in items if item.get("queue")]
+    grouped = [item for item in items if item.get("group")]
+    queued = [item for item in items if item.get("queue") and not item.get("group")] + grouped[:1]
     summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": "", "total": len(queued), "draft": False, "pin": False, "task": True}
     (out / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
     for scenario_id in unknown:
@@ -373,7 +376,8 @@ def main(argv=None, prog=None):
     missing = [f"{item['scenario']}: {test['suite']} «{test['name']}»" for item in items if item.get("phase") == "tests" for test in item["pin"]["tests"] if not test["found"]]
     for line in missing:
         print(f"Тест не найден в worktree: {line}")
-    sections = {section: sum(1 for item in items if item["section"] == section and (item.get("queue") or section == "optional")) for section in SECTIONS}
+    sections = {section: sum(1 for item in items if item["section"] == section and not item.get("group") and (item.get("queue") or section == "optional"))
+                for section in SECTIONS}
     spec_items = [item for item in items if item["phase"] == "spec"]
     tests = [item for item in items if item["phase"] == "tests"]
     print(f"Пакет {out}: к подписи {len(queued)} — развилки {sections['forks']}, high-тесты {sections['tests']}, переподписи {sections['resign']}, "
@@ -381,6 +385,8 @@ def main(argv=None, prog=None):
     print(f"Спека: подписано {sum(1 for item in spec_items if item.get('readonly'))} из {len(spec_items)}; "
           f"тесты: сценариев {len(tests)}, подписано {sum(1 for item in tests if item.get('readonly'))}, не high без подписи {sections['optional']}, "
           f"тестов не найдено {len(missing)}")
+    if grouped:
+        print(f"Группа среднего и низкого риска одной карточкой: {len(grouped)} {'сценарий' if len(grouped) == 1 else 'сценариев'}")
     if products:
         print(f"Продукту: {sum(1 for item in products if item['status'] != 'closed')} открытых из {len(products)}")
     if lock["tests_locked"]:

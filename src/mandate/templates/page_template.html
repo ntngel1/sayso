@@ -289,6 +289,14 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .p-actions .c-opt { border: 1px solid var(--line); }
 .task-ask { display: flex; gap: 8px; align-items: flex-start; }
 .task-ask textarea { flex: 1; font: inherit; font-size: 13px; min-height: 32px; border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; resize: vertical; color: var(--ink); background: var(--panel); }
+.g-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto; gap: 10px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.g-row.done { opacity: .55; }
+.g-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.g-text .mono { font-size: 12px; color: var(--muted); }
+.g-sum { font-size: 15px; line-height: 1.45; }
+.g-title { font-size: 12.5px; color: var(--muted); }
+.answer-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.answer-actions .c-opt { border: 1px solid var(--line); }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -410,6 +418,17 @@ if (DATA.task) entries.forEach(e => {
   const s = sourceOf(e);
   Object.assign(e, { base: TASK_SECTIONS.indexOf(s.section), phase: s.phase, queue: !!s.queue, readonly: !!s.readonly });
 });
+const GROUP_ID = 'group';
+const GROUP_TITLE = 'Группа: средний и низкий риск';
+if (DATA.task && entries.some(e => sourceOf(e).group)) {
+  entries.unshift({ id: GROUP_ID, kind: 'group', title: GROUP_TITLE, text: '', flows: [], modules: [], code: [], excerpts: [], phase: 'forks', queue: true,
+    base: 0, tier: 1, claim: { queue_flow: GROUP_ID } });
+  flowTitle[GROUP_ID] = GROUP_TITLE;
+}
+const ungroupedIds = new Set(store.get('ungrouped') || []);
+const groupUnchecked = new Set();
+const inGroup = e => !!sourceOf(e).group && !ungroupedIds.has(e.id);
+const groupMembers = () => entries.filter(inGroup);
 entries.forEach(e => { e.flowKeys = e.flows.length ? e.flows : ['—']; });
 const entryById = Object.fromEntries(entries.map(e => [e.id, e]));
 const counted = entries.filter(e => (DATA.task ? !e.readonly : !(e.kind === 'decision' && e.base === 4)) && e !== guardBlock);
@@ -437,9 +456,9 @@ function markRead(id) {
 const canRechoose = e => e.kind === 'decision' && replyOf(e.id)?.v === 'reject';
 const REPLY_KEYS = ['accept', 'reject'];
 const acceptedUnsigned = e => (draftMode(e) || pinMode(e)) && e.kind !== 'decision' && ['ask', 'bad'].includes(vOf(e.id)) && replyOf(e.id)?.v === 'accept';
-const ungrouped = e => draftMode(e) && verdicts[e.id]?.choice === 'group' && !isGuard(e);
+const ungrouped = e => draftMode(e) && verdicts[e.id]?.choice === 'group' && !isGuard(e) && !sourceOf(e).group;
 const awaitsSign = id => !!entryById[id] && (acceptedUnsigned(entryById[id]) || ungrouped(entryById[id]));
-const reviewed = id => id === GUARD_ID ? guards.every(g => reviewed(g.id)) : entryById[id]?.readonly ? true : awaitsSign(id) ? false : answerOf(id) ? !answerPending(id) : !!vOf(id);
+const reviewed = id => id === GROUP_ID ? groupMembers().every(m => reviewed(m.id)) : id === GUARD_ID ? guards.every(g => reviewed(g.id)) : entryById[id]?.readonly ? true : awaitsSign(id) ? false : answerOf(id) ? !answerPending(id) : !!vOf(id);
 const markOf = id => {
   if (id === GUARD_ID) return reviewed(id) ? 'ok' : undefined;
   if (entryById[id]?.readonly) return 'ok';
@@ -456,7 +475,7 @@ const regroup = () => entries.forEach(e => { e.group = answerPending(e.id) ? 0 :
 regroup();
 const titleOf = e => e.title || e.text;
 const descOf = e => e.title ? e.text : '';
-const kindLabel = e => sourceOf(e).verify ? sourceOf(e).verify.label : isGuard(e) ? 'сценарий · текущее поведение' : e.kind === 'decision'
+const kindLabel = e => e.kind === 'group' ? 'группа' : sourceOf(e).verify ? sourceOf(e).verify.label : isGuard(e) ? 'сценарий · текущее поведение' : e.kind === 'decision'
   ? e.decision.options ? (e.decision.blocking ? 'развилка · блокирующая' : 'развилка') : ({ agent: 'решение агента', docs: 'решение из docs', owner: 'твоё решение' })[e.decision.source] || 'решение'
   : e.kind === 'assumption' ? `допущение · ${e.assumption.system}` : DATA.task && pinMode(e) ? 'тест сценария' : KIND[e.kind];
 const kindHot = e => (e.kind === 'decision' && e.base === 0) || e.tier === 0;
@@ -533,6 +552,7 @@ const verdictChoices = e => sourceOf(e).verify?.choices ? sourceOf(e).verify.cho
 ];
 function optionsOf(e) {
   if (e.kind === 'guards') return [{ key: 'group', v: 'ok', title: 'Текущее поведение сохраняется' }];
+  if (e.kind === 'group') return [{ key: 'groupsign', v: 'ok', title: 'Подтверждаю все отмеченные' }];
   if ((e.readonly && !rechoosing(e.id)) || sourceOf(e).locked) return [];
   if (awaitsSign(e.id)) return e.kind === 'decision' ? decisionChoices(e) : verdictChoices(e);
   if (answerOf(e.id)) return [
@@ -565,7 +585,7 @@ const pressed = (e, o) => {
 /* ---------- очередь ---------- */
 const filter = { group: null, flow: null, module: null, phase: null, hideDone: !!store.get('hideDone') };
 let currentId = store.get('current');
-const inQueue = e => !e.readonly && !reviewed(e.id) && (e.queue || !!answerOf(e.id));
+const inQueue = e => !e.readonly && !reviewed(e.id) && (inGroup(e) ? !!answerOf(e.id) : e.queue || !!answerOf(e.id));
 const inTask = e => filter.phase ? e.phase === filter.phase : inQueue(e) || (e.id === currentId && (e.queue || !!answerOf(e.id)));
 const firstOpen = () => (DATA.task ? entries.find(inQueue) : entries.find(e => !isGuard(e) && !reviewed(e.id)) || entries[0])?.id;
 if (!entryById[currentId] || (DATA.task && !inQueue(entryById[currentId]))) currentId = firstOpen();
@@ -1052,6 +1072,24 @@ function optionButtons(e, cls, label) {
   return options.map((o, n) => `<button type="button" class="${cls}" data-choose="${o.key}" data-v="${o.v}" aria-pressed="${pressed(e, o)}">${label(o, n + 1)}</button>`).join('');
 }
 
+const ITEM_ID = /\b[SDA]-\d+-R?\d+\b/g;
+const answerText = text => withRefs(String(text || ''), [...new Set(String(text || '').match(ITEM_ID) || [])], esc);
+const actionsHtml = (answer, source = '') => (answer.actions || []).length ? `<div class="answer-actions">${answer.actions.map(a => a.kind === 'choose'
+  ? `<button type="button" class="c-opt" data-act-choose="${esc(a.id)}" data-act-choice="${esc(a.choice)}" data-act-source="${esc(source)}">${esc(a.label || `Выбрать в ${a.id} вариант ${a.choice}`)}</button>`
+  : `<button type="button" class="c-opt" data-ref="${esc(a.id)}">${esc(a.label || `Открыть ${a.id}`)}</button>`).join('')}</div>` : '';
+function chooseFor(id, choice, source) {
+  const e = entryById[id], index = (e?.decision?.options || []).findIndex(o => o.id === choice);
+  const open = e && !(e.readonly && !rechoosing(id)) && !sourceOf(e).locked;
+  const o = index < 0 || !open ? null : decisionChoices(e).find(x => x.key === 'opt' + index);
+  if (!o) { alertBar(`Не выбрать ${choice} в ${id}: пункт подписан или варианта нет`); return; }
+  const answer = source && answerOf(source);
+  if (answer && source !== id && verdicts[source]) verdicts[source].reply = { round: answer.round, v: 'accept', note: '' };
+  verdicts[id] = { note: '', clarify: false, v: o.v, choice: o.key, choiceText: o.title,
+    ...(answer && source === id ? { reply: { round: answer.round, v: 'accept', note: '' } } : {}) };
+  if (verdicts[productKey(id)]?.status === 'rechoosing') setProduct(id, { status: 'closed', resolution: 'rechosen', closed_at: today() });
+  saveVerdicts();
+  refreshQueue();
+}
 function threadHtml(e) {
   const rounds = server.rounds.filter(r => r.request.items.some(i => i.id === e.id));
   if (!rounds.length) return '';
@@ -1062,7 +1100,7 @@ function threadHtml(e) {
     const what = asked.followup_of ? 'Не так' : pickedOption(asked.choice) ? `Как должно быть: ${asked.choiceText}` : asked.choice === 'own' ? 'Своё решение' : VLABEL[asked.verdict] || '';
     const answer = r.response?.items?.find(i => i.id === e.id);
     return `<div class="msg you"><span class="who">Ты · ${r.request.kind === 'question' ? 'вопрос' : `пачка ${r.round}`}</span><span>${esc([what, asked.note].filter(Boolean).join(' — '))}</span></div>
-      ${answer ? `<div class="msg agent ${answer.status}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}${answer.commits?.length ? ` · <span class="mono">${answer.commits.map(c => esc(String(c).slice(0, 9))).join(', ')}</span>` : ''}</span><span class="txt">${esc(answer.text)}</span>${answer.diff ? diffHtml(answer.diff) : ''}</div>`
+      ${answer ? `<div class="msg agent ${answer.status}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}${answer.commits?.length ? ` · <span class="mono">${answer.commits.map(c => esc(String(c).slice(0, 9))).join(', ')}</span>` : ''}</span><span class="txt">${answerText(answer.text)}</span>${answer.diff ? diffHtml(answer.diff) : ''}${actionsHtml(answer, e.id)}</div>`
         : r.response ? '' : `<div class="msg agent wait"><span class="who">Агент</span><span>${r.request.kind === 'question' ? 'вопрос отправлен, ждёт ответа…' : 'разбирает пачку…'}</span></div>`}`;
   }).join('')}${hint}</div>`;
 }
@@ -1177,7 +1215,33 @@ function unreadHtml() {
   const target = cards.length ? `data-ref="${esc(cards[0])}"` : 'data-phase="taskq"';
   return `<button type="button" class="linkish unread-link" ${target}>Ответы · ${total} ${plural(total, 'непрочитанный', 'непрочитанных', 'непрочитанных')}</button>`;
 }
+const toSign = () => groupMembers().filter(m => !reviewed(m.id) && !groupUnchecked.has(m.id));
+function signGroup() {
+  toSign().forEach(m => { verdicts[m.id] = { note: '', clarify: false, v: 'ok', choice: 'group', choiceText: 'подписано группой' }; });
+  saveVerdicts();
+  nextUnreviewed();
+}
+function ungroup(id) {
+  ungroupedIds.add(id);
+  store.set('ungrouped', [...ungroupedIds]);
+  selectEntry(id);
+}
+function groupDetail(e) {
+  const members = groupMembers(), left = members.filter(m => !reviewed(m.id));
+  $('code-pane').innerHTML = `<div class="c-body p-list-view">${members.map(m => {
+    const done = reviewed(m.id), c = sourceOf(m);
+    return `<div class="g-row ${done ? 'done' : ''}"><input type="checkbox" data-group-check="${esc(m.id)}" ${done ? 'checked disabled' : groupUnchecked.has(m.id) ? '' : 'checked'} aria-label="${esc(m.id)}">
+      <div class="g-text"><span class="mono">${esc(m.id)}${c.risk ? ' · ' + esc(RISK[c.risk] || c.risk) : ''}</span><span class="g-sum">${richText(c.summary || titleOf(m))}</span>${c.summary ? `<span class="g-title">${esc(titleOf(m))}</span>` : ''}</div>
+      <span class="g-state">${done ? '✓' : ''}</span>${done ? '' : `<button type="button" class="linkish" data-ungroup="${esc(m.id)}">открыть отдельно</button>`}</div>`;
+  }).join('')}</div>`;
+  $('detail').innerHTML = `<div class="c-side-body"><div class="c-meta"><span class="badge">группа</span></div>
+      <h1>Группа: ${members.length} ${plural(members.length, 'сценарий', 'сценария', 'сценариев')} среднего и низкого риска</h1>
+      <p class="c-desc">Новые сценарии без высокого риска и текущее поведение (guard) подписываются одной подписью. Сними отметку, чтобы оставить сценарий без подписи, или открой его отдельной карточкой.</p>
+      <p class="c-desc">Подписано ${members.length - left.length} из ${members.length}</p>
+      <div class="c-options">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${esc(o.title)} · ${toSign().length}`)}</div></div>`;
+}
 function codeDetail(e, visible) {
+  if (e.kind === 'group') { groupDetail(e); return; }
   if (e.kind === 'guards') {
     $('code-pane').innerHTML = `<div class="c-body">${guardTableHtml()}</div>`;
     $('detail').innerHTML = `<div class="c-side-body">${guardHead(e, 'c-desc', 'c-opt')}</div>
@@ -1236,6 +1300,7 @@ function choose(key) {
   const o = e && optionsOf(e).find(x => x.key === key);
   if (!o) return;
   if (e.kind === 'guards') { toggleGuards(); return; }
+  if (e.kind === 'group') { signGroup(); return; }
   const answer = answerOf(e.id);
   if (answer && !REPLY_KEYS.includes(key)) { rechoose(e.id, o, answer.round); return; }
   if (answer) {
@@ -1381,6 +1446,8 @@ document.addEventListener('click', e => {
   if (hit('[data-dsend]')) { sendBatch(); return; }
   if (hit('[data-dclose]')) { closeDispatch(); return; }
   if ((el = hit('[data-phase]'))) { setPhase(el.dataset.phase); return; }
+  if ((el = hit('[data-act-choose]'))) { chooseFor(el.dataset.actChoose, el.dataset.actChoice, el.dataset.actSource); return; }
+  if ((el = hit('[data-ungroup]'))) { ungroup(el.dataset.ungroup); return; }
   if (hit('[data-task-ask]')) { if (askTask(taskDraft)) { taskDraft = ''; setPhase('taskq'); } else $('task-question')?.focus(); return; }
   if ((el = hit('[data-task-reask]'))) {
     const key = el.dataset.taskReask, box = document.querySelector(`[data-task-followup="${key}"]`);
@@ -1400,6 +1467,8 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'attach-confirmed') { attachConfirmed = e.target.checked; renderDispatch(); return; }
+  const member = e.target.dataset?.groupCheck;
+  if (member) { if (e.target.checked) groupUnchecked.delete(member); else groupUnchecked.add(member); refreshQueue(); return; }
   const id = e.target.dataset?.clarify;
   if (id && verdicts[id]) { verdicts[id].clarify = e.target.checked; saveVerdicts(); refreshQueue(); }
 });
