@@ -103,7 +103,8 @@ def build(pack, draft, by, previous=(), now=None):
             if signed is None:
                 continue
             entry = {"id": item["id"], "hash": current, "by": by, "at": at,
-                     **{key: value for key, value in signed.items() if value != ""}}
+                     **{key: value for key, value in signed.items() if value != ""},
+                     **({"rechosen": True} if verdict.get("history") else {})}
             old = previous.get(item["id"])
             if old and {**old, "at": at} == entry:
                 entry["at"] = old["at"]

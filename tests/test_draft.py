@@ -286,6 +286,15 @@ class ApproveTests(DraftFixture):
 
         self.assertNotIn("chosen_via", signed["S-1-2"])
 
+    def test_rechosen_decision_is_signed_with_new_choice_and_marked_rechosen(self):
+        signed = self.decision({"v": "ok", "choice": "opt1", "choiceText": "b", "note": "",
+                                "history": [{"round": 1, "v": "bad", "choice": "opt0", "choiceText": "a", "note": "", "sent": 1}]})
+
+        self.assertEqual((signed["chosen"], signed["rechosen"]), ("b", True))
+
+    def test_decision_without_history_is_not_marked_rechosen(self):
+        self.assertNotIn("rechosen", self.decision({"v": "ok", "choice": "opt1", "note": ""}))
+
     def test_keep_means_recommended_option(self):
         signed = self.decision({"v": "ok", "choice": "keep", "note": ""})
 

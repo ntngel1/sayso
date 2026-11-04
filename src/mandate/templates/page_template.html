@@ -422,14 +422,17 @@ const counted = entries.filter(e => !(e.kind === 'decision' && e.base === 4) && 
 const codeHref = ref => { const m = String(ref).match(/^(.+?)(?::(\d+(?:-\d+)?))?$/); return `${REPO}${m[1]}?at=${DATA.head}${m[2] ? '#' + m[2] : ''}`; };
 const vOf = id => verdicts[id]?.v;
 const latestRoundWith = id => [...server.rounds].reverse().find(r => r.request.items.some(i => i.id === id));
+const lastRechoice = id => verdicts[id]?.history?.at(-1);
 const answerOf = id => {
   const r = latestRoundWith(id);
   const answer = r?.response?.items?.find(i => i.id === id);
-  return answer ? { round: r.round, ...answer } : null;
+  return answer && r.round > (lastRechoice(id)?.round ?? 0) ? { round: r.round, ...answer } : null;
 };
 const waitingRound = id => { const r = latestRoundWith(id); return r && !r.response ? r.round : null; };
 const replyOf = id => { const a = answerOf(id), reply = verdicts[id]?.reply; return a && reply?.round === a.round ? reply : null; };
 const answerPending = id => !!answerOf(id) && !replyOf(id);
+const canRechoose = e => e.kind === 'decision' && replyOf(e.id)?.v === 'reject';
+const REPLY_KEYS = ['accept', 'reject'];
 const reviewed = id => id === GUARD_ID ? guards.every(g => reviewed(g.id)) : answerOf(id) ? !answerPending(id) : !!vOf(id);
 const markOf = id => {
   if (id === GUARD_ID) return reviewed(id) ? 'ok' : undefined;
@@ -517,13 +520,16 @@ function optionsOf(e) {
   if (e.kind === 'guards') return [{ key: 'group', v: 'ok', title: 'Текущее поведение сохраняется' }];
   if (answerOf(e.id)) return [
     { key: 'accept', v: 'ok', title: 'Принять ответ' },
-    { key: 'reject', v: 'bad', title: 'Не так — ещё раз' }
+    { key: 'reject', v: 'bad', title: 'Не так — ещё раз' },
+    ...(canRechoose(e) ? decisionChoices(e).filter(o => o.key !== 'ask') : [])
   ];
-  if (e.kind !== 'decision') return [
+  return e.kind === 'decision' ? decisionChoices(e) : [
     { key: 'ok', v: 'ok', title: 'Верно' },
     { key: 'bad', v: 'bad', title: 'Ошибка' },
     { key: 'ask', v: 'ask', title: 'Вопрос' }
   ];
+}
+function decisionChoices(e) {
   const choices = e.decision.options
     ? e.decision.options.map((o, n) => ({ key: 'opt' + n, v: o.id === e.decision.recommendation ? 'ok' : 'bad', title: o.title }))
     : [{ key: 'keep', v: 'ok', title: 'Оставить как есть' },
@@ -536,7 +542,7 @@ function optionsOf(e) {
 }
 const pressed = (e, o) => {
   if (e.kind === 'guards') return !unsignedGuards().length && groupSigned().length > 0;
-  if (answerOf(e.id)) return replyOf(e.id)?.v === o.key;
+  if (answerOf(e.id) && REPLY_KEYS.includes(o.key)) return replyOf(e.id)?.v === o.key;
   const v = verdicts[e.id];
   return !!v?.v && (v.choice ? v.choice === o.key : v.v === o.v);
 };
@@ -862,6 +868,14 @@ function threadHtml(e) {
   }).join('')}</div>`;
 }
 
+function rechoiceHtml(e, cls) {
+  const v = verdicts[e.id];
+  if (canRechoose(e)) return `<p class="${cls}">Прошлый выбор: ${esc(v.choiceText || VLABEL[v.v] || '')}${v.sent ? ` (пачка ${v.sent})` : ''}, ответ агента отклонён. Выбери вариант заново или опиши, что не так в ответе.</p>`;
+  const last = !answerOf(e.id) && lastRechoice(e.id);
+  if (!last) return '';
+  return `<p class="${cls}">Прошлый выбор: ${esc(last.choiceText || VLABEL[last.v] || '')}${last.sent ? ` (пачка ${last.sent})` : ''}, ответ агента отклонён.${v.sent ? '' : ' Новый выбор уйдёт в следующую пачку.'}</p>`;
+}
+
 function noteHtml(e) {
   if (answerOf(e.id)) {
     const reply = replyOf(e.id);
@@ -914,6 +928,7 @@ function focusDetail(e) {
     ${factsHtml(e)}
     ${scenarioFactsHtml(e, 'f-desc', richText)}
     ${threadHtml(e)}
+    ${rechoiceHtml(e, 'f-desc')}
     ${shown ? `<div class="f-code"><pre class="code">${codeLines(shown) || ''}</pre>
       <div class="f-code-links"><a href="${esc(codeHref(shown.ref))}" target="_blank" rel="noopener">${esc(refLabel(shown.ref).file + refLabel(shown.ref).line)}</a>${others.length ? ` · ещё: ${others.join(', ')}` : ''}</div></div>` : ''}
     <div class="f-options ${optionsOf(e).length === 3 ? 'three' : ''}" role="group" aria-label="Ответ">${optionButtons(e, 'f-opt', (o, n) => `<span class="k">${n}</span><span>${esc(o.title)}</span>`)}</div>
@@ -958,6 +973,7 @@ function termDetail(e) {
     ${paragraphsHtml(e, true)}
     ${scenarioFactsHtml(e, 't-desc', esc)}
     ${threadHtml(e)}
+    ${rechoiceHtml(e, 't-desc')}
     ${boxes}
     <div class="t-options" role="group" aria-label="Ответ"><div class="t-q">${answerOf(e.id) ? 'ответ принят?' : e.kind === 'decision' ? 'как должно быть?' : 'верно?'}</div>${optionButtons(e, 't-opt', (o, n) => `[${n}] ${esc(o.title.toLowerCase())}`)}</div>
     ${noteHtml(e)}`;
@@ -1001,6 +1017,7 @@ function codeDetail(e) {
       ${paragraphsHtml(e)}
       ${scenarioFactsHtml(e, 'c-desc', richText)}
       ${threadHtml(e)}
+      ${rechoiceHtml(e, 'c-desc')}
       <div class="c-options" role="group" aria-label="Ответ">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${esc(o.title)}`)}</div>
       ${noteHtml(e)}
     </div>
@@ -1031,6 +1048,7 @@ function choose(key) {
   if (!o) return;
   if (e.kind === 'guards') { toggleGuards(); return; }
   const answer = answerOf(e.id);
+  if (answer && !REPLY_KEYS.includes(key)) { rechoose(e.id, o, answer.round); return; }
   if (answer) {
     const reply = replyOf(e.id);
     if (reply?.v === key) delete verdicts[e.id].reply;
@@ -1041,13 +1059,31 @@ function choose(key) {
     if (replyOf(e.id)) $('note')?.focus();
     return;
   }
-  if (pressed(e, o)) delete verdicts[e.id];
-  else verdicts[e.id] = { note: verdicts[e.id]?.note || '', clarify: !!verdicts[e.id]?.clarify, v: o.v, choice: o.key, choiceText: o.title };
+  const v = verdicts[e.id], last = lastRechoice(e.id);
+  if (last && !v.sent && last.choice === key) undoRechoice(e.id);
+  else if (pressed(e, o)) { if (last) return; delete verdicts[e.id]; }
+  else verdicts[e.id] = { note: v?.note || '', clarify: !!v?.clarify, v: o.v, choice: o.key, choiceText: o.title, ...(last ? { history: v.history } : {}) };
   saveVerdicts();
   if (DATA.draft) { refreshQueue(); return; }
   if (verdicts[e.id]?.v === 'ok') { nextUnreviewed(); return; }
   refreshQueue();
   if (verdicts[e.id]) $('note')?.focus();
+}
+
+function rechoose(id, o, round) {
+  const { reply, sent, history = [], ...v } = verdicts[id];
+  if (v.choice === o.key) return;
+  verdicts[id] = { ...v, v: o.v, choice: o.key, choiceText: o.title,
+    history: [...history, { round, v: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '', sent, reply }] };
+  saveVerdicts();
+  refreshQueue();
+  if (needsNote(entryById[id])) $('note')?.focus();
+}
+
+function undoRechoice(id) {
+  const { history, ...v } = verdicts[id];
+  const { round, ...last } = history.at(-1);
+  verdicts[id] = { ...v, ...last, ...(history.length > 1 ? { history: history.slice(0, -1) } : {}) };
 }
 
 function moveEntry(delta) {
