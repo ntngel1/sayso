@@ -49,15 +49,15 @@ def stamp(previous, verdicts, packed, head):
     stamped = {}
     for item_id, verdict in verdicts.items():
         old = (previous or {}).get(item_id) or {}
-        kept = {key: old[key] for key in ("hash", "head") if key in old}
+        kept = {key: old[key] for key in ("hash", "head", "at") if key in old}
         if not isinstance(verdict, dict):
             stamped[item_id] = verdict
         elif old and (old.get("v"), old.get("choice"), len(old.get("history") or [])) == (verdict.get("v"), verdict.get("choice"), len(verdict.get("history") or [])):
-            stamped[item_id] = {**{key: value for key, value in verdict.items() if key not in ("hash", "head")}, **kept}
+            stamped[item_id] = {**{key: value for key, value in verdict.items() if key not in ("hash", "head", "at")}, **kept}
         else:
             current = verdict_hash(packed.get(item_id) or {})
-            rest = {key: value for key, value in verdict.items() if key not in ("hash", "head")}
-            stamped[item_id] = {**rest, **({"hash": current, "head": head} if current else {})}
+            rest = {key: value for key, value in verdict.items() if key not in ("hash", "head", "at")}
+            stamped[item_id] = {**rest, **({"hash": current, "head": head} if current else {}), "at": datetime.now().isoformat(timespec="seconds")}
     return stamped
 
 

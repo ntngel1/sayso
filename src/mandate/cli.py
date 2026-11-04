@@ -13,6 +13,7 @@ COMMANDS = {
     "approve": ("mandate.approvals", "подписи владельца по оценкам консоли в approvals.yaml, у пакета задачи — и в pins.yaml"),
     "pin-pack": ("mandate.pin_pack", "журнал исполнителя в пакет консоли: тест про сценарий"),
     "pin-approve": ("mandate.pins", "подписи «тест про это» по оценкам консоли в pins.yaml"),
+    "timing": ("mandate.timing", "эксперимент читаемости: время между подписями pin-карточек по вариантам"),
     "task-pack": ("mandate.task_pack", "один пакет консоли на задачу: развилки, тесты, переподписи и подписанная спека"),
     "questions": ("mandate.questions", "вопросы продукту по предварительным подписям"),
     "rebase-check": ("mandate.rebase_check", "пересечение черновика и ветки с коммитами master после базы"),

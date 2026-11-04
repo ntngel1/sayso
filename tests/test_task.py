@@ -9,7 +9,7 @@ import unittest
 
 import yaml
 
-from mandate import approvals, page, pin_pack, rounds, task_pack, validate
+from mandate import approvals, page, pin_pack, rounds, task_pack, timing, validate
 from test_pin import JOURNAL, SPEC_FILE, PinFixture
 
 DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "что отвечать",
@@ -255,6 +255,57 @@ console.log(JSON.stringify([fresh, afterStale]));"""
         self.assertEqual(shown["S-1-1"], items["S-1-1"]["hash"])
         self.assertEqual(shown["pin:S-1-1"], approvals.verdict_hash(items["pin:S-1-1"]))
         self.assertEqual(data["decisions"][0]["verdict_hash"], data["decisions"][0]["hash"])
+
+
+class SlotExperimentTests(TaskFixture):
+
+    def item(self, item_id, flow, scenario, values=None):
+        return {"id": item_id, "section": "tests", "phase": "tests", "flow": flow, "scenario": scenario,
+                **({"slots": [{"key": key, "label": key, "value": value} for key, value in values.items()]} if values else {})}
+
+    def test_tests_are_ordered_by_flow_then_scenario_when_experiment_runs(self):
+        items = [self.item("pin:S-1", "f2", "S-1"), self.item("pin:S-2", "f1", "S-2"), self.item("pin:S-3", "f2", "S-3")]
+        spec_order = {"S-1": 0, "S-2": 1, "S-3": 2}
+
+        task_pack.queue_order(items, spec_order, {"f1": 0, "f2": 1})
+        by_flow = [item["id"] for item in sorted(items, key=lambda item: item["order"])]
+        task_pack.queue_order(items, spec_order)
+
+        self.assertEqual(by_flow, ["pin:S-2", "pin:S-1", "pin:S-3"])
+        self.assertEqual([item["id"] for item in sorted(items, key=lambda item: item["order"])], ["pin:S-1", "pin:S-2", "pin:S-3"])
+
+    def test_first_queued_tests_get_variant_b_and_slot_diff_against_previous_in_same_flow(self):
+        items = [self.item("pin:S-1", "f1", "S-1", {"who": "admin", "resp": "200"}), self.item("pin:S-2", "f2", "S-2", {"who": "admin", "resp": "200"}),
+                 self.item("pin:S-3", "f1", "S-3", {"who": "admin", "resp": "409"}), self.item("pin:S-4", "f1", "S-4")]
+        for number, item in enumerate(items):
+            item["order"] = number
+
+        task_pack.mark_experiment(items, 2)
+
+        self.assertEqual([item["variant"] for item in items], ["B", "B", "A", "A"])
+        self.assertEqual([item.get("slot_diff", "нет слотов") for item in items], [None, None, ["resp"], "нет слотов"])
+
+    def test_task_pack_puts_slots_and_variant_into_pin_items(self):
+        slots = self.root / "slots.yaml"
+        slots.write_text(yaml.safe_dump({"dimensions": {"who": "Кто", "resp": "→ Ответ"}, "scenarios": {"S-1-1": {"who": "admin", "resp": None}}}, allow_unicode=True, sort_keys=False))
+
+        items = self.build_task("--slots", str(slots), "--experiment", "slots:1")
+
+        self.assertEqual(items["pin:S-1-1"]["slots"], [{"key": "who", "label": "Кто", "value": "admin"}, {"key": "resp", "label": "→ Ответ", "value": "—"}])
+        self.assertEqual((items["pin:S-1-1"]["variant"], items["pin:S-1-1"]["slot_diff"]), ("B", None))
+        self.assertNotIn("variant", items["pin:S-1-2"])
+        self.assertNotIn("variant", self.build_task("--slots", str(slots))["pin:S-1-1"])
+
+    def test_timing_counts_seconds_since_previous_signature_and_drops_long_pauses(self):
+        verdicts = {"D-1": {"v": "ok", "at": "2026-11-04T10:00:00"}, "pin:S-1": {"v": "ok", "at": "2026-11-04T10:00:30"},
+                    "pin:S-2": {"v": "bad", "at": "2026-11-04T10:01:30"}, "pin:S-3": {"v": "ok", "at": "2026-11-04T10:30:00"},
+                    "pin:S-4": {"v": "ask", "at": "2026-11-04T10:30:10"}, "pin:S-5": {"v": "ok", "at": "2026-11-04T10:30:20"}}
+        variants = {"pin:S-1": "B", "pin:S-2": "B", "pin:S-3": "A", "pin:S-4": "A", "pin:S-5": "A"}
+
+        seconds, signed = timing.intervals(verdicts, variants)
+
+        self.assertEqual((seconds, signed), ({"B": [30.0, 60.0], "A": [20.0]}, {"B": 2, "A": 2}))
+        self.assertIn("B                2           2          45      52", timing.table(seconds, signed))
 
 
 class CauseExcerptTests(TaskFixture):

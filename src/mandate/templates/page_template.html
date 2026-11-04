@@ -251,6 +251,16 @@ p.resign { color: var(--accent); font-weight: 600; }
 .c-test-head b { color: var(--ink); font-weight: 500; }
 .c-cause { padding: 20px 24px; display: flex; flex-direction: column; gap: 10px; }
 .c-cause ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
+.slots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
+.slot { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; font-size: 13.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.slot-lbl { color: var(--muted); }
+.slot.hot { color: var(--accent); }
+.slot.hot .slot-lbl { color: var(--accent); font-weight: 600; }
+.slot.same { opacity: .55; }
+.slots-rule { grid-column: 1 / -1; width: 100%; border: 0; border-top: 1px solid var(--line); margin: 2px 0; }
+.slot-note { font-size: 12.5px; color: var(--muted); }
+details.gwt-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
+details.gwt-more[open] summary { margin-bottom: 6px; }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -944,6 +954,16 @@ function codeNav(visible) {
   }).join('');
 }
 
+const slotVariant = e => e.claim?.variant === 'B' && !!e.claim.slots?.length;
+function slotsHtml(e) {
+  const c = e.claim, diff = c.slot_diff, first = diff == null;
+  const cell = s => `<div class="slot ${first ? '' : diff.includes(s.key) ? 'hot' : 'same'}"><span class="slot-lbl">${esc(s.label)}</span><span>${richText(s.value)}</span></div>`;
+  const split = c.slots.findIndex(s => s.label.startsWith('→'));
+  const [given, outcome] = split < 0 ? [c.slots, []] : [c.slots.slice(0, split), c.slots.slice(split)];
+  const labels = first ? '' : c.slots.filter(s => diff.includes(s.key)).map(s => s.label).join(', ');
+  const note = first ? `первая в потоке ${esc(c.flow)}` : `Отличие от предыдущей: ${esc(labels || 'нет')}`;
+  return `<div class="slots">${given.map(cell).join('')}${outcome.length ? `<hr class="slots-rule">${outcome.map(cell).join('')}` : ''}</div><p class="c-desc slot-note">${note}</p>`;
+}
 function causePaneHtml(d) {
   const scenarios = (d.claims || []).map(id => entryById[id]).filter(Boolean);
   return `<div class="c-body c-cause"><p class="para"><span class="lbl">Откуда развилка:</span> ${esc(d.cause)}</p>
@@ -970,7 +990,7 @@ function codeDetail(e) {
   $('detail').innerHTML = `<div class="c-side-body">
       <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
       <h1>${esc(titleOf(e))}</h1>
-      ${descHtml(e, 'c-desc', richText)}
+      ${slotVariant(e) ? `${slotsHtml(e)}<details class="gwt-more"><summary>Дано / Когда / Тогда</summary>${descHtml(e, 'c-desc', richText)}</details>` : descHtml(e, 'c-desc', richText)}
       ${paragraphsHtml(e)}
       ${scenarioFactsHtml(e, 'c-desc', richText)}
       ${threadHtml(e)}

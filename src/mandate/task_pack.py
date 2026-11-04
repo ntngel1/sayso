@@ -62,11 +62,13 @@ def pin_items(spec, journal, locate, flow_by_scenario, pinned):
     return items
 
 
-def queue_order(items, spec_order):
-    """Очередь: развилки (блокирующие первыми), high-тесты по порядку сценариев, переподписи; дальше то, что вне очереди."""
+def queue_order(items, spec_order, flow_rank=None):
+    """Очередь: развилки (блокирующие первыми), high-тесты по порядку сценариев, переподписи; дальше то, что вне очереди.
+    `flow_rank` — тесты сначала по потоку, внутри потока по порядку сценариев."""
     def key(item):
         return (SECTIONS.index(item["section"]), "decision" not in item, not item.get("blocking"),
                 RISK_ORDER.get(item.get("risk"), 3) if item["section"] == "optional" else 0, item["phase"] == "tests",
+                (flow_rank or {}).get(item.get("flow"), 0) if item["phase"] == "tests" else 0,
                 spec_order.get(item.get("scenario", item["id"]), len(spec_order)))
     for number, item in enumerate(sorted(items, key=key)):
         item["order"] = number
@@ -82,7 +84,28 @@ def test_lock(spec, signed, rework_done):
     return {"tests_locked": bool(forks or reworks), "open_forks": forks, "open_reworks": reworks}
 
 
-def convert(spec, journal, locate, head, signed, pinned, lock=None):
+def load_slots(path):
+    data = yaml.safe_load(Path(path).read_text()) or {}
+    return list((data.get("dimensions") or {}).items()), data.get("scenarios") or {}
+
+
+def slot_cells(dimensions, values):
+    return [{"key": key, "label": label, "value": str(values[key]) if values.get(key) not in (None, "") else "—"} for key, label in dimensions]
+
+
+def mark_experiment(items, count):
+    """Эксперимент читаемости: первые `count` high-тестов очереди — вариант B, остальные — A. У тестов со слотами
+    `slot_diff` — ключи слотов, отличные от предыдущего теста со слотами в том же потоке; null — первый в потоке."""
+    previous = {}
+    for number, item in enumerate(sorted((item for item in items if item["section"] == "tests"), key=lambda item: item["order"])):
+        item["variant"] = "B" if number < count else "A"
+        if "slots" in item:
+            before = previous.get(item["flow"])
+            item["slot_diff"] = None if before is None else [cell["key"] for cell, old in zip(item["slots"], before["slots"]) if cell["value"] != old["value"]]
+            previous[item["flow"]] = item
+
+
+def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, experiment=None):
     files = draft_pack.convert(spec, head)
     flow_by_scenario = {claim["id"]: claim["flow"] for claim in files["claims.json"]["items"]}
     spec_order = {item["id"]: number for number, item in enumerate([*spec["decision"], *spec["scenario"], *spec["assumption"]])}
@@ -91,8 +114,15 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None):
     tests = pin_items(spec, journal, locate, flow_by_scenario, pinned)
     if lock and lock["tests_locked"]:
         tests = [{**item, "queue": False, "locked": True} if not item.get("readonly") else item for item in tests]
+    if slots:
+        dimensions, values = slots
+        tests = [{**item, "slots": slot_cells(dimensions, values[item["scenario"]])} if item["scenario"] in values else item for item in tests]
     files["claims.json"]["items"] += tests
-    queue_order([item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]], spec_order)
+    items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
+    flow_rank = {flow["id"]: number for number, flow in enumerate(files["tour.json"]["flows"])} if experiment is not None else None
+    queue_order(items, spec_order, flow_rank)
+    if experiment is not None:
+        mark_experiment(items, experiment)
     unknown = [str(record["scenario"]) for record in pin_pack.merge_journal(journal) if record["scenario"] not in flow_by_scenario]
     return files, unknown
 
@@ -106,6 +136,8 @@ def main(argv=None, prog=None):
     parser.add_argument("--head", required=True, help="коммит worktree, по которому собран пакет")
     parser.add_argument("--title", required=True, help="название страницы")
     parser.add_argument("--subtitle", default="", help="подзаголовок")
+    parser.add_argument("--slots", help="эксперимент: slots.yaml — dimensions и значения слотов по сценариям для шапки pin-карточки")
+    parser.add_argument("--experiment", help="эксперимент читаемости slots:N — тесты по потокам, первые N high-тестов очереди — вариант B")
     parser.add_argument("--rework-done", default="", help="решения через запятую, переделку по которым ведущий принял: D-…,D-…")
     config.add_argument(parser)
     args = parser.parse_args(argv)
@@ -122,8 +154,16 @@ def main(argv=None, prog=None):
     signed = {entry.get("id"): entry for entry in read_yaml(spec_dir / "approvals.yaml")}
     pinned = {(entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values()): entry for entry in read_yaml(spec_dir / pins.PINS_FILE)}
     lock = test_lock(spec, signed, {item.strip() for item in args.rework_done.split(",") if item.strip()})
+    experiment = None
+    if args.experiment:
+        kind, _, count = args.experiment.partition(":")
+        if kind != "slots" or not count.isdigit():
+            print(f"--experiment {args.experiment}: ожидается slots:N", file=sys.stderr)
+            return 1
+        experiment = int(count)
     files, unknown = convert(spec, pin_pack.load_journal(args.journal),
-                             lambda test: adapter.test_source(root, *(str(test.get(key) or "") for key in pin_pack.TEST_KEYS)), head, signed, pinned, lock)
+                             lambda test: adapter.test_source(root, *(str(test.get(key) or "") for key in pin_pack.TEST_KEYS)), head, signed, pinned, lock,
+                             load_slots(args.slots) if args.slots else None, experiment)
     out = Path(args.out)
     for name, data in files.items():
         rounds.write_json(out / name, data)
@@ -146,6 +186,9 @@ def main(argv=None, prog=None):
           f"тестов не найдено {len(missing)}")
     if lock["tests_locked"]:
         print(f"Подпись тестов закрыта: развилки {', '.join(lock['open_forks']) or 'нет'}; переделки {', '.join(lock['open_reworks']) or 'нет'}")
+    if experiment is not None:
+        variants = [item.get("variant") for item in items if "variant" in item]
+        print(f"Эксперимент slots: вариант B {variants.count('B')}, вариант A {variants.count('A')}, со слотами {sum(1 for item in items if 'slots' in item)}")
     resign = [item["id"] for item in items if item["section"] == "resign"]
     if resign:
         print(f"Переподпись ({len(resign)}): {', '.join(resign)}")
