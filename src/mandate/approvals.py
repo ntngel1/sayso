@@ -62,9 +62,10 @@ def stamp(previous, verdicts, packed, head):
 
 
 def verdict_state(verdict, item):
-    """`stale` — оценка дана по прежнему тексту, `legacy` — без пометки хэша (старый пакет), иначе `ok`."""
+    """`stale` — оценка дана по прежнему тексту, `legacy` — без пометки хэша (старый пакет), иначе `ok`.
+    Без пометки нельзя понять, какой текст видел владелец: у пункта с устаревшей подписью такая оценка устаревшая."""
     if "hash" not in verdict:
-        return "legacy"
+        return "stale" if item.get("stale") else "legacy"
     return "ok" if verdict["hash"] == verdict_hash(item) else "stale"
 
 
@@ -176,7 +177,8 @@ def build(pack, draft, by, previous=(), now=None):
             if not verdict:
                 continue
             current = item_hash(kind, item)
-            if packed.get(item["id"], {}).get("readonly") or verdict_state(verdict, {"hash": current}) == "stale":
+            shown = packed.get(item["id"], {})
+            if shown.get("readonly") or verdict_state(verdict, {"hash": current, "stale": shown.get("stale")}) == "stale":
                 continue
             if packed.get(item["id"], {}).get("hash") != current:
                 skipped.append(f"{item['id']}: текст в черновике изменился после сборки пакета, пересобери draft-pack")
@@ -212,8 +214,10 @@ def reworked(entries, draft):
 def verdict_report(pack, draft):
     """Устаревшие вердикты и вердикты без хэша: первые не применяются, вторые применяются с предупреждением."""
     verdicts = rounds.read_complete_json(Path(pack) / "verdicts.json") or {}
-    current = {**{item.get("id"): {"hash": item_hash(kind, item)} for kind in DRAFT_FILES for item in draft[kind]},
-               **{item_id: item for item_id, item in packed_items(pack).items() if item_id.startswith(PIN_PREFIX)}}
+    packed = packed_items(pack)
+    current = {**{item.get("id"): {"hash": item_hash(kind, item), **{key: packed.get(item.get("id"), {}).get(key) for key in ("stale", "readonly")}}
+                  for kind in DRAFT_FILES for item in draft[kind]},
+               **{item_id: item for item_id, item in packed.items() if item_id.startswith(PIN_PREFIX)}}
     report = {"stale": [], "legacy": []}
     for item_id, verdict in verdicts.items():
         if item_id in current and isinstance(verdict, dict) and verdict.get("v") in ("ok", "bad") and not current[item_id].get("readonly"):

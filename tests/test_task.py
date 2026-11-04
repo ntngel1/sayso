@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+from pathlib import Path
+import shutil
 import subprocess
 import sys
 import unittest
@@ -191,6 +193,35 @@ class VerdictHashTests(TaskFixture):
         self.assertEqual(yaml.safe_load((self.spec / "pins.yaml").read_text()), [])
         self.assertIn("Устаревшие вердикты (2): D-1-1 (подписан по прежнему тексту), pin:S-1-1 (подписан по прежнему тексту)", out.getvalue())
         self.assertIn("Предупреждение: вердикты без хэша пункта, применены как есть (1): D-1-2", out.getvalue())
+
+    def test_unstamped_verdict_on_item_with_stale_signature_is_not_applied(self):
+        old = {**self.signature("S-1-2", verdict="approved"), "hash": "000000000000"}
+        self.sign([old])
+        self.build_task()
+        rounds.write_json(self.pack / "verdicts.json", {"S-1-2": {"v": "ok", "choice": "ok"}, "S-1-1": {"v": "ok", "choice": "ok"}})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        signed = {entry["id"]: entry for entry in yaml.safe_load((self.spec / "approvals.yaml").read_text())}
+        self.assertEqual((signed["S-1-2"], signed["S-1-1"]["verdict"]), (old, "approved"))
+        self.assertIn("Устаревшие вердикты (1): S-1-2 (подписан по прежнему тексту)", out.getvalue())
+        self.assertIn("применены как есть (1): S-1-1", out.getvalue())
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_page_counts_unstamped_verdict_stale_only_on_item_with_stale_signature(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const staleVerdict")
+        source = template[start:template.index("\n};\n", start) + 3]
+        script = f"""const sourceOf = e => e.claim || {{}};
+const entryById = {{ resign: {{ claim: {{ verdict_hash: "h2", stale: "было" }} }}, fresh: {{ claim: {{ verdict_hash: "h2" }} }} }};
+{source}
+console.log(JSON.stringify([staleVerdict("resign", {{ v: "ok" }}), staleVerdict("fresh", {{ v: "ok" }}),
+  staleVerdict("fresh", {{ v: "ok", hash: "h1" }}), staleVerdict("resign", {{ v: "ok", hash: "h2" }})]));"""
+
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+
+        self.assertEqual(json.loads(result), [True, False, True, False])
 
     def test_page_gives_items_the_hash_their_verdict_is_bound_to(self):
         items = self.build_task()

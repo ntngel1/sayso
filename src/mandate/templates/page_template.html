@@ -690,7 +690,10 @@ async function connect() {
   setInterval(async () => { if (await syncOthers()) refreshQueue(); }, 10000);
 }
 
-const staleVerdict = (id, v) => !!(v?.v && v.hash && sourceOf(entryById[id] || {}).verdict_hash && v.hash !== sourceOf(entryById[id]).verdict_hash);
+const staleVerdict = (id, v) => {
+  const item = sourceOf(entryById[id] || {});
+  return !!v?.v && (v.hash ? !!item.verdict_hash && v.hash !== item.verdict_hash : !!item.stale);
+};
 function demoteStale() {
   Object.entries(verdicts).forEach(([id, v]) => {
     if (!staleVerdict(id, v)) return;
