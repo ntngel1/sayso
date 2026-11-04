@@ -111,6 +111,18 @@ class PinFixture(unittest.TestCase):
         return yaml.safe_load((self.spec / "pins.yaml").read_text()), out.getvalue()
 
 
+class LineKindTests(unittest.TestCase):
+
+    def test_lines_before_first_check_are_setup_and_checks_are_marked(self):
+        lines = ['"S-1-1 возврат" in {', "  storedSale(sale)", "  val result = refund(sale.id)", "  result.assertStatus(OK)",
+                 "  val rows = audit()", '  rows mustBe Seq("true")', "}"]
+
+        self.assertEqual(pin_pack.line_kinds(lines), ["setup", "setup", "setup", "check", "", "check", ""])
+
+    def test_body_without_checks_has_no_setup(self):
+        self.assertEqual(pin_pack.line_kinds(['"S-1-1" in {', "  call()", "}"]), ["", "", ""])
+
+
 class TestSourceTests(unittest.TestCase):
 
     def test_body_ends_at_closing_brace_of_its_level_ignoring_braces_in_strings(self):
@@ -174,6 +186,7 @@ class PinPackTests(PinFixture):
         self.assertTrue(data["pin"])
         self.assertEqual([item["id"] for item in data["items"]], ["S-1-1", "S-1-2"])
         self.assertEqual(data["items"][0]["excerpts"][0]["focus"], [11, 11])
+        self.assertEqual(data["items"][0]["excerpts"][0]["kinds"], ["setup", "setup", "setup", "check", ""])
         self.assertTrue(json.loads((self.pack / "pack.json").read_text())["pin"])
 
 

@@ -175,14 +175,15 @@ class DraftPackTests(DraftFixture):
                          [("f1", "Возврат из админки", ["app/A.kt:2-3", "app/A.kt:5"]), ("f2", "Старые пути", [])])
         self.assertEqual(self.items(files, "claims.json")["S-1-2"]["flow"], "f2")
 
-    def test_decision_lists_options_in_draft_order_with_recommended_marked(self):
+    def test_decision_lists_options_in_draft_order_with_text_and_consequence_apart_and_recommended_marked(self):
         decision = self.items(self.convert(), "decisions.json")["D-1-1"]
 
         self.assertEqual(decision["decision"], "до какого момента можно вернуть.")
         self.assertTrue(decision["blocking"])
-        self.assertEqual(decision["options"], [{"id": "a", "title": "a: до сборки — зависит от кассы"},
-                                               {"id": "b", "title": "b: пять минут — можно вернуть собранный (рекомендовано)"},
-                                               {"id": "c", "title": "c: всегда — касса может отказать"}])
+        self.assertEqual(decision["options"], [{"id": "a", "title": "до сборки", "consequence": "зависит от кассы"},
+                                               {"id": "b", "title": "пять минут", "consequence": "можно вернуть собранный", "mark": "рекомендовано"},
+                                               {"id": "c", "title": "всегда", "consequence": "касса может отказать"}])
+        self.assertNotIn("context", decision)
         self.assertEqual(decision["recommendation"], "b")
         self.assertEqual(decision["raised"], "spec")
         self.assertNotIn("cause", decision)
@@ -199,16 +200,24 @@ class DraftPackTests(DraftFixture):
         self.assertEqual(decision["decision"], "до какого момента можно вернуть. Рекомендации нет.")
         self.assertIsNone(decision["recommendation"])
         self.assertEqual((decision["raised"], decision["cause"], decision["origin"]), ("rebase", "коммит a3c0ed821", "both"))
-        self.assertNotIn("рекомендовано", " ".join(option["title"] for option in decision["options"]))
+        self.assertFalse(any("mark" in option for option in decision["options"]))
 
     def test_implemented_option_is_marked_instead_of_recommended_and_passed_to_pack(self):
         self.write_draft([{**DECISIONS[0], "raised": "implementation", "implemented": "a", "cause": "Refund.scala:142"}], ASSUMPTIONS)
 
         decision = self.items(self.convert(), "decisions.json")["D-1-1"]
 
-        self.assertEqual([option["title"] for option in decision["options"]],
-                         ["a: до сборки — зависит от кассы (реализовано)", "b: пять минут — можно вернуть собранный", "c: всегда — касса может отказать"])
+        self.assertEqual([option.get("mark") for option in decision["options"]], ["реализовано", None, None])
         self.assertEqual((decision["implemented"], decision["raised"], decision["cause"]), ("a", "implementation", "Refund.scala:142"))
+
+    def test_decision_context_is_passed_apart_from_question_and_does_not_change_hash(self):
+        before = self.items(self.convert(), "decisions.json")["D-1-1"]["hash"]
+        self.write_draft([{**DECISIONS[0], "context": "по D-1-0 касса\n уже отменила"}], ASSUMPTIONS)
+
+        decision = self.items(self.convert(), "decisions.json")["D-1-1"]
+
+        self.assertEqual((decision["decision"], decision["context"]), ("до какого момента можно вернуть.", "по D-1-0 касса уже отменила"))
+        self.assertEqual(decision["hash"], before)
 
     def test_assumption_gets_title_probe_and_verification_method(self):
         assumption = self.items(self.convert(), "assumptions.json")["A-1-1"]

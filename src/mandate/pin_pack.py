@@ -10,6 +10,7 @@ import yaml
 from mandate import adapters, approvals, config, draft_pack, rounds
 
 TEST_KEYS = ("module", "suite", "name")
+CHECK_MARKERS = ("mustBe", "must ", "shouldBe", "assert", "verify", "mustEqual", ".loneElement", "mustBe empty")
 
 
 def test_key(test):
@@ -24,6 +25,13 @@ def load_journal(path):
     return yaml.safe_load(Path(path).read_text()) or []
 
 
+def line_kinds(lines):
+    """Строки тела теста: `check` — проверка, `setup` — подготовка до первой проверки, остальное пусто."""
+    checks = [any(marker in line for marker in CHECK_MARKERS) for line in lines]
+    first = checks.index(True) if True in checks else 0
+    return ["check" if check else "setup" if number < first else "" for number, check in enumerate(checks)]
+
+
 def pinned_test(test, source):
     if source is None:
         return {**test_key(test), "found": False}
@@ -31,7 +39,7 @@ def pinned_test(test, source):
     return {**test_key(test), "found": True, "file": source["file"], "line": first, "end": last,
             "truncated": source["truncated"], "body_hash": body_hash(source["lines"]),
             "excerpt": {"ref": f"{source['file']}:{first}-{last}", "path": source["file"], "focus": [first, first],
-                        "lines": [[first + n, text, False] for n, text in enumerate(source["lines"])]}}
+                        "lines": [[first + n, text, False] for n, text in enumerate(source["lines"])], "kinds": line_kinds(source["lines"])}}
 
 
 def merge_journal(journal):

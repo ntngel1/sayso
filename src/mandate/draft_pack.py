@@ -60,11 +60,11 @@ def short_title(text):
     return first[:TITLE_LIMIT].rsplit(" ", 1)[0]
 
 
-def option_title(option, recommendation, implemented=None):
-    title = f"{option.get('id')}: {approvals.flat(option.get('text'))} — {approvals.flat(option.get('consequence'))}"
-    if implemented:
-        return f"{title} (реализовано)" if option.get("id") == implemented else title
-    return f"{title} (рекомендовано)" if option.get("id") == recommendation else title
+def option_item(option, recommendation, implemented=None):
+    """Вариант на карточке: короткий текст, последствие отдельной строкой и пометка реализованного или рекомендованного."""
+    marked, mark = (implemented, "реализовано") if implemented else (recommendation, "рекомендовано")
+    return {"id": option.get("id"), "title": approvals.flat(option.get("text")), "consequence": approvals.flat(option.get("consequence")),
+            **({"mark": mark} if option.get("id") == marked else {})}
 
 
 def test_names(scenario):
@@ -197,7 +197,8 @@ def convert(draft, head, signed=None):
             text += " Рекомендации нет."
         decision_items.append({
             "id": decision["id"], "title": decision.get("title"), "decision": text,
-            "options": [{"id": option.get("id"), "title": option_title(option, decision.get("recommendation"), decision.get("implemented"))} for option in decision.get("options") or []],
+            "options": [option_item(option, decision.get("recommendation"), decision.get("implemented")) for option in decision.get("options") or []],
+            **({"context": approvals.flat(decision["context"])} if decision.get("context") else {}),
             "recommendation": decision.get("recommendation"), "raised": decision.get("raised") or "spec",
             "blocking": bool(decision.get("blocking")),
             **{key: decision[key] for key in ("cause", "origin", "implemented") if decision.get(key)},
