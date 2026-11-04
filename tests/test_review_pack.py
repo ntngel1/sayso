@@ -420,6 +420,20 @@ class ServeTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual((json.loads(data)["pack"], json.loads(data)["verdicts"]), ("pr1", {"c1": {"v": "bad"}}))
 
+    def test_saved_verdict_is_stamped_with_item_hash_and_pack_head_only_when_choice_changes(self):
+        rounds.write_json(self.inputs / "decisions.json", {"head": "abc", "items": [{"id": "D-1", "hash": "111111111111"}]})
+        (self.inputs / "pack.json").write_text(json.dumps({"head": "abc"}))
+        self.call("PUT", "/p/pr1/api/verdicts", {"D-1": {"v": "ok", "choice": "opt0"}})
+        rounds.write_json(self.inputs / "decisions.json", {"head": "def", "items": [{"id": "D-1", "hash": "222222222222"}]})
+
+        self.call("PUT", "/p/pr1/api/verdicts", {"D-1": {"v": "ok", "choice": "opt0", "sent": 1, "reply": {"round": 1, "v": "accept"}}})
+        accepted = json.loads((self.inputs / "verdicts.json").read_text())["D-1"]
+        self.call("PUT", "/p/pr1/api/verdicts", {"D-1": {"v": "bad", "choice": "opt1"}})
+        rechosen = json.loads((self.inputs / "verdicts.json").read_text())["D-1"]
+
+        self.assertEqual((accepted["hash"], accepted["head"], accepted["reply"]["v"]), ("111111111111", "abc", "accept"))
+        self.assertEqual(rechosen["hash"], "222222222222")
+
     def test_unknown_pack_is_not_found(self):
         self.assertEqual(self.call("GET", "/p/nope/")[0], 404)
 

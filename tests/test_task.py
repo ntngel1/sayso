@@ -158,6 +158,54 @@ class TaskPackTests(TaskFixture):
         self.assertEqual(json.loads((self.pack / "pack.json").read_text())["total"], 4)
 
 
+class VerdictHashTests(TaskFixture):
+
+    def test_same_choice_with_longer_history_is_stamped_again(self):
+        old = {"D-1": {"v": "ok", "choice": "opt1", "hash": "aaaaaaaaaaaa", "head": "h1"}}
+        new = {"D-1": {"v": "ok", "choice": "opt1", "history": [{"choice": "opt1", "stale": True}]}}
+
+        self.assertEqual(approvals.stamp(old, new, {"D-1": {"hash": "bbbbbbbbbbbb"}}, "h2")["D-1"]["hash"], "bbbbbbbbbbbb")
+
+    def test_pin_verdict_hash_follows_test_bodies(self):
+        item = self.build_task()["pin:S-1-1"]
+        changed = {**item, "pin": {**item["pin"], "tests": [{**item["pin"]["tests"][0], "body_hash": "000000000000"}, *item["pin"]["tests"][1:]]}}
+
+        self.assertNotEqual(approvals.verdict_hash(item), item["hash"])
+        self.assertNotEqual(approvals.verdict_hash(changed), approvals.verdict_hash(item))
+
+    def test_approve_rejects_stale_verdicts_and_warns_about_unstamped_ones(self):
+        items = self.build_task()
+        decision = approvals.load_draft(self.spec)["decision"][0]
+        rounds.write_json(self.pack / "verdicts.json", {
+            "D-1-1": {"v": "bad", "choice": "opt1", "sent": 1, "reply": {"round": 1, "v": "accept"}, "hash": "000000000000"},
+            "D-1-2": {"v": "ok", "choice": "opt0"},
+            "pin:S-1-1": {"v": "ok", "choice": "ok", "hash": "000000000000"},
+            "S-1-1": {"v": "ok", "choice": "ok", "hash": items["S-1-1"]["hash"]}})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        signed = {entry["id"]: entry for entry in yaml.safe_load((self.spec / "approvals.yaml").read_text())}
+        self.assertEqual(sorted(signed), ["D-1-2", "S-1-1"])
+        self.assertNotEqual(approvals.item_hash("decision", decision), "000000000000")
+        self.assertEqual(yaml.safe_load((self.spec / "pins.yaml").read_text()), [])
+        self.assertIn("Устаревшие вердикты (2): D-1-1 (подписан по прежнему тексту), pin:S-1-1 (подписан по прежнему тексту)", out.getvalue())
+        self.assertIn("Предупреждение: вердикты без хэша пункта, применены как есть (1): D-1-2", out.getvalue())
+
+    def test_page_gives_items_the_hash_their_verdict_is_bound_to(self):
+        items = self.build_task()
+        out = self.pack / "page.html"
+
+        subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
+                        "--out", str(out)], cwd=self.root, capture_output=True, text=True, check=True)
+
+        data = json.loads(out.read_text().split("const DATA = ", 1)[1].split(";\n", 1)[0])
+        shown = {item["id"]: item["claim"]["verdict_hash"] for item in data["items"] if "claim" in item}
+        self.assertEqual(shown["S-1-1"], items["S-1-1"]["hash"])
+        self.assertEqual(shown["pin:S-1-1"], approvals.verdict_hash(items["pin:S-1-1"]))
+        self.assertEqual(data["decisions"][0]["verdict_hash"], data["decisions"][0]["hash"])
+
+
 class CauseExcerptTests(TaskFixture):
 
     SOURCE = "class A {\n  notify()\n  def notify(): Unit = ()\n}\n"

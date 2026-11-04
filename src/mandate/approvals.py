@@ -34,6 +34,40 @@ def item_hash(kind, item):
     return hashlib.sha256(canonical_text(kind, item).encode()).hexdigest()[:HASH_LENGTH]
 
 
+def verdict_hash(item):
+    """Хэш того, что владелец видит и оценивает: текст пункта, у pin-пункта ещё и тела тестов."""
+    tests = (item.get("pin") or {}).get("tests")
+    if tests is None or not item.get("hash"):
+        return item.get("hash")
+    bodies = ",".join(test.get("body_hash") or "-" for test in tests)
+    return hashlib.sha256(f"{item['hash']}|{bodies}".encode()).hexdigest()[:HASH_LENGTH]
+
+
+def stamp(previous, verdicts, packed, head):
+    """Вердикт помечается хэшем пункта, когда владелец меняет оценку, выбор или историю выборов; заметки, ответы и отправка
+    сохраняют прежнюю пометку — принятый ответ на старый текст не делает старый выбор подписью нового."""
+    stamped = {}
+    for item_id, verdict in verdicts.items():
+        old = (previous or {}).get(item_id) or {}
+        kept = {key: old[key] for key in ("hash", "head") if key in old}
+        if not isinstance(verdict, dict):
+            stamped[item_id] = verdict
+        elif old and (old.get("v"), old.get("choice"), len(old.get("history") or [])) == (verdict.get("v"), verdict.get("choice"), len(verdict.get("history") or [])):
+            stamped[item_id] = {**{key: value for key, value in verdict.items() if key not in ("hash", "head")}, **kept}
+        else:
+            current = verdict_hash(packed.get(item_id) or {})
+            rest = {key: value for key, value in verdict.items() if key not in ("hash", "head")}
+            stamped[item_id] = {**rest, **({"hash": current, "head": head} if current else {})}
+    return stamped
+
+
+def verdict_state(verdict, item):
+    """`stale` — оценка дана по прежнему тексту, `legacy` — без пометки хэша (старый пакет), иначе `ok`."""
+    if "hash" not in verdict:
+        return "legacy"
+    return "ok" if verdict["hash"] == verdict_hash(item) else "stale"
+
+
 def alternatives(decision):
     """Варианты кроме рекомендации, в порядке черновика: по этому порядку консоль нумерует alt0, alt1…"""
     return [option for option in decision.get("options") or [] if option.get("id") != decision.get("recommendation")]
@@ -142,7 +176,7 @@ def build(pack, draft, by, previous=(), now=None):
             if not verdict:
                 continue
             current = item_hash(kind, item)
-            if packed.get(item["id"], {}).get("readonly"):
+            if packed.get(item["id"], {}).get("readonly") or verdict_state(verdict, {"hash": current}) == "stale":
                 continue
             if packed.get(item["id"], {}).get("hash") != current:
                 skipped.append(f"{item['id']}: текст в черновике изменился после сборки пакета, пересобери draft-pack")
@@ -175,6 +209,20 @@ def reworked(entries, draft):
             if item.get("implemented") and item.get("id") in chosen and chosen[item["id"]] != item["implemented"]]
 
 
+def verdict_report(pack, draft):
+    """Устаревшие вердикты и вердикты без хэша: первые не применяются, вторые применяются с предупреждением."""
+    verdicts = rounds.read_complete_json(Path(pack) / "verdicts.json") or {}
+    current = {**{item.get("id"): {"hash": item_hash(kind, item)} for kind in DRAFT_FILES for item in draft[kind]},
+               **{item_id: item for item_id, item in packed_items(pack).items() if item_id.startswith(PIN_PREFIX)}}
+    report = {"stale": [], "legacy": []}
+    for item_id, verdict in verdicts.items():
+        if item_id in current and isinstance(verdict, dict) and verdict.get("v") in ("ok", "bad") and not current[item_id].get("readonly"):
+            state = verdict_state(verdict, current[item_id])
+            if state != "ok":
+                report[state].append(item_id)
+    return report
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Подписи владельца по оценкам консоли: approvals.yaml для черновика спеки")
     parser.add_argument("--pack", required=True, help="каталог пакета консоли с verdicts.json; у пакета задачи pin-оценки уходят в pins.yaml")
@@ -198,6 +246,11 @@ def main(argv=None, prog=None):
     out.write_text(yaml.safe_dump(entries, allow_unicode=True, sort_keys=False, width=1000) if entries else "[]\n")
     for line in skipped:
         print(f"Пропущено: {line}")
+    report = verdict_report(args.pack, draft)
+    if report["stale"]:
+        print(f"Устаревшие вердикты ({len(report['stale'])}): {', '.join(f'{item_id} (подписан по прежнему тексту)' for item_id in report['stale'])}")
+    if report["legacy"]:
+        print(f"Предупреждение: вердикты без хэша пункта, применены как есть ({len(report['legacy'])}): {', '.join(report['legacy'])}")
     approved = sum(1 for entry in entries if entry.get("verdict") == "approved" or "chosen" in entry)
     provisional = sum(1 for entry in entries if entry.get("provisional"))
     if not args.replace:

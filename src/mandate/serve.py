@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import urllib.request
 
-from mandate import rounds
+from mandate import approvals, rounds
 
 MARKER_HEADER = "X-Review-Pack"
 MAX_BODY = 2 * 1024 * 1024
@@ -164,7 +164,9 @@ def make_handler(registry, port):
             if not isinstance(verdicts, dict):
                 self.send_json(400, {"error": "ожидается объект"})
                 return
-            rounds.write_json(inputs / "verdicts.json", verdicts)
+            previous = rounds.read_complete_json(inputs / "verdicts.json") or {}
+            head = (rounds.read_complete_json(inputs / "pack.json") or {}).get("head", "")
+            rounds.write_json(inputs / "verdicts.json", approvals.stamp(previous, verdicts, approvals.packed_items(inputs), head))
             self.send_json(200, {"ok": True})
 
         def do_POST(self):

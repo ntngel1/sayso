@@ -677,6 +677,7 @@ async function connect() {
   } catch (err) { state = null; }
   if (!state?.reviewPack) { showNoServer(); return; }
   Object.assign(verdicts, state.verdicts || {});
+  demoteStale();
   server.rounds = state.rounds || [];
   server.pack = state.pack || null;
   await syncOthers();
@@ -688,6 +689,18 @@ async function connect() {
   setInterval(async () => { if (roundInProgress() && await syncRounds()) refreshQueue(); }, 4000);
   setInterval(async () => { if (await syncOthers()) refreshQueue(); }, 10000);
 }
+
+const staleVerdict = (id, v) => !!(v?.v && v.hash && sourceOf(entryById[id] || {}).verdict_hash && v.hash !== sourceOf(entryById[id]).verdict_hash);
+function demoteStale() {
+  Object.entries(verdicts).forEach(([id, v]) => {
+    if (!staleVerdict(id, v)) return;
+    verdicts[id] = { history: [...(v.history || []), { round: v.sent || 0, v: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '', sent: v.sent, reply: v.reply, stale: true }] };
+  });
+}
+const previousChoice = (e, last) => {
+  const index = /^opt(\d+)$/.exec(last.choice || '');
+  return index && e.decision?.options?.[index[1]] ? e.decision.options[index[1]].id : last.choiceText || VLABEL[last.v] || '';
+};
 
 async function syncOthers() {
   try {
@@ -881,6 +894,7 @@ function rechoiceHtml(e, cls) {
   const last = !answerOf(e.id) && lastRechoice(e.id);
   if (!last) return '';
   const next = v.sent ? '' : ' Новая подпись уйдёт в следующую пачку.';
+  if (last.stale) return `<p class="${cls}">Текст пункта изменился после подписи · прежний выбор: ${esc(previousChoice(e, last))}${v.v ? (v.sent ? '' : ' · новый выбор уйдёт в следующую пачку') : ''}</p>`;
   if (last.choice === 'group') return `<p class="${cls}">Групповая подпись снята: сценарий больше не guard, пункт подписан заново.${next}</p>`;
   if (last.reply?.v === 'accept') return `<p class="${cls}">Прошлая оценка: ${esc(last.choiceText || VLABEL[last.v] || '')}${last.sent ? ` (пачка ${last.sent})` : ''}, ответ агента принят, пункт подписан заново.${next}</p>`;
   return `<p class="${cls}">Прошлый выбор: ${esc(last.choiceText || VLABEL[last.v] || '')}${last.sent ? ` (пачка ${last.sent})` : ''}, ответ агента отклонён.${v.sent ? '' : ' Новый выбор уйдёт в следующую пачку.'}</p>`;
@@ -1002,8 +1016,9 @@ function choose(key) {
   }
   if (ungrouped(e)) { rechoose(e.id, o, 0); return; }
   const v = verdicts[e.id], last = lastRechoice(e.id);
-  const resigned = last && (last.choice === 'group' || last.reply?.v === 'accept');
-  if (last && !v.sent && (resigned ? pressed(e, o) : last.choice === key)) undoRechoice(e.id);
+  const resigned = last && (last.choice === 'group' || last.reply?.v === 'accept' || last.stale);
+  if (last?.stale && pressed(e, o)) verdicts[e.id] = { history: v.history };
+  else if (last && !v.sent && (resigned ? pressed(e, o) : last.choice === key)) undoRechoice(e.id);
   else if (pressed(e, o)) { if (last) return; delete verdicts[e.id]; }
   else verdicts[e.id] = { note: v?.note || '', clarify: !!v?.clarify, v: o.v, choice: o.key, choiceText: o.title, ...(last ? { history: v.history } : {}) };
   saveVerdicts();

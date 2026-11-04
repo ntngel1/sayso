@@ -227,6 +227,9 @@ def main(argv=None, prog=None):
     items = build_items(items_of("claims.json"), items_of("assumptions.json"), items_of("mutations.json"), step_files,
                         settings["module_dirs"], args.draft or pin or task)
     decisions = annotate_decisions(items_of("decisions.json"), items, step_files, settings["module_dirs"])
+    for source in [*(entry.get("claim") or entry.get("assumption") or {} for entry in items), *decisions]:
+        if source.get("hash"):
+            source["verdict_hash"] = approvals.verdict_hash(source)
     for entry in [*items, *decisions]:
         tests = ((entry.get("claim") or {}).get("pin") or {}).get("tests")
         code = entry.get("code") or cause_refs(entry.get("cause"), read_file)
