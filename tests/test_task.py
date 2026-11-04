@@ -685,25 +685,25 @@ class DecidedSummaryTests(TaskFixture):
         self.assertEqual(items["D-1-1"]["related"], ["S-1-1"])
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
-    def test_related_block_shows_six_rows_with_choice_and_folds_the_rest(self):
+    def test_related_block_is_one_folded_line_of_decisions_and_opens_into_the_list(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         start = template.index("const idLink")
         source = template[start:template.index("function decidedView", start)] + template[template.index("function relatedHtml"):template.index("\n}\n", template.index("function relatedHtml")) + 3]
         script = f"""const esc = s => String(s ?? ''), richText = esc, titleOf = e => e.title, sourceOf = e => e.claim || e.decision || {{}};
-const entryById = {{ "D-1": {{ title: "Граница", decision: {{ summary: "Возврат до сборки.", chosen_text: "a: до сборки" }} }} }};
+const entryById = {{ "D-1": {{ kind: "decision", title: "Граница", decision: {{ summary: "Возврат до сборки.", chosen_text: "a: до сборки" }} }} }};
 for (let n = 1; n <= 7; n++) entryById["S-" + n] = {{ title: "Сценарий " + n, claim: {{}} }};
 {source}
 const e = {{ claim: {{ related: ["D-1", "S-1", "S-2", "S-3", "S-4", "S-5", "S-6", "S-7", "S-9"] }} }};
-console.log(JSON.stringify([relatedHtml(e), relatedHtml({{ claim: {{}} }})]));"""
+console.log(JSON.stringify([relatedHtml(e), relatedHtml({{ claim: {{}} }}), relatedHtml({{ claim: {{ related: ["S-1", "S-2"] }} }})]));"""
 
-        html, empty = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+        html, empty, scenarios_only = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
         shown, folded = html.split("<details>")
 
-        self.assertIn("Связано с твоими решениями", shown)
+        self.assertTrue(html.startswith('<details class="related"><summary>Связано: D-1 (a) · ещё 7</summary>'))
         self.assertIn('data-ref="D-1">D-1</button> · Возврат до сборки. · <span class="d-chosen">выбрано: a: до сборки</span>', shown)
         self.assertEqual((shown.count("<li>"), folded.count("<li>")), (6, 2))
         self.assertIn("ещё 2", folded)
-        self.assertEqual(empty, "")
+        self.assertEqual((empty, scenarios_only), ("", ""))
 
 
 class ResignDiffTests(TaskFixture):

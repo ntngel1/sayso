@@ -306,6 +306,8 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .decided .d-wait { color: var(--muted); list-style: none; margin-left: -18px; }
 .related { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
 .related .d-chosen { color: var(--muted); }
+.related > summary { cursor: pointer; color: var(--muted); }
+.related[open] > summary { margin-bottom: 6px; }
 .related details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
@@ -635,8 +637,14 @@ function relatedHtml(e) {
   if (!ids.length) return '';
   const row = id => { const x = entryById[id], s = sourceOf(x);
     return `<li>${idLink(id)} · ${richText(s.summary || titleOf(x))}${s.chosen_text ? ` · <span class="d-chosen">выбрано: ${esc(s.chosen_text)}</span>` : ''}</li>`; };
+  const decisions = ids.filter(id => entryById[id].kind === 'decision');
+  if (!decisions.length) return '';
+  const shortId = id => id.replace(/^([SDA])-\d+-/, '$1-');
+  const pick = id => (sourceOf(entryById[id]).chosen_text || '').split(':')[0];
+  const head = decisions.slice(0, 3).map(id => `${shortId(id)}${pick(id) ? ` (${pick(id)})` : ''}`).join(', ');
+  const rest = ids.length - Math.min(decisions.length, 3);
   const more = ids.slice(6);
-  return `<div class="related"><b>Связано с твоими решениями</b><ul>${ids.slice(0, 6).map(row).join('')}</ul>${more.length ? `<details><summary>ещё ${more.length}</summary><ul>${more.map(row).join('')}</ul></details>` : ''}</div>`;
+  return `<details class="related"><summary>Связано: ${esc(head)}${rest ? ` · ещё ${rest}` : ''}</summary><ul>${ids.slice(0, 6).map(row).join('')}</ul>${more.length ? `<details><summary>ещё ${more.length}</summary><ul>${more.map(row).join('')}</ul></details>` : ''}</details>`;
 }
 const TASK = 'task:';
 let taskDraft = '';
