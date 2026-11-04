@@ -2,8 +2,9 @@
 
 - `TEST_PATH` — регулярное выражение путей тестовых файлов;
 - `index(root, base, head=None)` — `{"head", "base", "dirty", "items": [{"file", "spec", "tests": [{"group", "name", "line", "new"}]}]}`;
-- `verdict(log_text)` — `(status, failed, passed)` по логу прогона, status из killed|survived|broken|no-tests;
-  `killers(log_text)` — имена упавших тестов;
+- `verdict(log_text, exit_code=0, module=None)` — `{"status", "failed", "passed"}` по логу прогона и коду завершения,
+  status из killed|survived|broken|no-tests; `incomplete: true` — тесты упали, но прогон оборван до итога;
+  `reason` у broken — почему прогон не дал результата; `killers(log_text)` — имена упавших тестов;
 - `test_source(root, module, suite, name)` — `{"file", "line", "lines", "truncated"}`: файл и тело теста
   в рабочем дереве (не больше 60 строк) или None.
 """

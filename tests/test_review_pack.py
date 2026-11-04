@@ -53,20 +53,54 @@ class MutationVerdictTests(unittest.TestCase):
     def test_failed_test_means_mutation_is_killed(self):
         log = "[info] - should отклоняет место *** FAILED ***\n[info] Tests: succeeded 4, failed 1, canceled 0\n"
 
-        self.assertEqual(tests_index.verdict(log), ("killed", 1, 4))
+        self.assertEqual(tests_index.verdict(log), {"status": "killed", "failed": 1, "passed": 4})
 
     def test_all_passing_tests_mean_mutation_survived(self):
         log = "[info] Tests: succeeded 12, failed 0, canceled 0\n[info] Tests: succeeded 3, failed 0, canceled 0\n"
 
-        self.assertEqual(tests_index.verdict(log), ("survived", 0, 15))
+        self.assertEqual(tests_index.verdict(log), {"status": "survived", "failed": 0, "passed": 15})
 
     def test_compile_error_is_not_counted_as_caught(self):
         log = "[error] /repo/app/Foo.scala:10:5: type mismatch\n[error] (Compile / compileIncremental) Compilation failed\n"
 
-        self.assertEqual(tests_index.verdict(log), ("broken", 0, 0))
+        self.assertEqual(tests_index.verdict(log, 1)["status"], "broken")
 
     def test_missing_test_run_is_reported_separately(self):
-        self.assertEqual(tests_index.verdict("[info] No tests to run for Test / testOnly\n"), ("no-tests", 0, 0))
+        self.assertEqual(tests_index.verdict("[info] No tests to run for Test / testOnly\n")["status"], "no-tests")
+
+    def test_failed_tests_before_server_disconnect_mean_killed_but_incomplete(self):
+        log = ("[info] No tests to run for common / Test / testOnly\n"
+               "[info] - should S-1 возвращает бар *** FAILED *** (27 milliseconds)\n"
+               "[info] - should S-2 отменяет заказ (12 milliseconds)\n"
+               "[info] - should S-3 оставляет флоу *** FAILED *** (11 milliseconds)\n"
+               "[error] sbt server disconnected\n")
+
+        self.assertEqual(tests_index.verdict(log, 1, "front-api"),
+                         {"status": "killed", "failed": 2, "passed": 1, "incomplete": True})
+
+    def test_server_disconnect_without_failures_is_broken_not_no_tests(self):
+        log = "[info] No tests to run for common / Test / testOnly\n[info] - should S-2 отменяет заказ\n[error] sbt server disconnected\n"
+
+        self.assertEqual(tests_index.verdict(log, 1, "front-api"),
+                         {"status": "broken", "failed": 0, "passed": 0, "reason": "sbt server disconnected"})
+
+    def test_nonzero_exit_without_summary_is_broken(self):
+        log = "[info] No tests to run for common / Test / testOnly\n"
+
+        self.assertEqual(tests_index.verdict(log, 137, "front-api")["reason"], "код завершения 137")
+
+    def test_no_tests_only_when_planned_module_has_none(self):
+        log = "[info] No tests to run for common / Test / testOnly\n[info] No tests to run for front-api / Test / testOnly\n"
+
+        self.assertEqual(tests_index.verdict(log, 0, "front-api")["status"], "no-tests")
+
+    def test_zero_tests_in_summary_mean_no_tests(self):
+        self.assertEqual(tests_index.verdict("[info] Tests: succeeded 0, failed 0, canceled 0\n")["status"], "no-tests")
+
+    def test_incomplete_and_broken_runs_are_described_in_output(self):
+        self.assertEqual(mutations.describe({"status": "killed", "incomplete": True}), "killed, прогон оборван")
+        self.assertEqual(mutations.describe({"status": "broken", "reason": "sbt server disconnected"}),
+                         "broken: sbt server disconnected")
 
 
 class MutationApplyTests(unittest.TestCase):

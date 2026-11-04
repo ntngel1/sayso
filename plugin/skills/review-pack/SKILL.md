@@ -69,13 +69,18 @@ mandate tests-index --base <база> --out local/review-pack/<тема>/tests.j
 
 `module` и `tests` подставляются в `test_command` конфига вместо `{module}` и `{tests}` (тесты — через пробел).
 
+Если у изменения есть журнал исполнителя, начни план с его `mutation`: `mandate mutations-plan --journal <журнал>
+--out <план> --commits <sha,sha> --repo <worktree>` сливает одинаковые правки и отбрасывает те, чей `old` в файле не ровно один.
+
 ```bash
 mandate mutations --mutations local/review-pack/<тема>/mutations-plan.json
 ```
 
 Скрипт берёт блокировку (`lock_file` конфига), копирует рабочее дерево во временный worktree, один раз
 выполняет `compile_command`, если он задан, ломает по одному правилу и возвращает итог: `killed` — тесты поймали, `survived` — правило не защищено,
-`broken`/`no-tests` — мутация некорректна, исправь её. `claims` — id утверждений, которые
+`no-tests` или `broken` с ошибкой компиляции — мутация некорректна, исправь её; `broken` с другой
+`reason` (`sbt server disconnected`, код завершения) — сбой прогона, повтори мутацию; `killed` с `incomplete: true` —
+тесты упали, но прогон оборван до итога. `claims` — id утверждений, которые
 мутация проверяет: по ним страница кладёт результат в карточку утверждения, без них мутация
 идёт отдельным пунктом. Скопируй `mutations.json` из каталога
 прогона (`runs_dir` конфига) в каталог результатов. Что нужно интеграционным тестам — `integration_note` конфига.

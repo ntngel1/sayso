@@ -105,6 +105,14 @@ def run_step(root, run_dir, name, command, timeout):
     return step
 
 
+def describe(result):
+    if result.get("incomplete"):
+        return f"{result['status']}, прогон оборван"
+    if result.get("reason"):
+        return f"{result['status']}: {result['reason']}"
+    return result["status"]
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Ломает по одному правилу в коде и проверяет, что тесты это замечают")
     parser.add_argument("--mutations", required=True, help="JSON со списком мутаций (формат — в SKILL.md review-pack)")
@@ -148,8 +156,7 @@ def main(argv=None, prog=None):
                 finally:
                     (worktree / mutation["file"]).write_text(original)
                 log_text = Path(step["log"]).read_text(errors="replace")
-                status, failed, passed = adapter.verdict(log_text)
-                results.append({**mutation, "status": status, "failed": failed, "passed": passed,
+                results.append({**mutation, **adapter.verdict(log_text, step["exit_code"], mutation["module"]),
                                 "killers": adapter.killers(log_text)[:8]})
                 (run_dir / "mutations.json").write_text(json.dumps({"head": head, "dirty": dirty, "items": results}, ensure_ascii=False, indent=1))
                 if step["exit_code"] in (124, 130):
@@ -159,7 +166,7 @@ def main(argv=None, prog=None):
                 run_step(worktree, run_dir, "cleanup", settings["cleanup_command"], 120)
             git(root, "worktree", "remove", "--force", str(worktree))
     for result in results:
-        print(f"{result['id']}: {result['status']} (упало {result['failed']}, прошло {result['passed']}) — {result['claim']}")
+        print(f"{result['id']}: {describe(result)} (упало {result['failed']}, прошло {result['passed']}) — {result['claim']}")
     survived = [result for result in results if result["status"] != "killed"]
     print(f"Мутаций: {len(results)}, пойманы тестами: {len(results) - len(survived)}. Результат: {run_dir / 'mutations.json'}")
     return 1 if survived else 0

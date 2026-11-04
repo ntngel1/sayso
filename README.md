@@ -34,7 +34,8 @@ mandate --help
 | `mandate page --inputs <пакет> --title … --out page.html` | сборка страницы |
 | `mandate serve --inputs <пакет>` | общий сервер проверок на `127.0.0.1:8765` |
 | `mandate rounds pending\|release\|check …` | пачки замечаний |
-| `mandate mutations --mutations plan.json [--head <sha>]` | мутационная проверка |
+| `mandate mutations --mutations plan.json [--head <sha>]` | мутационная проверка: `killed` с `incomplete: true` — тесты упали, но прогон оборван до итога; `broken` с `reason` — прогон не дал результата (ошибка компиляции, `sbt server disconnected`, код завершения); `no-tests` — сьют не найден в модуле плана или в итоге 0 тестов |
+| `mandate mutations-plan --journal <журнал> --out plan.json [--commits sha,sha] [--repo <worktree>]` | план мутаций из `mutation` журнала исполнителя: фильтр по коммитам (префикс sha), слияние одинаковых правок с общими `claims` и сьютами, `if (true\|false) {` → `if (!(<условие>)) {`; с `--repo` правка, чей `old` встречается в файле не ровно один раз, в план не попадает и печатается списком |
 | `mandate draft-pack --draft <черновик> --out <пакет> --head <sha> [--unsigned]` | черновик спеки в пакет консоли для подписи; `--unsigned` — только пункты без действующей подписи |
 | `mandate approve --pack <пакет> --draft <черновик> --by <имя> [--replace]` | подписи по оценкам консоли в `approvals.yaml` черновика: сливает с прежними, `--replace` — перезапись |
 | `mandate pin-pack --spec <спека> --journal <журнал> --repo <worktree> --out <пакет> --head <sha> --title …` | журнал исполнителя в пакет консоли: сценарий, тело теста, красный прогон, мутация |

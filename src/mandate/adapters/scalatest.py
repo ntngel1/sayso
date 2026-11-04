@@ -8,6 +8,8 @@ HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
 SPEC_CLASS = re.compile(r"^\s*(?:final\s+)?class\s+(\w+)", re.M)
 SUCCEEDED = re.compile(r"Tests: succeeded (\d+), failed (\d+)")
 FAILED_TEST = re.compile(r"^\[info\] - (?:should |must )?(.+?) \*\*\* FAILED \*\*\*", re.M)
+PASSED_TEST = re.compile(r"^\[info\] - (?!.*(?:\*\*\* FAILED \*\*\*|\(pending\)|!!! IGNORED|!!! CANCELED)).+$", re.M)
+DISCONNECTED = "sbt server disconnected"
 COMPILE_ERROR = re.compile(r"Compilation failed|^\[error\] .+\.scala:\d+:\d+", re.M)
 
 
@@ -67,16 +69,28 @@ def index(root, base, head=None):
     return {"head": head_sha, "base": base, "dirty": dirty, "items": items}
 
 
-def verdict(log_text):
+def verdict(log_text, exit_code=0, module=None):
     counts = [(int(ok), int(failed)) for ok, failed in SUCCEEDED.findall(log_text)]
-    failed = sum(failed for _, failed in counts)
+    passed, failed = sum(ok for ok, _ in counts), sum(failed for _, failed in counts)
     if failed:
-        return "killed", failed, sum(ok for ok, _ in counts)
+        return {"status": "killed", "failed": failed, "passed": passed}
+    if counts:
+        return {"status": "survived" if passed else "no-tests", "failed": 0, "passed": passed}
+    failed_lines = FAILED_TEST.findall(log_text)
+    if failed_lines:
+        return {"status": "killed", "failed": len(failed_lines), "passed": len(PASSED_TEST.findall(log_text)),
+                "incomplete": True}
     if COMPILE_ERROR.search(log_text):
-        return "broken", 0, 0
-    if not counts:
-        return "no-tests", 0, 0
-    return "survived", 0, sum(ok for ok, _ in counts)
+        return {"status": "broken", "failed": 0, "passed": 0, "reason": "ошибка компиляции"}
+    if re.search(rf"^\[info\] No tests to run for {re.escape(module) + ' / ' if module else ''}", log_text, re.M):
+        return {"status": "no-tests", "failed": 0, "passed": 0}
+    if DISCONNECTED in log_text:
+        reason = DISCONNECTED
+    elif exit_code:
+        reason = f"код завершения {exit_code}"
+    else:
+        reason = "нет итоговой строки тестов"
+    return {"status": "broken", "failed": 0, "passed": 0, "reason": reason}
 
 
 def killers(log_text):
