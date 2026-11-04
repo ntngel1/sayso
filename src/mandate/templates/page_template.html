@@ -136,6 +136,7 @@ button { font: inherit; color: inherit; }
 .f-segs i.wait { background: var(--muted); }
 .t-row.ans { color: var(--accent); }
 p.resign { color: var(--accent); font-weight: 600; }
+.resign-status { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; color: var(--accent); }
 .c-dot.ans i { background: var(--accent); }
 
 .no-server { max-width: 640px; margin: 15vh auto 0; padding-inline: max(20px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 12px; }
@@ -401,7 +402,7 @@ const EVIDENCE = { 'route-test': 'Покрыто route-тестом', 'unit-test
 const STATUS = { confirmed: 'Подтверждено данными', contradicted: 'Опровергнуто данными', unverified: 'Не проверено' };
 const MSTATUS = { killed: 'Мутацию поймали тесты', survived: 'Мутация выжила', broken: 'Мутация не скомпилировалась', 'no-tests': 'Тесты мутации не запустились' };
 const SOURCE = { agent: 'решил агент', docs: 'записано в docs, автор неясен', owner: 'решил ты' };
-const VLABEL = { ok: '✓', bad: 'ошибка', ask: 'вопрос', answer: 'ответ', wait: 'в пачке', resign: 'ждёт подписи' };
+const VLABEL = { ok: '✓', bad: 'ошибка', ask: 'вопрос', answer: 'ответ', wait: 'в пачке', resign: 'подпиши заново' };
 const ASTATUS = { fixed: 'Исправлено', answered: 'Ответ', disagree: 'Агент не согласен', 'needs-owner': 'Нужно твоё решение' };
 
 const flows = DATA.flows;
@@ -528,11 +529,11 @@ const VERDICT_CHOICES = [
 ];
 function optionsOf(e) {
   if (e.kind === 'guards') return [{ key: 'group', v: 'ok', title: 'Текущее поведение сохраняется' }];
+  if (awaitsSign(e.id)) return e.kind === 'decision' ? decisionChoices(e) : VERDICT_CHOICES;
   if (answerOf(e.id)) return [
     { key: 'accept', v: 'ok', title: 'Принять ответ' },
     { key: 'reject', v: 'bad', title: 'Не так — ещё раз' },
-    ...(canRechoose(e) ? decisionChoices(e).filter(o => o.key !== 'ask') : []),
-    ...(acceptedUnsigned(e) ? VERDICT_CHOICES : [])
+    ...(canRechoose(e) ? decisionChoices(e).filter(o => o.key !== 'ask') : [])
   ];
   return e.kind === 'decision' ? decisionChoices(e) : VERDICT_CHOICES;
 }
@@ -878,8 +879,6 @@ function threadHtml(e) {
 
 function rechoiceHtml(e, cls) {
   const v = verdicts[e.id];
-  if (acceptedUnsigned(e)) return `<p class="${cls} resign">Ответ принят, текст пункта обновлён — подпиши заново. Прошлая оценка: ${esc(v.choiceText || VLABEL[v.v] || '')}${v.sent ? ` (пачка ${v.sent})` : ''}.</p>`;
-  if (ungrouped(e)) return `<p class="${cls} resign">Групповая подпись снята: сценарий больше не guard — подпиши заново.</p>`;
   if (canRechoose(e)) return `<p class="${cls}">Прошлый выбор: ${esc(v.choiceText || VLABEL[v.v] || '')}${v.sent ? ` (пачка ${v.sent})` : ''}, ответ агента отклонён. Выбери вариант заново или опиши, что не так в ответе.</p>`;
   const last = !answerOf(e.id) && lastRechoice(e.id);
   if (!last) return '';
@@ -887,6 +886,15 @@ function rechoiceHtml(e, cls) {
   if (last.choice === 'group') return `<p class="${cls}">Групповая подпись снята: сценарий больше не guard, пункт подписан заново.${next}</p>`;
   if (last.reply?.v === 'accept') return `<p class="${cls}">Прошлая оценка: ${esc(last.choiceText || VLABEL[last.v] || '')}${last.sent ? ` (пачка ${last.sent})` : ''}, ответ агента принят, пункт подписан заново.${next}</p>`;
   return `<p class="${cls}">Прошлый выбор: ${esc(last.choiceText || VLABEL[last.v] || '')}${last.sent ? ` (пачка ${last.sent})` : ''}, ответ агента отклонён.${v.sent ? '' : ' Новый выбор уйдёт в следующую пачку.'}</p>`;
+}
+
+function resignHtml(e, cls) {
+  if (!awaitsSign(e.id)) return '';
+  const v = verdicts[e.id];
+  const status = acceptedUnsigned(e)
+    ? `<span>✓ Ответ принят · текст пункта обновлён · прошлая оценка: ${esc(v.choiceText || VLABEL[v.v] || '')}${v.sent ? ` (пачка ${v.sent})` : ''}</span><button type="button" class="linkish" data-unaccept="${esc(e.id)}">отменить</button>`
+    : '<span>Групповая подпись снята: сценарий больше не guard</span>';
+  return `<div class="${cls} resign-status">${status}</div><p class="${cls} resign">Подпиши обновлённый текст:</p>`;
 }
 
 function noteHtml(e) {
@@ -914,7 +922,7 @@ function focusBar(visible) {
   const inGroup = !e ? [] : e.group === GUARD_GROUP ? sortedGuards() : visible.filter(x => x.group === e.group);
   const pos = inGroup.findIndex(x => x.id === currentId) + 1;
   const segs = inGroup.length <= 40
-    ? `<div class="f-segs" aria-label="Прогресс группы">${inGroup.map(x => `<i class="${x.id === currentId ? 'cur' : markOf(x.id) || ''}"></i>`).join('')}</div>`
+    ? `<div class="f-segs" aria-label="Прогресс группы">${inGroup.map(x => `<i class="${x.id === currentId ? 'cur' : markOf(x.id) || ''}"${markOf(x.id) === 'resign' ? ` title="${esc(x.id)}: подпиши заново"` : ''}></i>`).join('')}</div>`
     : `<div class="f-segs bar" aria-label="Прогресс группы"><b style="width:${100 * inGroup.filter(x => reviewed(x.id)).length / Math.max(inGroup.length, 1)}%"></b></div>`;
   const label = !e ? '' : e.group === GUARD_GROUP ? `Что не ломаем · подписано ${guards.filter(g => reviewed(g.id)).length} из ${guards.length}` : e.group === 0 ? `Ответ ${pos} из ${inGroup.length}` : e.base === 0 ? `Решение ${pos} из ${inGroup.length}` : `${GROUPS[e.group].name} · ${pos} из ${inGroup.length}`;
   $('bar').innerHTML = `${backHtml('focus')}<button type="button" class="f-search" data-palette><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Найти пункт <span class="k">⌘K</span></button>
@@ -944,6 +952,7 @@ function focusDetail(e) {
     ${rechoiceHtml(e, 'f-desc')}
     ${shown ? `<div class="f-code"><pre class="code">${codeLines(shown) || ''}</pre>
       <div class="f-code-links"><a href="${esc(codeHref(shown.ref))}" target="_blank" rel="noopener">${esc(refLabel(shown.ref).file + refLabel(shown.ref).line)}</a>${others.length ? ` · ещё: ${others.join(', ')}` : ''}</div></div>` : ''}
+    ${resignHtml(e, 'f-desc')}
     <div class="f-options ${optionsOf(e).length === 3 ? 'three' : ''}" role="group" aria-label="Ответ">${optionButtons(e, 'f-opt', (o, n) => `<span class="k">${n}</span><span>${esc(o.title)}</span>`)}</div>
     ${noteHtml(e)}`;
   $('foot').innerHTML = `<span>← <span class="k">k</span> предыдущее</span><span>${DATA.draft ? `<span class="k">n</span> комментарий${canClarify(e.id) ? ' · <span class="k">u</span> уточнить у продукта' : ''} · <span class="k">⌘↵</span> из поля — дальше` : needsNote(e) ? '<span class="k">⌘↵</span> — сохранить и дальше' : 'после выбора — сразу следующее'}</span><span>следующее <span class="k">j</span> →</span>`;
@@ -988,9 +997,10 @@ function termDetail(e) {
     ${threadHtml(e)}
     ${rechoiceHtml(e, 't-desc')}
     ${boxes}
-    <div class="t-options" role="group" aria-label="Ответ"><div class="t-q">${answerOf(e.id) ? 'ответ принят?' : e.kind === 'decision' ? 'как должно быть?' : 'верно?'}</div>${optionButtons(e, 't-opt', (o, n) => `[${n}] ${esc(o.title.toLowerCase())}`)}</div>
+    ${resignHtml(e, 't-desc')}
+    <div class="t-options" role="group" aria-label="Ответ">${awaitsSign(e.id) ? '' : `<div class="t-q">${answerOf(e.id) ? 'ответ принят?' : e.kind === 'decision' ? 'как должно быть?' : 'верно?'}</div>`}${optionButtons(e, 't-opt', (o, n) => `[${n}] ${esc(o.title.toLowerCase())}`)}</div>
     ${noteHtml(e)}`;
-  $('foot').innerHTML = `<span><b>j/k</b> пункт</span><span><b>1-${optionsOf(e).length}</b> ответ</span><span><b>n</b> ${DATA.draft ? 'комментарий' : 'замечание'}</span>${canClarify(e.id) ? '<span><b>u</b> уточнить у продукта</span>' : ''}<span><b>/</b> поиск</span><span><b>f</b> фильтр</span><span><b>s</b> отправить агенту</span>`;
+  $('foot').innerHTML = `<span><b>j/k</b> пункт</span><span><b>1-${optionsOf(e).length}</b> ответ</span><span><b>n</b> ${DATA.draft ? 'комментарий' : 'замечание'}</span>${canClarify(e.id) ? '<span><b>u</b> уточнить у продукта</span>' : ''}<span><b>/</b> поиск</span><span><b>f</b> фильтр</span><span><b>s</b> отправить агенту</span>${entries.some(x => awaitsSign(x.id)) ? '<span><b>*</b> подпиши заново</span>' : ''}`;
 }
 
 /* B: код в центре — по макету «Код в центре» */
@@ -1005,7 +1015,7 @@ function codeNav(visible) {
   $('nav').innerHTML = visible.map(e => {
     const v = markOf(e.id);
     const cls = e.id === currentId ? 'current' : v === 'answer' || v === 'resign' ? 'ans' : v ? 'done' : e.base === 0 || e.tier <= 1 ? 'hot' : '';
-    return `<button type="button" class="c-dot ${cls}" data-item="${esc(e.id)}" title="${esc(e.id)}: ${esc(titleOf(e))}" aria-label="${esc(e.id)}"><i></i></button>`;
+    return `<button type="button" class="c-dot ${cls}" data-item="${esc(e.id)}" title="${esc(e.id)}: ${esc(titleOf(e))}${v === 'resign' ? ' · подпиши заново' : ''}" aria-label="${esc(e.id)}${v === 'resign' ? ', подпиши заново' : ''}"><i></i></button>`;
   }).join('');
 }
 
@@ -1031,6 +1041,7 @@ function codeDetail(e) {
       ${scenarioFactsHtml(e, 'c-desc', richText)}
       ${threadHtml(e)}
       ${rechoiceHtml(e, 'c-desc')}
+      ${resignHtml(e, 'c-desc')}
       <div class="c-options" role="group" aria-label="Ответ">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${esc(o.title)}`)}</div>
       ${noteHtml(e)}
     </div>
@@ -1083,6 +1094,12 @@ function choose(key) {
   if (verdicts[e.id]?.v === 'ok') { nextUnreviewed(); return; }
   refreshQueue();
   if (verdicts[e.id]) $('note')?.focus();
+}
+
+function unaccept(id) {
+  delete verdicts[id].reply;
+  saveVerdicts();
+  refreshQueue();
 }
 
 function rechoose(id, o, round) {
@@ -1196,6 +1213,7 @@ document.addEventListener('click', e => {
   if (hit('[data-dclose]')) { closeDispatch(); return; }
   if ((el = hit('[data-setmode]'))) { if (el.dataset.setmode !== mode) setMode(el.dataset.setmode); return; }
   if ((el = hit('[data-choose]'))) { choose(el.dataset.choose); return; }
+  if ((el = hit('[data-unaccept]'))) { unaccept(el.dataset.unaccept); return; }
   if ((el = hit('[data-codetab]'))) { codeTab = Number(el.dataset.codetab); refreshQueue(); return; }
   if ((el = hit('[data-ref]'))) { openEntry(el.dataset.ref); return; }
   if ((el = hit('[data-item]'))) { selectEntry(el.dataset.item); return; }
