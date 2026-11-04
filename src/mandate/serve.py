@@ -166,8 +166,12 @@ def make_handler(registry, port):
                 return
             previous = rounds.read_complete_json(inputs / "verdicts.json") or {}
             head = (rounds.read_complete_json(inputs / "pack.json") or {}).get("head", "")
-            rounds.write_json(inputs / "verdicts.json", approvals.stamp(previous, verdicts, approvals.packed_items(inputs), head))
-            self.send_json(200, {"ok": True})
+            stamped = approvals.stamp(previous, verdicts, approvals.packed_items(inputs), head)
+            questions = approvals.send_questions(inputs, stamped, head)
+            rounds.write_json(inputs / "verdicts.json", stamped)
+            for item_id, number in questions.items():
+                print(f"{name}: вопрос {item_id}, раунд {number}", flush=True)
+            self.send_json(200, {"ok": True, "questions": questions})
 
         def do_POST(self):
             if not self.trusted():

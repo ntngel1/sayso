@@ -47,18 +47,24 @@ def load_rounds(inputs):
     return sorted(rounds, key=lambda item: item["round"])
 
 
+def open_rounds(inputs):
+    return [item for item in load_rounds(inputs) if item["response"] is None]
+
+
 def pending_round(inputs):
-    return next((item for item in load_rounds(inputs) if item["response"] is None), None)
+    """Пачка замечаний без ответа; вопросы с карточек — отдельные раунды и пачку не держат."""
+    return next((item for item in open_rounds(inputs) if item["request"].get("kind") != "question"), None)
 
 
-def create_round(inputs, items, head, confirmed=None):
-    if pending_round(inputs):
+def create_round(inputs, items, head, confirmed=None, kind=None):
+    """`kind: question` — вопрос с карточки: уходит сразу отдельным раундом, даже если пачка или другие вопросы ещё без ответа."""
+    if kind != "question" and pending_round(inputs):
         raise ValueError("предыдущая пачка ещё без ответа")
     if not items and not confirmed:
         raise ValueError("пачка пустая")
     number = max((item["round"] for item in load_rounds(inputs)), default=0) + 1
     request = {"round": number, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-               "head": head, "items": items, "confirmed": confirmed or []}
+               "head": head, "items": items, "confirmed": confirmed or [], **({"kind": kind} if kind else {})}
     write_json(rounds_dir(inputs) / f"{number}-request.json", request)
     return number
 
@@ -126,10 +132,12 @@ def main(argv=None, prog=None):
         deadline = time.monotonic() + args.wait
         reported = None
         while True:
-            found = pending_round(args.inputs)
-            if found and claim_round(args.inputs, found["round"], args.by or f"pid {os.getppid()}"):
-                print(rounds_dir(args.inputs) / f"{found['round']}-request.json")
+            waiting = open_rounds(args.inputs)
+            taken = next((item for item in waiting if claim_round(args.inputs, item["round"], args.by or f"pid {os.getppid()}")), None)
+            if taken:
+                print(rounds_dir(args.inputs) / f"{taken['round']}-request.json")
                 return 0
+            found = waiting[0] if waiting else None
             if found and reported != found["round"]:
                 claim = found["claim"] or {}
                 print(f"Пачку {found['round']} уже разбирает {claim.get('by', 'другая сессия')} с {claim.get('claimed_at', '?')}; "

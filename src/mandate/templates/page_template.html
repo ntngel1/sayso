@@ -274,6 +274,9 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .c-title-small { margin: -6px 0 0; font-size: 12.5px; color: var(--muted); }
 .c-flowpos { color: var(--ink); }
 .c-sep { margin: 0; font-size: 20px; line-height: 1.4; }
+.c-dot.unread i { background: var(--accent); box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--accent); }
+.unread-link { color: var(--accent) !important; font-weight: 600; }
+.thread-hint { font-size: 12.5px; color: var(--muted); }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -333,7 +336,13 @@ const store = {
 const verdicts = {};
 const server = { rounds: [], saveTimer: null, pack: null, others: 0 };
 const api = (method, path, body) => fetch(path, { method, headers: { 'X-Review-Pack': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-const pushVerdicts = () => api('PUT', 'api/verdicts', verdicts).catch(() => {});
+const pushVerdicts = () => api('PUT', 'api/verdicts', verdicts).then(response => response.json()).then(async data => {
+  const sent = Object.entries(data?.questions || {});
+  if (!sent.length) return;
+  sent.forEach(([id, round]) => { if (verdicts[id]) { verdicts[id].sent = round; delete verdicts[id].ask_now; } });
+  await syncRounds();
+  refreshQueue();
+}).catch(() => {});
 const saveVerdicts = () => { clearTimeout(server.saveTimer); server.saveTimer = setTimeout(pushVerdicts, 300); };
 
 const TASK_GROUPS = [
@@ -404,6 +413,15 @@ const answerOf = id => {
 const waitingRound = id => { const r = latestRoundWith(id); return r && !r.response ? r.round : null; };
 const replyOf = id => { const a = answerOf(id), reply = verdicts[id]?.reply; return a && reply?.round === a.round ? reply : null; };
 const answerPending = id => !!answerOf(id) && !replyOf(id);
+const readAnswers = new Set(store.get('read') || []);
+const answerKey = id => { const answer = answerOf(id); return answer ? `${id}:${answer.round}` : null; };
+const unreadAnswer = id => !!answerKey(id) && !readAnswers.has(answerKey(id));
+function markRead(id) {
+  const key = answerKey(id);
+  if (!key || readAnswers.has(key)) return;
+  readAnswers.add(key);
+  store.set('read', [...readAnswers]);
+}
 const canRechoose = e => e.kind === 'decision' && replyOf(e.id)?.v === 'reject';
 const REPLY_KEYS = ['accept', 'reject'];
 const acceptedUnsigned = e => (draftMode(e) || pinMode(e)) && e.kind !== 'decision' && ['ask', 'bad'].includes(vOf(e.id)) && replyOf(e.id)?.v === 'accept';
@@ -600,9 +618,17 @@ const draftItems = () => entries.filter(e => {
   const v = verdicts[e.id];
   if (!v) return false;
   if (answerOf(e.id)) { const reply = replyOf(e.id); return reply?.v === 'reject' && !reply.sent; }
-  return (v.v === 'bad' || v.v === 'ask') && !v.sent && !waitingRound(e.id);
+  return v.v === 'bad' && !v.sent && !waitingRound(e.id);
 });
-const roundInProgress = () => server.rounds.find(r => !r.response);
+function askNow(id) {
+  const v = verdicts[id];
+  if (v?.v !== 'ask' || v.sent || !(v.note || '').trim()) return false;
+  v.ask_now = true;
+  clearTimeout(server.saveTimer);
+  pushVerdicts();
+  return true;
+}
+const roundInProgress = () => server.rounds.find(r => !r.response && r.request.kind !== 'question');
 
 const pickedOption = choice => /^(alt|opt)/.test(choice || '');
 const confirmedItems = () => entries.filter(e => vOf(e.id) === 'ok' && !verdicts[e.id].sent && !answerOf(e.id) && !waitingRound(e.id));
@@ -721,7 +747,7 @@ async function connect() {
   renderQueueShell();
   refreshQueue();
   scrollCurrentIntoView();
-  setInterval(async () => { if (roundInProgress() && await syncRounds()) refreshQueue(); }, 4000);
+  setInterval(async () => { if (server.rounds.some(r => !r.response) && await syncRounds()) refreshQueue(); }, 4000);
   setInterval(async () => { if (await syncOthers()) refreshQueue(); }, 10000);
 }
 
@@ -774,6 +800,7 @@ function refreshQueue() {
     currentId = (visible.find(e => !reviewed(e.id)) || visible[0]).id;
     store.set('current', currentId);
   }
+  if (entryById[currentId]) markRead(currentId);
   codeBar(visible);
   codeNav(visible);
   if (isSep(currentId)) { separatorDetail(currentId.slice(SEP.length), visible); return; }
@@ -929,14 +956,15 @@ function threadHtml(e) {
   const rounds = server.rounds.filter(r => r.request.items.some(i => i.id === e.id));
   if (!rounds.length) return '';
   const diffHtml = text => `<pre class="code diffview">${String(text).split('\n').map(l => `<span class="${l.startsWith('@@') ? 'h' : l.startsWith('+') ? 'a' : l.startsWith('-') ? 'd' : ''}">${esc(l) || ' '}</span>`).join('')}</pre>`;
+  const hint = rounds.length >= 3 ? '<p class="c-desc thread-hint">Третий обмен по пункту: дальше — замечание пачкой или развилка.</p>' : '';
   return `<div class="thread">${rounds.map(r => {
     const asked = r.request.items.find(i => i.id === e.id);
     const what = asked.followup_of ? 'Не так' : pickedOption(asked.choice) ? `Как должно быть: ${asked.choiceText}` : asked.choice === 'own' ? 'Своё решение' : VLABEL[asked.verdict] || '';
     const answer = r.response?.items?.find(i => i.id === e.id);
-    return `<div class="msg you"><span class="who">Ты · пачка ${r.round}</span><span>${esc([what, asked.note].filter(Boolean).join(' — '))}</span></div>
+    return `<div class="msg you"><span class="who">Ты · ${r.request.kind === 'question' ? 'вопрос' : `пачка ${r.round}`}</span><span>${esc([what, asked.note].filter(Boolean).join(' — '))}</span></div>
       ${answer ? `<div class="msg agent ${answer.status}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}${answer.commits?.length ? ` · <span class="mono">${answer.commits.map(c => esc(String(c).slice(0, 9))).join(', ')}</span>` : ''}</span><span class="txt">${esc(answer.text)}</span>${answer.diff ? diffHtml(answer.diff) : ''}</div>`
-        : r.response ? '' : '<div class="msg agent wait"><span class="who">Агент</span><span>разбирает пачку…</span></div>'}`;
-  }).join('')}</div>`;
+        : r.response ? '' : `<div class="msg agent wait"><span class="who">Агент</span><span>${r.request.kind === 'question' ? 'вопрос отправлен, ждёт ответа…' : 'разбирает пачку…'}</span></div>`}`;
+  }).join('')}${hint}</div>`;
 }
 
 function rechoiceHtml(e, cls) {
@@ -967,7 +995,10 @@ function noteHtml(e) {
     return `<div class="note-box"><label for="note">Что не так в ответе</label><textarea id="note" class="bad" data-note-reply="${esc(e.id)}" placeholder="Уйдёт в следующую пачку">${esc(reply.note || '')}</textarea></div>`;
   }
   const v = verdicts[e.id] || {};
+  if (v.v === 'ask' && v.sent) return '';
   if (draftMode(e) ? !v.v : v.v !== 'bad' && v.v !== 'ask') return '';
+  if (v.v === 'ask') return `<div class="note-box"><label for="note">Вопрос агенту — уйдёт сразу, без пачки</label><textarea id="note" class="ask" data-note="${esc(e.id)}" placeholder="Что непонятно">${esc(v.note || '')}</textarea>
+    <span><button type="button" class="c-send" data-ask-send="${esc(e.id)}">Спросить агента</button> <span class="hint"><span class="k">⌘↵</span></span></span></div>`;
   const label = v.choice === 'own' ? 'Как должно быть' : v.v === 'ask' ? 'Вопрос агенту' : !draftMode(e) ? (e.kind === 'decision' ? 'Уточнение' : pinMode(e) ? 'Чем тест не про это' : 'Что не так')
     : provisional(e.id) ? 'Вопрос продукту' : 'Комментарий к подписи (необязательно)';
   const placeholder = v.v === 'ok' ? 'Уйдёт в approvals.yaml вместе с подписью; исполнитель обязан его учесть' : 'Попадёт в замечания агенту';
@@ -980,14 +1011,14 @@ const needsNote = e => answerOf(e.id) ? replyOf(e.id)?.v === 'reject' : ['bad', 
 function codeBar(visible) {
   const c = counts();
   $('bar').innerHTML = `${taskHeadHtml()}${backHtml()}<b>${esc(PAGE_TITLE)}</b><span class="mono">${DATA.head.slice(0, 7)}</span>
-    <span class="push">${DATA.task ? taskPos(visible) : `${c.done} / ${c.total}`}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}
+    ${unreadHtml()}<span class="push">${DATA.task ? taskPos(visible) : `${c.done} / ${c.total}`}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}
     ${batchHtml()}`;
 }
 
 function codeNav(visible) {
   $('nav').innerHTML = visible.map(e => {
     const v = markOf(e.id);
-    const cls = e.id === currentId ? 'current' : v === 'answer' || v === 'resign' ? 'ans' : v ? 'done' : e.base === 0 || e.tier <= 1 ? 'hot' : '';
+    const cls = (e.id === currentId ? 'current' : v === 'answer' || v === 'resign' ? 'ans' : v ? 'done' : e.base === 0 || e.tier <= 1 ? 'hot' : '') + (unreadAnswer(e.id) ? ' unread' : '');
     return `<button type="button" class="c-dot ${cls}" data-item="${esc(e.id)}" title="${esc(e.id)}: ${esc(titleOf(e))}${v === 'resign' ? ' · подпиши заново' : ''}" aria-label="${esc(e.id)}${v === 'resign' ? ', подпиши заново' : ''}"><i></i></button>`;
   }).join('');
 }
@@ -1034,6 +1065,10 @@ function flowPosHtml(e, visible) {
   if (!DATA.task || !visible) return '';
   const same = visible.filter(x => queueFlowOf(x) === queueFlowOf(e));
   return `<span class="c-flowpos">Поток: ${esc(flowName(queueFlowOf(e)))} · ${same.indexOf(e) + 1} из ${same.length}</span>`;
+}
+function unreadHtml() {
+  const unread = entries.filter(e => unreadAnswer(e.id));
+  return unread.length ? `<button type="button" class="linkish unread-link" data-ref="${esc(unread[0].id)}">Ответы · ${unread.length} ${plural(unread.length, 'непрочитанный', 'непрочитанных', 'непрочитанных')}</button>` : '';
 }
 function codeDetail(e, visible) {
   if (e.kind === 'guards') {
@@ -1238,6 +1273,7 @@ document.addEventListener('click', e => {
   if (hit('[data-dsend]')) { sendBatch(); return; }
   if (hit('[data-dclose]')) { closeDispatch(); return; }
   if ((el = hit('[data-phase]'))) { setPhase(el.dataset.phase); return; }
+  if ((el = hit('[data-ask-send]'))) { if (!askNow(el.dataset.askSend)) $('note')?.focus(); return; }
   if ((el = hit('[data-move]'))) { moveEntry(Number(el.dataset.move)); return; }
   if ((el = hit('[data-choose]'))) { choose(el.dataset.choose); return; }
   if ((el = hit('[data-unaccept]'))) { unaccept(el.dataset.unaccept); return; }
@@ -1276,7 +1312,7 @@ document.addEventListener('keydown', e => {
   }
   if (e.target.closest('input, textarea, select')) {
     if (e.key === 'Escape') e.target.blur();
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'note') { e.preventDefault(); e.target.blur(); nextUnreviewed(); }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'note') { e.preventDefault(); e.target.blur(); if (!askNow(e.target.dataset.note)) nextUnreviewed(); }
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;

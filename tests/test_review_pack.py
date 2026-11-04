@@ -1,4 +1,6 @@
+import contextlib
 from http.client import HTTPConnection
+import io
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -436,6 +438,38 @@ class ServeTests(unittest.TestCase):
         self.assertEqual((accepted["hash"], accepted["head"], accepted["reply"]["v"]), ("111111111111", "abc", "accept"))
         self.assertEqual(accepted["at"], first_at)
         self.assertEqual(rechosen["hash"], "222222222222")
+
+    def test_question_is_sent_at_once_as_its_own_round_and_other_verdicts_wait_for_the_batch(self):
+        rounds.write_json(self.inputs / "claims.json", {"head": "abc", "items": [{"id": "c1", "title": "Возврат", "claim": "ответ 200", "code": ["a.scala:1"]}]})
+
+        status, data, _ = self.call("PUT", "/p/pr1/api/verdicts", {"c1": {"v": "ask", "choice": "ask", "note": "почему 200?", "ask_now": True},
+                                                                   "c2": {"v": "bad", "choice": "bad", "note": "не так"},
+                                                                   "c3": {"v": "ask", "choice": "ask", "note": " ", "ask_now": True}})
+        self.call("PUT", "/p/pr1/api/verdicts", {**json.loads((self.inputs / "verdicts.json").read_text()),
+                                                 "c4": {"v": "ask", "choice": "ask", "note": "а это?", "ask_now": True}})
+        batch = self.call("POST", "/p/pr1/api/rounds", {"head": "abc", "items": [{"id": "c2", "verdict": "bad", "note": "не так"}]})
+
+        saved = json.loads((self.inputs / "verdicts.json").read_text())
+        first = json.loads((self.inputs / "rounds" / "1-request.json").read_text())
+        self.assertEqual((status, json.loads(data)["questions"]), (200, {"c1": 1}))
+        self.assertEqual((first["kind"], [item["id"] for item in first["items"]], first["items"][0]["text"], first["items"][0]["note"]),
+                         ("question", ["c1"], "ответ 200", "почему 200?"))
+        self.assertEqual((saved["c1"]["sent"], saved["c4"]["sent"], "ask_now" in saved["c1"]), (1, 2, False))
+        self.assertNotIn("sent", saved["c2"])
+        self.assertNotIn("sent", saved["c3"])
+        self.assertEqual((batch[0], json.loads(batch[1])["round"]), (200, 3))
+
+    def test_pending_hands_out_open_rounds_one_by_one(self):
+        rounds.create_round(self.inputs, [{"id": "c1"}], "abc", kind="question")
+        rounds.create_round(self.inputs, [{"id": "c2"}], "abc", kind="question")
+
+        taken = []
+        for by in ("a", "b", "c"):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = rounds.main(["pending", "--inputs", str(self.inputs), "--by", by])
+            taken.append((code, Path(out.getvalue().strip().splitlines()[-1]).name if code == 0 else None))
+
+        self.assertEqual(taken, [(0, "1-request.json"), (0, "2-request.json"), (1, None)])
 
     def test_unknown_pack_is_not_found(self):
         self.assertEqual(self.call("GET", "/p/nope/")[0], 404)

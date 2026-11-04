@@ -63,6 +63,27 @@ def stamp(previous, verdicts, packed, head):
     return stamped
 
 
+def question_item(item_id, item, verdict):
+    """Пункт раунда-вопроса из пакета: то же, что страница кладёт в пачку."""
+    kind = "decision" if "decision" in item else "assumption" if "assumption" in item and "claim" not in item else "claim"
+    return {"id": item_id, "kind": kind, "title": item.get("title") or "", "text": item.get("claim") or item.get("decision") or item.get("assumption") or "",
+            "code": item.get("code", []), "verdict": "ask", "choice": "ask", "choiceText": verdict.get("choiceText") or "Вопрос",
+            "note": (verdict.get("note") or "").strip()}
+
+
+def send_questions(inputs, verdicts, head):
+    """Вердикт «Вопрос» с флагом `ask_now` и непустым текстом уходит агенту сразу отдельным раундом; флаг заменяется на `sent`.
+    Возвращает {id: номер раунда} — страница узнаёт из ответа сервера, что вопрос ушёл."""
+    packed, sent = packed_items(inputs), {}
+    for item_id, verdict in verdicts.items():
+        if not isinstance(verdict, dict) or not verdict.pop("ask_now", False):
+            continue
+        if verdict.get("v") != "ask" or not (verdict.get("note") or "").strip() or verdict.get("sent"):
+            continue
+        verdict["sent"] = sent[item_id] = rounds.create_round(inputs, [question_item(item_id, packed.get(item_id, {}), verdict)], head, kind="question")
+    return sent
+
+
 def verdict_state(verdict, item):
     """`stale` — оценка дана по прежнему тексту, `legacy` — без пометки хэша (старый пакет), иначе `ok`.
     Без пометки нельзя понять, какой текст видел владелец: у пункта с устаревшей подписью такая оценка устаревшая."""

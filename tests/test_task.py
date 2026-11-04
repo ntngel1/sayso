@@ -463,6 +463,28 @@ console.log(JSON.stringify([navIds(entries), flowName(""), titleBlockHtml(withSu
         self.assertEqual(plain, "<h1>Заголовок</h1>")
 
 
+class UnreadAnswerTests(unittest.TestCase):
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_answer_is_unread_until_its_card_is_opened_and_a_new_round_is_unread_again(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const readAnswers")
+        source = template[start:template.index("\n}\n", start) + 3]
+        script = f"""let saved = null;
+const store = {{ get: () => null, set: (key, value) => {{ saved = [key, value]; }} }};
+let round = 2;
+const answerOf = id => id === "S-1" ? {{ round }} : null;
+{source}
+const result = [unreadAnswer("S-1"), unreadAnswer("S-2")];
+markRead("S-1"); result.push(unreadAnswer("S-1"), saved);
+round = 3; result.push(unreadAnswer("S-1"));
+console.log(JSON.stringify(result));"""
+
+        result = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual(result, [True, False, False, ["read", ["S-1:2"]], True])
+
+
 class ResignDiffTests(TaskFixture):
 
     def scenario(self, scenario_id):
