@@ -327,6 +327,22 @@ button { font: inherit; color: inherit; }
 .c-foot .k { color: var(--ink); }
 
 @media (prefers-reduced-motion: no-preference) { .f-opt, .t-row, .c-opt, .c-dot i { transition: background .15s, box-shadow .15s, border-color .15s; } }
+.g-head { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+.g-head > div { display: flex; flex-direction: column; gap: 8px; min-width: 0; flex: 1 1 360px; }
+.g-head .f-opt, .g-head .t-opt, .g-head .c-opt { flex: none; }
+.g-wrap { overflow-x: auto; min-width: 0; }
+.g-table { width: 100%; border-collapse: collapse; font-size: 13.5px; line-height: 1.45; }
+.g-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.g-table td { padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.g-table tbody tr { cursor: pointer; }
+.g-table tbody tr:hover { background: var(--hover); }
+.g-table .linkish { color: var(--ink); text-align: left; }
+.g-table .id { font-family: var(--font-mono); font-size: 12px; color: var(--muted); margin-right: 6px; }
+.g-table .n { white-space: nowrap; color: var(--muted); }
+.g-table .n.open { color: var(--ink); }
+.g-table .n.bad { color: var(--bad); }
+.g-table .n.ask { color: var(--accent); }
+.c-body .g-wrap { padding: 12px 16px; }
 .hljs-keyword, .hljs-built_in.hljs-keyword, .hljs-selector-tag { color: var(--hl-kw); }
 .hljs-string, .hljs-regexp, .hljs-char.escape_ { color: var(--hl-str); }
 .hljs-number, .hljs-literal, .hljs-symbol { color: var(--hl-num); }
@@ -373,10 +389,13 @@ const GROUPS = [
   { name: 'Сломано', why: 'тест или данные против' },
   { name: 'Проверить', why: 'риск без проверки' },
   { name: 'Посмотреть', why: 'есть тест или риск средний' },
-  { name: 'Подтверждено', why: 'проверено или решил ты' }
+  { name: 'Подтверждено', why: 'проверено или решил ты' },
+  { name: 'Что не ломаем', why: 'текущее поведение, подпись группой' }
 ];
+const GUARD_GROUP = GROUPS.length - 1;
+const GUARD_ID = 'guards';
 const tierOf = rank => rank === 0 ? 0 : rank <= 3 ? 1 : rank <= 6 ? 2 : 3;
-const KIND = { claim: DATA.draft ? 'сценарий' : 'утверждение', assumption: 'допущение', mutation: 'мутация', decision: 'решение' };
+const KIND = { claim: DATA.draft ? 'сценарий' : 'утверждение', assumption: 'допущение', mutation: 'мутация', decision: 'решение', guards: 'текущее поведение' };
 const EVIDENCE = { 'route-test': 'Покрыто route-тестом', 'unit-test': 'Покрыто unit-тестом', 'live-smoke': 'Проверено вживую', none: 'Без проверки', assumption: 'Держится на допущении' };
 const STATUS = { confirmed: 'Подтверждено данными', contradicted: 'Опровергнуто данными', unverified: 'Не проверено' };
 const MSTATUS = { killed: 'Мутацию поймали тесты', survived: 'Мутация выжила', broken: 'Мутация не скомпилировалась', 'no-tests': 'Тесты мутации не запустились' };
@@ -391,11 +410,15 @@ const decisionEntries = [...DATA.decisions]
   .sort((a, b) => (decisionOrder[a.source] ?? 0) - (decisionOrder[b.source] ?? 0))
   .map(d => ({ id: d.id, kind: 'decision', text: d.decision, decision: d, title: d.title || null, base: d.source === 'owner' ? 4 : 0, tier: d.source === 'owner' ? 3 : 1,
     flows: d.flows || [], modules: d.modules || [], code: d.code || [], excerpts: d.excerpts || [] }));
-DATA.items.forEach(i => { i.tier = tierOf(i.rank); i.base = i.tier + 1; });
-const entries = [...decisionEntries.filter(e => e.base === 0), ...DATA.items, ...decisionEntries.filter(e => e.base === 4)];
+const isGuard = e => !!(DATA.draft && e.claim?.guard);
+DATA.items.forEach(i => { i.tier = tierOf(i.rank); i.base = isGuard(i) ? GUARD_GROUP - 1 : i.tier + 1; });
+const guards = DATA.items.filter(isGuard);
+const guardBlock = guards.length ? { id: GUARD_ID, kind: 'guards', title: 'Что не ломаем', text: 'Существующее поведение, которое задача обязана сохранить',
+  tier: 3, base: GUARD_GROUP - 1, flows: [...new Set(guards.flatMap(g => g.flows))], modules: [...new Set(guards.flatMap(g => g.modules))], code: [], excerpts: [] } : null;
+const entries = [...decisionEntries.filter(e => e.base === 0), ...DATA.items, ...decisionEntries.filter(e => e.base === 4), ...(guardBlock ? [guardBlock] : [])];
 entries.forEach(e => { e.flowKeys = e.flows.length ? e.flows : ['—']; });
 const entryById = Object.fromEntries(entries.map(e => [e.id, e]));
-const counted = entries.filter(e => !(e.kind === 'decision' && e.base === 4));
+const counted = entries.filter(e => !(e.kind === 'decision' && e.base === 4) && e !== guardBlock);
 const codeHref = ref => { const m = String(ref).match(/^(.+?)(?::(\d+(?:-\d+)?))?$/); return `${REPO}${m[1]}?at=${DATA.head}${m[2] ? '#' + m[2] : ''}`; };
 const vOf = id => verdicts[id]?.v;
 const latestRoundWith = id => [...server.rounds].reverse().find(r => r.request.items.some(i => i.id === id));
@@ -407,8 +430,9 @@ const answerOf = id => {
 const waitingRound = id => { const r = latestRoundWith(id); return r && !r.response ? r.round : null; };
 const replyOf = id => { const a = answerOf(id), reply = verdicts[id]?.reply; return a && reply?.round === a.round ? reply : null; };
 const answerPending = id => !!answerOf(id) && !replyOf(id);
-const reviewed = id => answerOf(id) ? !answerPending(id) : !!vOf(id);
+const reviewed = id => id === GUARD_ID ? guards.every(g => reviewed(g.id)) : answerOf(id) ? !answerPending(id) : !!vOf(id);
 const markOf = id => {
+  if (id === GUARD_ID) return reviewed(id) ? 'ok' : undefined;
   if (answerPending(id)) return 'answer';
   if (waitingRound(id)) return 'wait';
   const reply = replyOf(id);
@@ -421,7 +445,7 @@ const regroup = () => entries.forEach(e => { e.group = answerPending(e.id) ? 0 :
 regroup();
 const titleOf = e => e.title || e.text;
 const descOf = e => e.title ? e.text : '';
-const kindLabel = e => e.kind === 'decision'
+const kindLabel = e => isGuard(e) ? 'сценарий · текущее поведение' : e.kind === 'decision'
   ? e.decision.options ? (e.decision.blocking ? 'развилка · блокирующая' : 'развилка') : ({ agent: 'решение агента', docs: 'решение из docs', owner: 'твоё решение' })[e.decision.source] || 'решение'
   : e.kind === 'assumption' ? `допущение · ${e.assumption.system}` : KIND[e.kind];
 const kindHot = e => (e.kind === 'decision' && e.base === 0) || e.tier === 0;
@@ -429,9 +453,15 @@ const flowLabel = e => { const names = e.flows.map(f => flowTitle[f]).filter(Boo
 const IDENT = /\b([a-z][a-z0-9]*[A-Z][A-Za-z0-9]*|[a-z0-9]+(?:_[a-z0-9]+)+)\b/g;
 const richText = text => esc(text).replace(IDENT, '<code>$1</code>');
 const GWT = [['given', 'Дано'], ['when', 'Когда'], ['then', 'Тогда']];
+function guardLineHtml(e, cls) {
+  if (!isGuard(e)) return '';
+  const tests = e.claim.guard.tests;
+  const pinned = tests.length ? `Прибито ${plural(tests.length, 'тестом', 'тестами', 'тестами')}: ${tests.map(esc).join('; ')}.` : 'Теста нет — исполнитель напишет.';
+  return `<p class="${cls}">Уже так работает, задача это не меняет. ${pinned} <button type="button" class="linkish" data-ref="${GUARD_ID}">Все «Что не ломаем»</button></p>`;
+}
 function descHtml(e, cls, render) {
   const c = DATA.draft && e.claim?.given ? e.claim : null;
-  if (c) return `<div class="${cls} gwt">${GWT.map(([key, label]) => `<span class="gwt-lbl">${label}</span><span>${richText(c[key])}</span>`).join('')}</div>`;
+  if (c) return `${guardLineHtml(e, cls)}<div class="${cls} gwt">${GWT.map(([key, label]) => `<span class="gwt-lbl">${label}</span><span>${richText(c[key])}</span>`).join('')}</div>`;
   return descOf(e) ? `<p class="${cls}">${render(descOf(e))}</p>` : '';
 }
 const escapeRe = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -448,7 +478,43 @@ function scenarioFactsHtml(e, cls, render) {
 }
 const glyphClass = e => e.kind === 'decision' && e.base === 0 ? 'gd' : 'g' + e.tier;
 
+const GROUP_VERDICT = { v: 'ok', choice: 'group', choiceText: 'текущее поведение сохраняется', note: '', clarify: false };
+const unsignedGuards = () => guards.filter(g => !verdicts[g.id]);
+const groupSigned = () => guards.filter(g => verdicts[g.id]?.choice === 'group');
+function toggleGuards() {
+  const unsigned = unsignedGuards();
+  if (unsigned.length) unsigned.forEach(g => { verdicts[g.id] = { ...GROUP_VERDICT }; });
+  else groupSigned().forEach(g => { delete verdicts[g.id]; });
+  saveVerdicts();
+  refreshQueue();
+}
+const RISK = { high: 'высокий', medium: 'средний', low: 'низкий' };
+const RISK_ORDER = { high: 0, medium: 1, low: 2 };
+const hasTest = g => g.claim.guard.tests.length > 0;
+const sortedGuards = () => [...guards].sort((a, b) => hasTest(a) - hasTest(b) || (RISK_ORDER[a.claim.risk] ?? 3) - (RISK_ORDER[b.claim.risk] ?? 3));
+function guardMark(id) {
+  const v = verdicts[id];
+  if (!v?.v) return { text: '', cls: 'open' };
+  if (v.v === 'ask' || provisional(id)) return { text: 'вопрос', cls: 'ask' };
+  if (v.v === 'bad') return { text: '✗', cls: 'bad' };
+  return { text: v.choice === 'group' ? '✓' : '✓ своя подпись', cls: '' };
+}
+function guardHead(e, cls, button) {
+  const signed = guards.filter(g => reviewed(g.id)).length, untested = guards.filter(g => !hasTest(g)).length;
+  return `<div class="g-head"><div><h1>Что не ломаем — ${guards.length} ${plural(guards.length, 'сценарий', 'сценария', 'сценариев')} текущего поведения</h1>
+    <p class="${cls}">Уже так работает, задача это не меняет. Кнопка подписывает все, у которых ещё нет оценки; повторное нажатие снимает только групповые подписи. Любой сценарий можно открыть и подписать отдельно.</p>
+    <p class="${cls}">Подписано ${signed} из ${guards.length} · без теста ${untested}</p></div>${optionButtons(e, button, (o, n) => `<span class="k">${n}</span><span>${esc(o.title)}</span>`)}</div>`;
+}
+function guardTableHtml() {
+  return `<div class="g-wrap"><table class="g-table"><thead><tr><th>Сценарий</th><th>Риск</th><th>Тест</th><th>Подпись</th></tr></thead><tbody>${sortedGuards().map(g => {
+    const mark = guardMark(g.id);
+    return `<tr data-ref="${esc(g.id)}"><td><button type="button" class="linkish" data-ref="${esc(g.id)}"><span class="id">${esc(g.id)}</span>${esc(titleOf(g))}</button></td>
+      <td class="n">${esc(RISK[g.claim.risk] || g.claim.risk || '')}</td><td class="n ${hasTest(g) ? '' : 'open'}">${hasTest(g) ? 'тест есть' : 'теста нет — напишут'}</td><td class="n ${mark.cls}">${mark.text}</td></tr>`;
+  }).join('')}</tbody></table></div>`;
+}
+
 function optionsOf(e) {
+  if (e.kind === 'guards') return [{ key: 'group', v: 'ok', title: 'Текущее поведение сохраняется' }];
   if (answerOf(e.id)) return [
     { key: 'accept', v: 'ok', title: 'Принять ответ' },
     { key: 'reject', v: 'bad', title: 'Не так — ещё раз' }
@@ -469,6 +535,7 @@ function optionsOf(e) {
   ];
 }
 const pressed = (e, o) => {
+  if (e.kind === 'guards') return !unsignedGuards().length && groupSigned().length > 0;
   if (answerOf(e.id)) return replyOf(e.id)?.v === o.key;
   const v = verdicts[e.id];
   return !!v?.v && (v.choice ? v.choice === o.key : v.v === o.v);
@@ -477,15 +544,17 @@ const pressed = (e, o) => {
 /* ---------- очередь ---------- */
 const filter = { group: null, flow: null, module: null, hideDone: !!store.get('hideDone') };
 let currentId = store.get('current');
-if (!entryById[currentId]) currentId = (entries.find(e => !reviewed(e.id)) || entries[0])?.id;
+const firstOpen = () => (entries.find(e => !isGuard(e) && !reviewed(e.id)) || entries[0])?.id;
+if (!entryById[currentId]) currentId = firstOpen();
 const MODES = { focus: 'Фокус', term: 'Терминал', code: 'Код' };
 let mode = MODES[store.get('mode')] ? store.get('mode') : 'focus';
 let codeTab = 0;
 const PAGE_TITLE = DATA.title;
 const PAGE_SUB = DATA.subtitle;
 
-const visibleEntries = () => entries.filter(e => (!filter.flow || e.flowKeys.includes(filter.flow)) && (!filter.module || e.modules.includes(filter.module))
-  && (filter.group === null || e.group === filter.group) && (!filter.hideDone || !reviewed(e.id) || e.id === currentId))
+const inGuardBlock = e => e.group === GUARD_GROUP && e !== guardBlock;
+const visibleEntries = () => entries.filter(e => inGuardBlock(e) ? e.id === currentId : ((!filter.flow || e.flowKeys.includes(filter.flow)) && (!filter.module || e.modules.includes(filter.module))
+  && (filter.group === null || e.group === filter.group) && (!filter.hideDone || !reviewed(e.id) || e.id === currentId)))
   .sort((a, b) => a.group - b.group);
 const filterLabel = () => [
   filter.group !== null ? GROUPS[filter.group].name.toLowerCase() : '',
@@ -620,7 +689,7 @@ async function connect() {
   server.pack = state.pack || null;
   await syncOthers();
   regroup();
-  if (!entryById[currentId]) currentId = (entries.find(e => !reviewed(e.id)) || entries[0])?.id;
+  if (!entryById[currentId]) currentId = firstOpen();
   renderQueueShell();
   refreshQueue();
   scrollCurrentIntoView();
@@ -815,18 +884,23 @@ const modeSwitch = () => `<span class="vswitch" role="group" aria-label="Вид"
 
 function focusBar(visible) {
   const e = entryById[currentId];
-  const inGroup = e ? visible.filter(x => x.group === e.group) : [];
+  const inGroup = !e ? [] : e.group === GUARD_GROUP ? sortedGuards() : visible.filter(x => x.group === e.group);
   const pos = inGroup.findIndex(x => x.id === currentId) + 1;
   const segs = inGroup.length <= 40
     ? `<div class="f-segs" aria-label="Прогресс группы">${inGroup.map(x => `<i class="${x.id === currentId ? 'cur' : markOf(x.id) || ''}"></i>`).join('')}</div>`
     : `<div class="f-segs bar" aria-label="Прогресс группы"><b style="width:${100 * inGroup.filter(x => reviewed(x.id)).length / Math.max(inGroup.length, 1)}%"></b></div>`;
-  const label = !e ? '' : e.group === 0 ? `Ответ ${pos} из ${inGroup.length}` : e.base === 0 ? `Решение ${pos} из ${inGroup.length}` : `${GROUPS[e.group].name} · ${pos} из ${inGroup.length}`;
+  const label = !e ? '' : e.group === GUARD_GROUP ? `Что не ломаем · подписано ${guards.filter(g => reviewed(g.id)).length} из ${guards.length}` : e.group === 0 ? `Ответ ${pos} из ${inGroup.length}` : e.base === 0 ? `Решение ${pos} из ${inGroup.length}` : `${GROUPS[e.group].name} · ${pos} из ${inGroup.length}`;
   $('bar').innerHTML = `${backHtml('focus')}<button type="button" class="f-search" data-palette><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Найти пункт <span class="k">⌘K</span></button>
     ${segs}<span class="f-pos">${label}</span>
     ${batchHtml({ send: 'f-send', wait: 'f-wait' })}${modeSwitch()}`;
 }
 
 function focusDetail(e) {
+  if (e.kind === 'guards') {
+    $('detail').innerHTML = `${guardHead(e, 'f-desc', 'f-opt')}${guardTableHtml()}`;
+    $('foot').innerHTML = `<span>← <span class="k">k</span> предыдущее</span><span><span class="k">1</span> текущее поведение сохраняется · клик по строке — сценарий</span><span>следующее <span class="k">j</span> →</span>`;
+    return;
+  }
   const ex = e.excerpts || [];
   if (codeTab >= ex.length) codeTab = 0;
   const shown = ex[codeTab];
@@ -859,7 +933,7 @@ function termNav(visible) {
   $('nav').innerHTML = GROUPS.map((g, k) => {
     const list = visible.filter(e => e.group === k);
     if (!list.length) return '';
-    const all = entries.filter(e => e.group === k);
+    const all = k === GUARD_GROUP ? guards : entries.filter(e => e.group === k);
     return `<div class="t-head">── ${g.name.toLowerCase()} ${all.filter(e => reviewed(e.id)).length}/${all.length} ──</div>` + list.map(e => {
       const v = markOf(e.id);
       const mark = e.id === currentId ? '›' : (provisional(e.id) ? '?' : '') + ({ ok: '✓', bad: '✗', ask: '?', answer: '»', wait: '…' }[v] || (e.tier === 0 ? '!' : ' '));
@@ -870,6 +944,11 @@ function termNav(visible) {
 }
 
 function termDetail(e) {
+  if (e.kind === 'guards') {
+    $('detail').innerHTML = `${guardHead(e, 't-desc', 't-opt')}${guardTableHtml()}`;
+    $('foot').innerHTML = '<span><b>j/k</b> пункт</span><span><b>1</b> текущее поведение сохраняется</span><span><b>/</b> поиск</span><span><b>f</b> фильтр</span><span><b>s</b> отправить агенту</span>';
+    return;
+  }
   const ex = e.excerpts || [];
   const meta = [e.id, kindLabel(e), flowLabel(e).toLowerCase(), ...e.modules].filter(Boolean).join(' · ');
   const boxes = ex.map(x => { const r = refLabel(x.ref); return `<div class="t-code"><div class="t-code-head">── <a href="${esc(codeHref(x.ref))}" target="_blank" rel="noopener">${esc(r.file + r.line)}</a> ──</div><pre class="code">${codeLines(x)}</pre></div>`; }).join('');
@@ -902,6 +981,12 @@ function codeNav(visible) {
 }
 
 function codeDetail(e) {
+  if (e.kind === 'guards') {
+    $('code-pane').innerHTML = `<div class="c-body">${guardTableHtml()}</div>`;
+    $('detail').innerHTML = `<div class="c-side-body">${guardHead(e, 'c-desc', 'c-opt')}</div>
+      <div class="c-foot"><span><span class="k">j k</span> пункт</span><span><span class="k">1</span> текущее поведение сохраняется</span><span><span class="k">s</span> отправить агенту</span></div>`;
+    return;
+  }
   const ex = e.excerpts || [];
   if (codeTab >= ex.length) codeTab = 0;
   const first = ex[0] ? refLabel(ex[0].ref).file : '';
@@ -944,6 +1029,7 @@ function choose(key) {
   const e = entryById[currentId];
   const o = e && optionsOf(e).find(x => x.key === key);
   if (!o) return;
+  if (e.kind === 'guards') { toggleGuards(); return; }
   const answer = answerOf(e.id);
   if (answer) {
     const reply = replyOf(e.id);
@@ -974,7 +1060,7 @@ function moveEntry(delta) {
 function openEntry(id) {
   const e = entryById[id];
   if (!e) return;
-  if (!visibleEntries().includes(e)) clearFilters();
+  if (!inGuardBlock(e) && !visibleEntries().includes(e)) clearFilters();
   currentId = id;
   codeTab = 0;
   store.set('current', id);
@@ -1008,7 +1094,7 @@ function paletteActions() {
 function renderPalette() {
   const q = $('p-q').value.toLowerCase().trim();
   const hit = s => !q || s.toLowerCase().includes(q);
-  const unreviewed = list => list.filter(e => !reviewed(e.id)).length;
+  const unreviewed = list => list.filter(e => e !== guardBlock && !reviewed(e.id)).length;
   const groups = [{ type: 'group', k: null, title: 'Все пункты', n: unreviewed(entries) },
     ...GROUPS.map((g, k) => ({ type: 'group', k, title: g.name, n: unreviewed(entries.filter(e => e.group === k)) }))].filter(x => hit(x.title));
   const flowItems = flows.map(f => ({ type: 'flow', id: f.id, title: f.title, n: unreviewed(entries.filter(e => e.flowKeys.includes(f.id))) })).filter(x => hit(x.title));
