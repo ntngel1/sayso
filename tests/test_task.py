@@ -235,7 +235,7 @@ const entries = [{{ id: "pin:S-1", queue: false, phase: "tests" }}, {{ id: "D-35
 const reviewed = id => id === "D-1", answerOf = () => null, isGuard = () => false, inGroup = () => false;
 let currentId = "pin:S-1";
 {source}
-const shown = () => entries.filter(inTask).map(e => e.id);
+const shown = () => entries.filter(inQueue).map(e => e.id);
 const fresh = firstOpen();
 const afterStale = (currentId = !inQueue(entries[0]) ? firstOpen() : currentId, shown());
 console.log(JSON.stringify([fresh, afterStale]));"""
@@ -458,23 +458,46 @@ console.log(JSON.stringify(summaryBodyHtml({{ title: "T", decision: {{ summary: 
         self.assertNotIn("Откуда развилка", shown)
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
-    def test_page_puts_flow_separators_between_flows_and_summary_above_full_text(self):
+    def test_list_shows_flow_headers_rows_with_status_filters_and_steps_over_unsigned(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
-        start = template.index("const SEP = ")
-        nav = template[start:template.index("\n}\n", start) + 3]
+        start = template.index("const queueFlowOf")
+        nav = template[start:template.index("function taskFilters", start)]
         head = template[template.index("const titleBlockHtml"):template.index("function editHtml")]
         script = f"""const DATA = {{ task: true }}, esc = s => String(s ?? ''), richText = esc, flowTitle = {{ f1: "Возврат", f2: "Отмена" }};
 const sourceOf = e => e.claim || e.decision || {{}}, titleOf = e => e.title, descHtml = () => '<div class="gwt">ДАНО</div>', scenarioFactsHtml = () => '';
 const paragraphsHtml = () => '', signedTextHtml = () => '', paragraphs = () => [], paragraphHtml = () => '';
+const filter = {{ view: "queue", phase: null }}, verdicts = {{}}, currentId = "S-6169-1";
+const signed = new Set(["S-6169-1", "S-6169-3"]), unread = new Set(["S-6169-5"]);
+const reviewed = id => signed.has(id), unreadAnswer = id => unread.has(id), waitingRound = () => null, answerOf = () => null;
+const inGroup = () => false, groupMembers = () => [], inQueue = e => !signed.has(e.id) && e.phase !== "tests";
 {nav}
 {head}
-const entries = [{{ id: "S-1", claim: {{ queue_flow: "f1" }} }}, {{ id: "D-1", decision: {{ queue_flow: "f1" }} }}, {{ id: "S-2", claim: {{ queue_flow: "f2" }} }}, {{ id: "D-9", decision: {{ queue_flow: "" }} }}];
+const entries = [
+  {{ id: "S-6169-1", phase: "spec", claim: {{ queue_flow: "f1", summary: "Админ возвращает" }} }},
+  {{ id: "D-6169-8", kind: "decision", phase: "forks", decision: {{ queue_flow: "f1", options: [{{}}], title: "Доверять?" }}, title: "Доверять?" }},
+  {{ id: "S-6169-28", phase: "spec", claim: {{ queue_flow: "f2", stale: "было", section: "resign" }}, title: "Чужой кинотеатр" }},
+  {{ id: "S-6169-3", phase: "spec", claim: {{ queue_flow: "f2" }}, title: "Без права" }},
+  {{ id: "S-6169-5", phase: "spec", claim: {{ queue_flow: "" }}, title: "С ответом" }},
+  {{ id: "pin:S-6169-1", phase: "tests", claim: {{ queue_flow: "f1", locked: true }}, title: "Тест" }}];
+entries.filter(inQueue).forEach(e => seenInQueue.add(e.id)); seenInQueue.add("S-6169-1");
+const queue = entries.filter(e => listed(e)).map(e => e.id);
+const all = entries.filter(e => listed(e, "all")).length, tests = entries.filter(e => listed(e, "tests")).map(e => e.id);
+const step = [stepId(queue, "S-6169-1", 1, id => !reviewed(id)), stepId(queue, "S-6169-28", 1, id => !reviewed(id)), stepId(queue, "S-6169-5", 1, id => !reviewed(id))];
 const withSummary = {{ title: "Короткий заголовок", claim: {{ summary: "Одно живое предложение." }} }};
-console.log(JSON.stringify([navIds(entries), flowName(""), titleBlockHtml(withSummary), summaryBodyHtml(withSummary), titleBlockHtml({{ title: "Заголовок", claim: {{}} }})]));"""
+console.log(JSON.stringify([listHtml(entries.filter(e => listed(e))), queue, all, tests, step, rowStatus(entries[5]).text, flowName(""),
+  titleBlockHtml(withSummary), summaryBodyHtml(withSummary), titleBlockHtml({{ title: "Заголовок", claim: {{}} }})]));"""
 
-        ids, general, title, body, plain = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+        html, queue, all_count, tests, steps, locked, general, title, body, plain = json.loads(
+            subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 
-        self.assertEqual(ids, ["S-1", "D-1", "sep:f2", "S-2", "sep:", "D-9"])
+        self.assertEqual(queue, ["S-6169-1", "D-6169-8", "S-6169-28", "S-6169-5"])
+        self.assertEqual((all_count, tests, locked), (6, ["pin:S-6169-1"], "заблок."))
+        self.assertEqual(steps, ["D-6169-8", "S-6169-5", None])
+        self.assertEqual([part.split("</div>")[0] for part in html.split('<div class="l-flow">')[1:]], ["Возврат", "Отмена", "Общее"])
+        self.assertIn('class="l-row done current" data-item="S-6169-1" title="S-6169-1"><span class="l-id">S-1</span><span class="l-text">Админ возвращает</span><span class="l-st">✓</span>', html)
+        self.assertIn('<span class="l-text">Доверять?</span><span class="l-st">ждёт выбора</span>', html)
+        self.assertIn('<span class="l-st">изменён</span>', html)
+        self.assertIn('class="l-row answer', html)
         self.assertEqual(general, "Общее")
         self.assertEqual(title, '<p class="c-summary">Одно живое предложение.</p><p class="c-title-small">Короткий заголовок</p>')
         self.assertTrue(body.startswith('<details class="gwt-more"><summary>Полный текст (подписывается он)</summary><div class="gwt">ДАНО</div>'))
