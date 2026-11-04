@@ -9,7 +9,7 @@ import unittest
 
 import yaml
 
-from mandate import approvals, page, pin_pack, rounds, task_pack, timing, validate
+from mandate import approvals, page, pin_pack, questions, rounds, task_pack, timing, validate
 from test_pin import JOURNAL, SPEC_FILE, PinFixture
 
 DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "что отвечать",
@@ -501,6 +501,74 @@ console.log(JSON.stringify(result));"""
         result = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 
         self.assertEqual(result, [True, False, False, ["read", ["S-1:2"]], True])
+
+
+class ProductQuestionTests(TaskFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.d1 = self.signature("D-1-1", chosen="b", chosen_via="manual", provisional=True, question="нужно ли письмо?")
+        self.d2 = self.signature("D-1-2", chosen="a", chosen_via="recommendation", provisional=True, question="устроит ли?")
+        self.sign([self.d1, self.d2])
+        (self.spec / approvals.PRODUCT_FILE).write_text(yaml.safe_dump([{"id": "D-1-2", "status": "asked", "asked_at": "2026-11-05"}]))
+
+    def products(self):
+        self.build_task()
+        return {item["id"]: item for item in json.loads((self.pack / approvals.PRODUCT_PACK).read_text())["items"]}
+
+    def test_provisional_signatures_with_question_become_product_items_with_status(self):
+        products = self.products()
+
+        self.assertEqual(products["D-1-1"], {"id": "D-1-1", "title": "Ответ при недоступном Redis", "summary": "", "chosen": "b: 503",
+                                             "question": "нужно ли письмо?", "status": "open"})
+        self.assertEqual((products["D-1-2"]["status"], products["D-1-2"]["asked_at"]), ("asked", "2026-11-05"))
+        self.assertNotIn("product:D-1-1", self.build_task())
+
+    def test_approve_writes_statuses_and_clears_provisional_of_confirmed_question_and_takes_new_choice_of_rechosen(self):
+        self.products()
+        rounds.write_json(self.pack / "verdicts.json", {
+            "product:D-1-1": {"status": "closed", "resolution": "confirmed", "closed_at": "2026-11-06", "note": "да, всегда"},
+            "product:D-1-2": {"status": "closed", "resolution": "rechosen", "closed_at": "2026-11-06"},
+            "D-1-2": {"v": "bad", "choice": "opt1"}})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        signed = {entry["id"]: entry for entry in yaml.safe_load((self.spec / "approvals.yaml").read_text())}
+        records = {record["id"]: record for record in yaml.safe_load((self.spec / approvals.PRODUCT_FILE).read_text())}
+        self.assertEqual(signed["D-1-1"], {key: value for key, value in self.d1.items() if key not in ("provisional", "question")})
+        self.assertEqual((signed["D-1-2"]["chosen"], "provisional" in signed["D-1-2"]), ("b", False))
+        self.assertEqual(records["D-1-1"], {"id": "D-1-1", "status": "closed", "closed_at": "2026-11-06", "resolution": "confirmed",
+                                            "note": "да, всегда", "question": "нужно ли письмо?"})
+        self.assertEqual((records["D-1-2"]["resolution"], records["D-1-2"]["question"]), ("rechosen", "устроит ли?"))
+
+    def test_questions_prints_only_open_and_asked_ones(self):
+        draft = approvals.load_draft(self.spec)
+
+        text = questions.render(draft, [self.d1, self.d2, {**self.d1, "id": "D-1-9"}], {"D-1-2": "asked", "D-1-9": "closed"})
+
+        self.assertIn("**D-1-1 Ответ при недоступном Redis** — выбрано: b: 503", text)
+        self.assertIn("**D-1-2 Блокирующая развилка** (задан)", text)
+        self.assertNotIn("D-1-9", text)
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_product_list_shows_buttons_for_open_questions_and_copies_only_open_ones(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const PRODUCT = ")
+        source = template[start:template.index("function productView", start)]
+        script = f"""const DATA = {{ product: [{{ id: "D-1", title: "Письмо", chosen: "b", question: "нужно ли?", status: "open" }},
+  {{ id: "D-2", title: "Бар", chosen: "a", question: "устроит?", status: "asked", asked_at: "2026-11-05" }},
+  {{ id: "D-3", title: "Срок", chosen: "a", question: "так?", status: "closed", resolution: "withdrawn" }}] }};
+const verdicts = {{}}, esc = s => String(s ?? ''), richText = esc, saveVerdicts = () => {{}};
+{source}
+const cards = DATA.product.map(productCardHtml);
+console.log(JSON.stringify([cards.map(card => (card.match(/data-product-act/g) || []).length), cards.map(card => card.match(/class="p-status [a-z]+">([^<]+)/)[1]), productPlain()]));"""
+
+        buttons, statuses, plain = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual(buttons, [4, 4, 0])
+        self.assertEqual(statuses, ["открыт", "задан 05.11", "закрыт: снят"])
+        self.assertEqual(plain, "D-1 · Письмо · выбрано: b · вопрос: нужно ли?\nD-2 · Бар · выбрано: a · вопрос: устроит?")
 
 
 class ResignDiffTests(TaskFixture):

@@ -277,6 +277,16 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .c-dot.unread i { background: var(--accent); box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--accent); }
 .unread-link { color: var(--accent) !important; font-weight: 600; }
 .thread-hint { font-size: 12.5px; color: var(--muted); }
+.p-list-view { padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; }
+.p-top { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.p-top h2 { font-size: 18px; margin-right: auto; }
+.p-card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.p-card.closed { opacity: .6; }
+.p-head { display: flex; gap: 12px; justify-content: space-between; align-items: baseline; flex-wrap: wrap; }
+.p-status { font-size: 12.5px; color: var(--muted); }
+.p-status.open { color: var(--accent); }
+.p-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.p-actions .c-opt { border: 1px solid var(--line); }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -521,7 +531,7 @@ const verdictChoices = e => sourceOf(e).verify?.choices ? sourceOf(e).verify.cho
 ];
 function optionsOf(e) {
   if (e.kind === 'guards') return [{ key: 'group', v: 'ok', title: 'Текущее поведение сохраняется' }];
-  if (e.readonly || sourceOf(e).locked) return [];
+  if ((e.readonly && !rechoosing(e.id)) || sourceOf(e).locked) return [];
   if (awaitsSign(e.id)) return e.kind === 'decision' ? decisionChoices(e) : verdictChoices(e);
   if (answerOf(e.id)) return [
     { key: 'accept', v: 'ok', title: 'Принять ответ' },
@@ -575,7 +585,58 @@ function navIds(visible) {
   visible.forEach((e, n) => { if (n && queueFlowOf(e) !== queueFlowOf(visible[n - 1])) ids.push(SEP + queueFlowOf(e)); ids.push(e.id); });
   return ids;
 }
-const PHASES = [['spec', 'Спека'], ['forks', 'Развилки'], ['tests', 'Тесты'], ['check', 'Проверка']];
+const PHASES = [['spec', 'Спека'], ['forks', 'Развилки'], ['tests', 'Тесты'], ['check', 'Проверка'], ['product', 'Продукту']];
+const PRODUCT = DATA.product || [];
+const productKey = id => 'product:' + id;
+const productState = q => ({ status: q.status, ...(q.asked_at ? { asked_at: q.asked_at } : {}), ...(q.closed_at ? { closed_at: q.closed_at } : {}),
+  ...(q.resolution ? { resolution: q.resolution } : {}), ...(q.note ? { note: q.note } : {}), ...(verdicts[productKey(q.id)] || {}) });
+const productOpen = () => PRODUCT.filter(q => productState(q).status !== 'closed');
+const rechoosing = id => ['rechoosing'].includes(verdicts[productKey(id)]?.status) || verdicts[productKey(id)]?.resolution === 'rechosen';
+const today = () => new Date().toISOString().slice(0, 10);
+function setProduct(id, patch) {
+  const q = PRODUCT.find(x => x.id === id);
+  verdicts[productKey(id)] = { ...productState(q), ...patch };
+  saveVerdicts();
+}
+const RESOLUTION = { confirmed: 'выбор подтверждён', rechosen: 'выбрано заново', withdrawn: 'снят' };
+const dayMonth = date => date ? date.slice(8, 10) + '.' + date.slice(5, 7) : '';
+function productStatusText(state) {
+  if (state.status === 'asked') return `задан ${dayMonth(state.asked_at)}`;
+  if (state.status === 'closed') return `закрыт: ${RESOLUTION[state.resolution] || ''}`;
+  if (state.status === 'rechoosing') return 'выбирается заново';
+  return 'открыт';
+}
+function productCardHtml(q) {
+  const state = productState(q), closed = state.status === 'closed';
+  const actions = closed ? '' : `<div class="p-actions">
+      <button type="button" class="c-opt" data-product-act="asked" data-product-id="${esc(q.id)}" aria-pressed="${state.status === 'asked'}">Задал</button>
+      <button type="button" class="c-opt" data-product-act="confirmed" data-product-id="${esc(q.id)}">Ответ: выбор подтверждён</button>
+      <button type="button" class="c-opt" data-product-act="rechoose" data-product-id="${esc(q.id)}">Ответ другой — выбрать заново</button>
+      <button type="button" class="c-opt" data-product-act="withdrawn" data-product-id="${esc(q.id)}">Снять вопрос</button></div>`;
+  return `<section class="p-card ${closed ? 'closed' : ''}" data-product-card="${esc(q.id)}">
+    <div class="p-head"><b><button type="button" class="linkish" data-ref="${esc(q.id)}">${esc(q.id)}</button> · ${esc(q.title)}</b><span class="p-status ${state.status}">${esc(productStatusText(state))}</span></div>
+    ${q.summary ? `<p class="c-desc">${richText(q.summary)}</p>` : ''}
+    <p class="para"><span class="lbl">Выбрано пока:</span> ${esc(q.chosen)}</p>
+    <p class="para"><span class="lbl">Вопрос:</span> ${esc(q.question)}</p>
+    ${actions}
+    <div class="note-box"><textarea data-product-note="${esc(q.id)}" placeholder="Ответ продукта">${esc(state.note || '')}</textarea></div>
+  </section>`;
+}
+const productPlain = () => productOpen().map(q => `${q.id} · ${q.title} · выбрано: ${q.chosen} · вопрос: ${q.question}`).join('\n');
+function productView() {
+  $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Вопросы продукту</h2>
+    <button type="button" class="c-send" data-product-copy ${productOpen().length ? '' : 'disabled'}>Скопировать все открытые</button><span class="hint" id="product-copied"></span></div>
+    ${PRODUCT.map(productCardHtml).join('') || '<p class="empty">Предварительных подписей с вопросом нет.</p>'}</div>`;
+  $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Вопросы из предварительных подписей. «Задал» — вопрос ушёл продукту; «выбор подтверждён» и «снять» закрывают его, и при mandate approve с подписи снимается пометка «предварительно». «Выбрать заново» открывает пункт — после нового выбора вопрос закрыт как «выбрано заново».</p></div>`;
+}
+function productAct(id, act) {
+  const closedAt = { closed_at: today() };
+  if (act === 'asked') setProduct(id, { status: 'asked', asked_at: today() });
+  else if (act === 'confirmed') setProduct(id, { status: 'closed', resolution: 'confirmed', ...closedAt });
+  else if (act === 'withdrawn') setProduct(id, { status: 'closed', resolution: 'withdrawn', ...closedAt });
+  else if (act === 'rechoose') { setProduct(id, { status: 'rechoosing' }); openEntry(id); return; }
+  refreshQueue();
+}
 function taskHeadHtml() {
   if (!DATA.task) return '';
   const waiting = list => list.filter(e => !e.readonly && !reviewed(e.id));
@@ -584,8 +645,9 @@ function taskHeadHtml() {
   const lockedHigh = of('tests').filter(e => sourceOf(e).locked && e.claim.risk === 'high').length;
   const text = { spec: `✓ ${spec.length - waiting(spec).length}/${spec.length}`, forks: forks.length ? `· ${forks.length} ждут` : '✓',
     tests: LOCK.tests_locked ? `· ${lockedHigh} high, откроются после ${lockReason()}` : tests.length ? `· ${tests.length} high ждут` : '✓',
-    check: !check.length ? '· —' : waiting(check).length ? `· ${waiting(check).length}` : '✓' };
-  const tabs = PHASES.map(([phase, name]) => `<button type="button" data-phase="${phase}" aria-pressed="${filter.phase === phase}"${phase === 'check' && !check.length ? ' disabled' : ''}>${name} ${text[phase]}</button>`).join('');
+    check: !check.length ? '· —' : waiting(check).length ? `· ${waiting(check).length}` : '✓',
+    product: !PRODUCT.length ? '· —' : productOpen().length ? `· ${productOpen().length} ${plural(productOpen().length, 'открытый', 'открытых', 'открытых')}` : '✓' };
+  const tabs = PHASES.map(([phase, name]) => `<button type="button" data-phase="${phase}" aria-pressed="${filter.phase === phase}"${(phase === 'check' && !check.length) || (phase === 'product' && !PRODUCT.length) ? ' disabled' : ''}>${name} ${text[phase]}</button>`).join('');
   const queued = entries.filter(inQueue).length;
   const resign = waiting(entries.filter(e => e.base === TASK_SECTIONS.indexOf('resign'))).map(e => e.id);
   const queue = filter.phase
@@ -803,6 +865,7 @@ function refreshQueue() {
   if (entryById[currentId]) markRead(currentId);
   codeBar(visible);
   codeNav(visible);
+  if (filter.phase === 'product') { productView(); return; }
   if (isSep(currentId)) { separatorDetail(currentId.slice(SEP.length), visible); return; }
   const e = entryById[currentId];
   if (!e && DATA.task && !filter.phase) { $('detail').innerHTML = '<p class="empty">К подписи ничего не осталось. Подписанное — во вкладках фаз.</p>'; return; }
@@ -1153,6 +1216,7 @@ function choose(key) {
   else if (pressed(e, o)) { if (last) return; delete verdicts[e.id]; }
   else verdicts[e.id] = { note: v?.note || '', clarify: !!v?.clarify, v: o.v, choice: o.key, choiceText: o.title, ...(last ? { history: v.history } : {}) };
   saveVerdicts();
+  if (verdicts[productKey(e.id)]?.status === 'rechoosing' && verdicts[e.id]?.v) setProduct(e.id, { status: 'closed', resolution: 'rechosen', closed_at: today() });
   if (draftMode(e)) { refreshQueue(); return; }
   if (verdicts[e.id]?.v === 'ok') { nextUnreviewed(); return; }
   refreshQueue();
@@ -1277,6 +1341,8 @@ document.addEventListener('click', e => {
   if (hit('[data-dsend]')) { sendBatch(); return; }
   if (hit('[data-dclose]')) { closeDispatch(); return; }
   if ((el = hit('[data-phase]'))) { setPhase(el.dataset.phase); return; }
+  if ((el = hit('[data-product-act]'))) { productAct(el.dataset.productId, el.dataset.productAct); return; }
+  if (hit('[data-product-copy]')) { navigator.clipboard?.writeText(productPlain()).then(() => { $('product-copied').textContent = 'скопировано'; }).catch(() => { $('product-copied').textContent = 'буфер недоступен'; }); return; }
   if ((el = hit('[data-ask-send]'))) { if (!askNow(el.dataset.askSend)) $('note')?.focus(); return; }
   if ((el = hit('[data-move]'))) { moveEntry(Number(el.dataset.move)); return; }
   if ((el = hit('[data-choose]'))) { choose(el.dataset.choose); return; }
@@ -1295,6 +1361,8 @@ document.addEventListener('input', e => {
   if (e.target.id === 'p-q') { paletteIndex = 0; renderPalette(); return; }
   const replyId = e.target.dataset?.noteReply;
   if (replyId && replyOf(replyId)) { replyOf(replyId).note = e.target.value; saveVerdicts(); return; }
+  const productNote = e.target.dataset?.productNote;
+  if (productNote) { setProduct(productNote, { note: e.target.value }); return; }
   const id = e.target.dataset?.note;
   if (!id || !verdicts[id]) return;
   verdicts[id].note = e.target.value;

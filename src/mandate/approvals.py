@@ -14,6 +14,9 @@ HASH_LENGTH = 12
 PIN_PREFIX = "pin:"
 VERIFY_PREFIX = "verify:"
 VERIFY_FILE = "verify-verdicts.yaml"
+PRODUCT_PREFIX = "product:"
+PRODUCT_FILE = "product-questions.yaml"
+PRODUCT_PACK = "product.json"
 TASK_FILE = "task.json"
 
 
@@ -189,7 +192,9 @@ def build(pack, draft, by, previous=(), now=None):
     владелец видел другой текст. Групповая подпись «Что не ломаем» действует только на guard-сценарий.
     Пункт пакета задачи, показанный только для чтения, уже подписан — его оценка не трогается; pin-оценки — в pins.yaml."""
     verdicts = {key: value for key, value in (rounds.read_complete_json(Path(pack) / "verdicts.json") or {}).items()
-                if not key.startswith((PIN_PREFIX, VERIFY_PREFIX))}
+                if not key.startswith((PIN_PREFIX, VERIFY_PREFIX, PRODUCT_PREFIX))}
+    rechosen = {key[len(PRODUCT_PREFIX):] for key, value in (rounds.read_complete_json(Path(pack) / "verdicts.json") or {}).items()
+                if key.startswith(PRODUCT_PREFIX) and isinstance(value, dict) and value.get("resolution") == "rechosen"}
     packed = packed_items(pack)
     previous = {entry.get("id"): entry for entry in previous or []}
     at = (now or datetime.now()).strftime("%Y-%m-%dT%H:%M")
@@ -201,7 +206,7 @@ def build(pack, draft, by, previous=(), now=None):
                 continue
             current = item_hash(kind, item)
             shown = packed.get(item["id"], {})
-            if shown.get("readonly") or verdict_state(verdict, {"hash": current, "stale": shown.get("stale")}) == "stale":
+            if (shown.get("readonly") and item["id"] not in rechosen) or verdict_state(verdict, {"hash": current, "stale": shown.get("stale")}) == "stale":
                 continue
             if packed.get(item["id"], {}).get("hash") != current:
                 skipped.append(f"{item['id']}: текст в черновике изменился после сборки пакета, пересобери draft-pack")
@@ -266,6 +271,32 @@ def verify_verdicts(pack, by, now=None):
     return entries
 
 
+def product_records(pack, spec_dir, signed):
+    """Статусы вопросов продукту из вердиктов `product:<id>`, слитые с product-questions.yaml по id; вопрос
+    сохраняется в записи, чтобы закрытый остался читаемым, когда с подписи снимут `provisional`."""
+    path = Path(spec_dir) / PRODUCT_FILE
+    records = {record["id"]: record for record in (yaml.safe_load(path.read_text()) or [] if path.exists() else [])}
+    questions = {entry.get("id"): entry.get("question") for entry in signed if entry.get("question")}
+    verdicts = rounds.read_complete_json(Path(pack) / "verdicts.json") or {}
+    for key, verdict in verdicts.items():
+        if not key.startswith(PRODUCT_PREFIX) or not isinstance(verdict, dict) or verdict.get("status") not in ("open", "asked", "closed"):
+            continue
+        item_id = key[len(PRODUCT_PREFIX):]
+        record = {"id": item_id, "status": verdict["status"],
+                  **{field: verdict[field] for field in ("asked_at", "closed_at", "resolution") if verdict.get(field)},
+                  **({"note": verdict["note"].strip()} if (verdict.get("note") or "").strip() else {}),
+                  **({"question": questions.get(item_id) or records.get(item_id, {}).get("question")} if questions.get(item_id) or records.get(item_id, {}).get("question") else {})}
+        records[item_id] = record
+    return list(records.values())
+
+
+def clear_answered(entries, records):
+    """Подтверждённый или снятый вопрос снимает `provisional` и `question` с подписи; хэш не меняется."""
+    answered = {record["id"] for record in records if record.get("status") == "closed" and record.get("resolution") in ("confirmed", "withdrawn")}
+    return [{key: value for key, value in entry.items() if key not in ("provisional", "question")} if entry.get("id") in answered else entry
+            for entry in entries]
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Подписи владельца по оценкам консоли: approvals.yaml для черновика спеки")
     parser.add_argument("--pack", required=True, help="каталог пакета консоли с verdicts.json; у пакета задачи pin-оценки уходят в pins.yaml")
@@ -286,6 +317,13 @@ def main(argv=None, prog=None):
     task = task_meta(args.pack)
     if not args.replace:
         entries, counts = merge(previous, entries, {entry["id"] for entry in entries} if task else packed_items(args.pack), draft)
+    records = product_records(args.pack, args.draft, [*previous, *entries]) if task else []
+    if records:
+        entries = clear_answered(entries, records)
+        (Path(args.draft) / PRODUCT_FILE).write_text(yaml.safe_dump(records, allow_unicode=True, sort_keys=False, width=1000))
+        print(f"Вопросы продукту: открыто {sum(1 for record in records if record['status'] == 'open')}, "
+              f"задано {sum(1 for record in records if record['status'] == 'asked')}, закрыто {sum(1 for record in records if record['status'] == 'closed')}; "
+              f"файл {Path(args.draft) / PRODUCT_FILE}")
     out.write_text(yaml.safe_dump(entries, allow_unicode=True, sort_keys=False, width=1000) if entries else "[]\n")
     for line in skipped:
         print(f"Пропущено: {line}")

@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 
-from mandate import approvals, config, validate
+from mandate import approvals, config, rounds, validate
 
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
@@ -249,6 +249,7 @@ def main(argv=None, prog=None):
         "draft": args.draft,
         "pin": pin,
         "task": task,
+        "product": (rounds.read_complete_json(inputs / approvals.PRODUCT_PACK) or {}).get("items", []) if task else [],
         "taskLock": {key: task_meta.get(key) for key in ("tests_locked", "open_forks", "open_reworks")} if task else None,
     }
     template = (Path(__file__).parent / "templates" / "page_template.html").read_text()

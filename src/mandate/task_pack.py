@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from mandate import adapters, approvals, config, draft_pack, pin_pack, pins, rounds
+from mandate import adapters, approvals, config, draft_pack, pin_pack, pins, questions, rounds
 
 SECTIONS = ("forks", "tests", "resign", "verify", "optional", "signed")
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -271,6 +271,21 @@ def verify_items(verify_dir, spec):
     return claims, decisions, assumptions
 
 
+def product_items(spec, signed, records):
+    """Вопросы продукту: предварительные подписи с вопросом и прежние записи product-questions.yaml; нет записи — open."""
+    by_id = {item["id"]: item for kind in DRAFT_KINDS for item in spec[kind]}
+    ids = draft_pack.unique([*[item_id for item_id, entry in signed.items() if entry.get("provisional") and entry.get("question")], *records])
+    items = []
+    for item_id in ids:
+        item, entry, record = by_id.get(item_id, {}), signed.get(item_id, {}), records.get(item_id, {})
+        chosen = questions.chosen_text(item, entry) if entry else ""
+        items.append({"id": item_id, "title": approvals.flat(item.get("title")), "summary": approvals.flat(item.get("summary")),
+                      "chosen": {"approved": "Верно", "rejected": "Ошибка"}.get(chosen, chosen),
+                      "question": approvals.flat(entry.get("question") or record.get("question")), "status": record.get("status", "open"),
+                      **{key: record[key] for key in ("asked_at", "closed_at", "resolution", "note") if record.get(key)}})
+    return items
+
+
 def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, experiment=None, history=None, verify=None):
     """`history(kind, id, hash)` — подписанный текст пункта из истории спеки для карточки переподписи."""
     files = draft_pack.convert(spec, head)
@@ -346,6 +361,8 @@ def main(argv=None, prog=None):
     out = Path(args.out)
     for name, data in files.items():
         rounds.write_json(out / name, data)
+    products = product_items(spec, signed, {record["id"]: record for record in read_yaml(spec_dir / approvals.PRODUCT_FILE)})
+    rounds.write_json(out / approvals.PRODUCT_PACK, {"head": head, "items": products})
     rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve()), **lock})
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     queued = [item for item in items if item.get("queue")]
@@ -364,6 +381,8 @@ def main(argv=None, prog=None):
     print(f"Спека: подписано {sum(1 for item in spec_items if item.get('readonly'))} из {len(spec_items)}; "
           f"тесты: сценариев {len(tests)}, подписано {sum(1 for item in tests if item.get('readonly'))}, не high без подписи {sections['optional']}, "
           f"тестов не найдено {len(missing)}")
+    if products:
+        print(f"Продукту: {sum(1 for item in products if item['status'] != 'closed')} открытых из {len(products)}")
     if lock["tests_locked"]:
         print(f"Подпись тестов закрыта: развилки {', '.join(lock['open_forks']) or 'нет'}; переделки {', '.join(lock['open_reworks']) or 'нет'}")
     if experiment is not None:
