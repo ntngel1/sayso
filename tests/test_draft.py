@@ -155,6 +155,17 @@ class DraftPackTests(DraftFixture):
         self.assertEqual(facts["Источник"], "из проверки ребейза")
         self.assertEqual(facts["Ребейз"], "изменить формулировку — появился бар")
 
+    def test_guard_scenario_carries_its_tests_and_other_kinds_do_not(self):
+        claims = self.items(self.convert(), "claims.json")
+
+        self.assertEqual(claims["S-1-2"]["guard"], {"tests": ["RefundSpec: отклоняет без права"]})
+        self.assertNotIn("guard", claims["S-1-1"])
+
+    def test_guard_without_tests_has_empty_test_list(self):
+        (self.draft / "scenarios.yaml").write_text(SCENARIOS.replace('  tests:\n    - {repo: online, name: "RefundSpec: отклоняет без права"}\n', "  tests: []\n"))
+
+        self.assertEqual(self.items(self.convert(), "claims.json")["S-1-2"]["guard"], {"tests": []})
+
     def test_flows_follow_scenario_sections(self):
         files = self.convert()
 
@@ -263,6 +274,17 @@ class ApproveTests(DraftFixture):
                                            "by": "kirill", "at": "2026-11-04T12:30", "verdict": "approved"})
         self.assertEqual((signed["S-1-2"]["verdict"], signed["S-1-2"]["note"]), ("rejected", "не 403, а 401"))
         self.assertNotIn("A-1-1", signed)
+
+    def test_group_verdict_on_guard_is_approved_via_group(self):
+        signed, _ = self.sign({"S-1-2": {"v": "ok", "choice": "group", "choiceText": "текущее поведение сохраняется", "note": "", "clarify": False}})
+
+        self.assertEqual((signed["S-1-2"]["verdict"], signed["S-1-2"]["chosen_via"]), ("approved", "group"))
+        self.assertNotIn("note", signed["S-1-2"])
+
+    def test_own_scenario_verdict_has_no_chosen_via(self):
+        signed, _ = self.sign({"S-1-2": {"v": "ok", "choice": "ok", "note": ""}})
+
+        self.assertNotIn("chosen_via", signed["S-1-2"])
 
     def test_keep_means_recommended_option(self):
         signed = self.decision({"v": "ok", "choice": "keep", "note": ""})

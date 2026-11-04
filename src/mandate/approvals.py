@@ -66,7 +66,8 @@ def chosen_signature(kind, item, verdict, alternatives_of):
     if verdict.get("v") not in ("ok", "bad") or choice == "ask":
         return None
     if kind != "decision":
-        return {"verdict": "approved" if verdict["v"] == "ok" else "rejected", "note": note}
+        signed = {"verdict": "approved" if verdict["v"] == "ok" else "rejected", "note": note}
+        return {**signed, "chosen_via": "group"} if choice == "group" else signed
     if choice == "own":
         return {"chosen": "own", "own": note, "chosen_via": "manual"}
     if choice and choice.startswith("alt"):

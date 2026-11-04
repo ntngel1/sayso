@@ -62,6 +62,10 @@ def option_title(option, recommendation):
     return f"{title} (рекомендовано)" if option.get("id") == recommendation else title
 
 
+def test_names(scenario):
+    return [test.get("name") if isinstance(test, dict) else str(test) for test in scenario.get("tests") or []]
+
+
 def scenario_note(scenario, by_id):
     parts = [KIND_WORDS.get(scenario.get("kind"), scenario.get("kind") or ""), SOURCE_WORDS.get(scenario.get("source"), scenario.get("source") or "")]
     if scenario.get("rebase"):
@@ -76,7 +80,7 @@ def scenario_note(scenario, by_id):
         parts.append(f"отказ для {scenario['negative_of']}" + (f" «{positive['title']}»" if positive.get("title") else ""))
     if scenario.get("decisions"):
         parts.append(f"решения: {', '.join(scenario['decisions'])}")
-    tests = [test.get("name") if isinstance(test, dict) else str(test) for test in scenario.get("tests") or []]
+    tests = test_names(scenario)
     if tests:
         parts.append(f"существующие тесты: {'; '.join(tests)}")
     text = "; ".join(part for part in parts if part)
@@ -92,7 +96,7 @@ def scenario_facts(scenario, by_id, negatives):
     """Факты сценария строками таблицы; `refs` — id пунктов, которые страница делает ссылками."""
     origin = ORIGIN_WORDS.get(scenario.get("origin"), scenario.get("origin") or "")
     rebase = scenario.get("rebase") or {}
-    tests = [test.get("name") if isinstance(test, dict) else str(test) for test in scenario.get("tests") or []]
+    tests = test_names(scenario)
     pair, pair_refs = "", []
     if scenario.get("negative_of"):
         pair, pair_refs = f"негативный сценарий к {titled(scenario['negative_of'], by_id)}", [scenario["negative_of"]]
@@ -141,7 +145,9 @@ def convert(draft, head):
             **{key: approvals.flat(scenario.get(key)) for key in ("given", "when", "then")},
             "code": code, "evidence": {"level": "none", "refs": []}, "risk": scenario.get("risk"),
             "assumptions": linked, "note": scenario_note(scenario, by_id),
-            "facts": scenario_facts(scenario, by_id, negatives.get(scenario["id"], [])), "hash": approvals.item_hash("scenario", scenario)})
+            "facts": scenario_facts(scenario, by_id, negatives.get(scenario["id"], [])),
+            **({"guard": {"tests": test_names(scenario)}} if scenario.get("kind") == "guard" else {}),
+            "hash": approvals.item_hash("scenario", scenario)})
 
     decision_items = []
     for decision in decisions:
