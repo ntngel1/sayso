@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 import yaml
@@ -344,6 +345,30 @@ class SlotExperimentTests(TaskFixture):
 
         self.assertEqual((seconds, signed), ({"B": [30.0, 60.0], "A": [20.0]}, {"B": 2, "A": 2}))
         self.assertIn("B                2           2          45      52", timing.table(seconds, signed))
+
+
+class TimingTests(unittest.TestCase):
+
+    def test_any_pack_gets_seconds_per_item_type_resigns_and_active_minutes(self):
+        verdicts = {"S-1": {"v": "ok", "at": "2026-11-04T10:00:00"}, "D-1": {"v": "ok", "at": "2026-11-04T10:00:40"},
+                    "pin:S-1": {"v": "ok", "at": "2026-11-04T10:01:00"}, "verify:c1": {"v": "bad", "at": "2026-11-04T10:01:30"},
+                    "S-2": {"v": "ok", "at": "2026-11-04T10:30:00", "history": [{"v": "bad"}]}, "A-1": {"v": "ok", "at": "2026-11-04T10:30:15"},
+                    "task:1": {"v": "ask", "at": "2026-11-04T10:30:20"}, "S-3": {"v": "ok", "at": "2026-11-04T10:30:45"}}
+
+        lines = timing.fatigue(verdicts).splitlines()
+
+        self.assertEqual([line.split() for line in lines[1:6]], [["S", "3", "1", "30", "30"], ["D", "1", "1", "40", "40"], ["A", "1", "1", "15", "15"],
+                                                                 ["pin", "1", "1", "20", "20"], ["verify", "1", "1", "30", "30"]])
+        self.assertEqual(lines[6:], ["Переподписей (пунктов с историей): 1", "Активно: 2 мин"])
+
+    def test_timing_command_works_without_experiment(self):
+        with tempfile.TemporaryDirectory() as folder:
+            rounds.write_json(Path(folder) / "verdicts.json", {"S-1": {"v": "ok", "at": "2026-11-04T10:00:00"}, "S-2": {"v": "ok", "at": "2026-11-04T10:00:10"}})
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = timing.main(["--inputs", folder])
+
+        self.assertEqual((code, out.getvalue().splitlines()[1].split()), (0, ["S", "2", "1", "10", "10"]))
+        self.assertNotIn("вариант", out.getvalue())
 
 
 class StaleRejectedPinTests(TaskFixture):
