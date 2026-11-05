@@ -337,6 +337,9 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .l-st { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .l-row.todo .l-st { color: var(--accent); }
 .l-row.answer .l-st { color: var(--bad); font-weight: 600; }
+.l-more .l-text { color: var(--accent); font-weight: 500; }
+.sit { display: inline-flex; gap: 6px; align-items: center; }
+.sit input { width: 56px; font: inherit; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; background: var(--panel); color: var(--ink); }
 .l-row.off, .l-row.off .l-id, .l-row.off .l-st { color: var(--faint); }
 .l-row.off .l-st.linkish { color: var(--accent); }
 .rule { display: flex; flex-direction: column; gap: 8px; }
@@ -652,7 +655,11 @@ const PAGE_TITLE = DATA.title;
 const PAGE_SUB = DATA.subtitle;
 
 const inGuardBlock = e => e.group === GUARD_GROUP && e !== guardBlock;
-const visibleEntries = () => DATA.task ? entries.filter(e => listed(e)) : entries.filter(e => inGuardBlock(e) ? e.id === currentId : ((!filter.flow || e.flowKeys.includes(filter.flow)) && (!filter.module || e.modules.includes(filter.module))
+const SITTING = 35;
+const sitting = { size: Number(store.get('sitting')) || SITTING, open: false };
+const folded = () => DATA.task && filter.view === 'queue' && !filter.phase && !sitting.open;
+const queueRows = () => entries.filter(e => listed(e));
+const visibleEntries = () => DATA.task ? (folded() ? queueRows().slice(0, sitting.size) : queueRows()) : entries.filter(e => inGuardBlock(e) ? e.id === currentId : ((!filter.flow || e.flowKeys.includes(filter.flow)) && (!filter.module || e.modules.includes(filter.module))
   && (filter.group === null || e.group === filter.group) && (!filter.hideDone || !reviewed(e.id) || e.id === currentId)))
   .sort((a, b) => a.group - b.group);
 const queueFlowOf = e => sourceOf(e).queue_flow ?? '';
@@ -708,6 +715,7 @@ function taskFilters() {
 function taskBar() {
   const screens = [['decided', 'Итог', DECIDED.count || 0], ['product', 'Продукту', productOpen().length, !PRODUCT.length], ['taskq', 'Вопросы по задаче', taskKeys().length]];
   $('bar').innerHTML = `<b>${esc(PAGE_TITLE)}</b><span class="mono">${esc(DATA.head.slice(0, 9))}</span>
+    <label class="sit">заход <input type="number" min="1" inputmode="numeric" id="sitting" value="${sitting.size}" aria-label="Карточек в заходе"></label>
     <span class="t-screens push">${screens.map(([key, name, n, off]) => `<button type="button" class="linkish" data-phase="${key}" aria-pressed="${filter.phase === key}"${off ? ' disabled' : ''}>${name} · ${n}</button>`).join('')}</span>
     ${unreadHtml()}${batchHtml()}<a class="back-small" href="/">все проверки${server.others ? ` (${server.others})` : ''}</a>`;
   $('view-queue').firstElementChild.classList.toggle('screen', !!filter.phase);
@@ -1292,7 +1300,11 @@ function codeBar(visible) {
 }
 
 function codeNav(visible) {
-  if (DATA.task) { $('nav').innerHTML = listHtml(visible); return; }
+  if (DATA.task) {
+    const rest = folded() ? queueRows().length - visible.length : 0;
+    $('nav').innerHTML = listHtml(visible) + (rest > 0 ? `<button type="button" class="l-row l-more" data-unfold><span></span><span class="l-text">Дальше · ${rest}</span><span></span></button>` : '');
+    return;
+  }
   $('nav').innerHTML = visible.map(e => {
     const v = markOf(e.id);
     const cls = (e.id === currentId ? 'current' : v === 'answer' || v === 'resign' ? 'ans' : v ? 'done' : e.base === 0 || e.tier <= 1 ? 'hot' : '') + (unreadAnswer(e.id) ? ' unread' : '');
@@ -1530,6 +1542,7 @@ function openEntry(id) {
   if (DATA.task) {
     filter.phase = null;
     if (!listed(e)) filter.view = 'all';
+    else if (filter.view === 'queue' && !visibleEntries().includes(e)) sitting.open = true;
   } else if (!inGuardBlock(e) && !visibleEntries().includes(e)) clearFilters();
   currentId = id;
   codeTab = 0;
@@ -1608,6 +1621,7 @@ document.addEventListener('click', e => {
   if ((el = hit('[data-pidx]'))) { pickPalette(Number(el.dataset.pidx)); return; }
   if (t === $('palette')) { closePalette(); return; }
   if (hit('[data-palette]')) { openPalette(); return; }
+  if (hit('[data-unfold]')) { sitting.open = true; refreshQueue(); return; }
   if (t === $('dispatch')) { closeDispatch(); return; }
   if (hit('[data-dispatch]')) { openDispatch(); return; }
   if (hit('[data-dsend]')) { sendBatch(); return; }
@@ -1638,6 +1652,12 @@ document.addEventListener('click', e => {
   if (hit('[data-clear]')) { clearFilters(); refreshQueue(); }
 });
 document.addEventListener('change', e => {
+  if (e.target.id === 'sitting') {
+    const size = Math.floor(Number(e.target.value));
+    if (size >= 1) { sitting.size = size; store.set('sitting', size); }
+    refreshQueue();
+    return;
+  }
   const member = e.target.dataset?.groupCheck;
   if (member) { if (e.target.checked) groupUnchecked.delete(member); else groupUnchecked.add(member); refreshQueue(); return; }
   const id = e.target.dataset?.clarify;
