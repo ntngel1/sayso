@@ -3,11 +3,14 @@ from http.client import HTTPConnection
 import io
 from http.server import ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import threading
 import unittest
+
+import yaml
 
 from mandate import config, mutations, page, rounds, serve, validate
 from mandate.adapters import scalatest as tests_index
@@ -546,6 +549,46 @@ class ServeTests(unittest.TestCase):
         self.assertEqual((status, json.loads(data)), (200, {"round": 1}))
         self.assertTrue((self.inputs / "rounds" / "1-request.json").exists())
         self.assertEqual(self.call("POST", "/p/pr1/api/rounds", {"head": "abc", "items": [{"id": "c2"}]})[0], 409)
+
+
+class WatchTests(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.repo, self.spec, self.inputs = root / "repo", root / "spec", root / "pack"
+        for folder in (self.repo, self.spec, self.inputs):
+            folder.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "base"], cwd=self.repo, check=True)
+        (self.spec / "scenarios.yaml").write_text("[]\n")
+        (root / "journal.yaml").write_text("[]\n")
+        (self.inputs / "pack.yaml").write_text(yaml.safe_dump({"spec": str(self.spec), "journal": str(root / "journal.yaml"), "repo": str(self.repo), "mutations": ""}))
+        self.registry = root / "packs.json"
+        serve.register(self.registry, self.inputs)
+        self.calls = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_rebuild(self, args, **kwargs):
+        self.calls.append(args[-2:])
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def test_pack_is_rebuilt_once_when_spec_or_head_changes_and_not_on_first_look(self):
+        seen = {}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+            path = self.spec / "scenarios.yaml"
+            os.utime(path, (path.stat().st_atime, path.stat().st_mtime + 10))
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+            subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "next"], cwd=self.repo, check=True)
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+
+        self.assertEqual(self.calls, [["rebuild", str(self.inputs.resolve())]] * 2)
+        self.assertEqual(out.getvalue().count("pack: пересборка готова"), 2)
 
 
 class ValidateTests(unittest.TestCase):

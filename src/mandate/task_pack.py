@@ -24,6 +24,7 @@ VERIFY_KINDS = {
     "mutation": ("мутация выжила", [("ok", "Допустимо, тест не нужен"), ("bad", "Нужен тест"), ("ask", "Вопрос")]),
 }
 HISTORY_DEPTH = 30
+PACK_ARGS = "pack.yaml"
 ITEM_ID = re.compile(r"\b[SDA]-\d+-R?\d+\b")
 KIND_MARKS = {"changed": "меняет текущее", "guard": "не ломаем"}
 ASSUMPTION_WORDS = {"confirmed": "подтверждено", "contradicted": "опровергнуто", "unverified": "не проверено"}
@@ -518,6 +519,24 @@ def locate_test(adapter, root, extras, test):
     return adapter.test_source(root, module, suite, name)
 
 
+def resolved_list(value, separator=","):
+    """Пути через запятую — абсолютными; у `префикс=путь` — только путь."""
+    parts = []
+    for part in (part.strip() for part in (value or "").split(separator) if part.strip()):
+        prefix, equals, path = part.rpartition("=")
+        parts.append(f"{prefix}{equals}{Path(path).resolve()}")
+    return ",".join(parts)
+
+
+def saved_args(args, head):
+    """Аргументы сборки для `mandate rebuild`: пути абсолютные, чтобы пересборка не зависела от каталога запуска."""
+    return {"spec": str(Path(args.spec).resolve()), "journal": str(Path(args.journal).resolve()), "repo": str(Path(args.repo).resolve()),
+            "repo_extra": resolved_list(args.repo_extra), "mutations": resolved_list(args.mutations),
+            "verify": str(Path(args.verify).resolve()) if args.verify else "", "rework_done": args.rework_done,
+            "title": args.title, "subtitle": args.subtitle, "out": str(Path(args.out).resolve()),
+            "config": str(Path(args.config).resolve()) if args.config else "", "head": head}
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Один пакет консоли на задачу: развилки и переподписи спеки, «тест про это» по журналу, подписанное — для чтения")
     parser.add_argument("--spec", required=True, help="каталог спеки изменения spec/changes/KO-<n> с approvals.yaml и pins.yaml")
@@ -571,6 +590,7 @@ def main(argv=None, prog=None):
     products = product_items(spec, signed, {record["id"]: record for record in read_yaml(spec_dir / approvals.PRODUCT_FILE)})
     rounds.write_json(out / approvals.PRODUCT_PACK, {"head": head, "items": products})
     rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve()), **lock})
+    (out / PACK_ARGS).write_text(yaml.safe_dump(saved_args(args, head), allow_unicode=True, sort_keys=False, width=1000))
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     grouped = [item for item in items if item.get("group")]
     queued = [item for item in items if item.get("queue") and not item.get("group")] + grouped[:1]

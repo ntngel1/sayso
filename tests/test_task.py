@@ -9,7 +9,7 @@ import unittest
 
 import yaml
 
-from mandate import approvals, page, pin_pack, pins, questions, rounds, task_pack, timing, validate
+from mandate import approvals, page, pin_pack, pins, questions, rebuild, rounds, task_pack, timing, validate
 from test_pin import JOURNAL, SPEC_FILE, PinFixture
 
 DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "что отвечать",
@@ -1192,6 +1192,34 @@ class BranchTests(TaskFixture):
 
         self.assertEqual([(entry["id"], entry.get("chosen_via")) for entry in signed if entry["id"].startswith("S-")], [("S-1-5", "rule")])
         self.assertIn("Пропущено: S-1-3: сценарий выпал: D-1-1 = a, оценка не применена", output)
+
+
+class RebuildTests(TaskFixture):
+
+    def test_task_pack_saves_its_arguments_and_rebuild_repeats_it_with_the_page(self):
+        self.build_task("--rework-done", "D-1-1", "--subtitle", "Возврат")
+        saved = yaml.safe_load((self.pack / "pack.yaml").read_text())
+        self.assertEqual({key: saved[key] for key in ("spec", "journal", "repo", "out", "rework_done", "title", "subtitle", "head")},
+                         {"spec": str(self.spec.resolve()), "journal": str(self.journal.resolve()), "repo": str(self.root.resolve()),
+                          "out": str(self.pack.resolve()), "rework_done": "D-1-1", "title": "KO-1", "subtitle": "Возврат", "head": self.head})
+        self.assertEqual((saved["repo_extra"], saved["mutations"], saved["verify"]), ("", "", ""))
+        self.sign(self.closed_forks())
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = rebuild.main([str(self.pack)])
+
+        decisions = {item["id"]: item for item in json.loads((self.pack / "decisions.json").read_text())["items"]}
+        self.assertEqual((code, decisions["D-1-1"].get("readonly")), (0, True))
+        self.assertIn("Возврат", (self.pack / "page.html").read_text())
+
+    def test_rebuild_without_saved_arguments_explains_what_to_do(self):
+        self.pack.mkdir()
+
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = rebuild.main([str(self.pack)])
+
+        self.assertEqual(code, 1)
+        self.assertIn("pack.yaml", err.getvalue())
 
 
 if __name__ == "__main__":

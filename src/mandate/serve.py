@@ -4,8 +4,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+import threading
+import time
 import urllib.request
+
+import yaml
 
 from mandate import approvals, rounds
 
@@ -13,6 +18,7 @@ MARKER_HEADER = "X-Review-Pack"
 MAX_BODY = 2 * 1024 * 1024
 DEFAULT_REGISTRY = Path(os.environ.get("REVIEW_PACK_HOME", Path.home() / ".review-pack")) / "packs.json"
 PACKS_PAGE = Path(__file__).parent / "templates" / "packs_template.html"
+WATCH_SECONDS = 5
 
 
 def load_registry(registry):
@@ -226,6 +232,41 @@ def make_handler(registry, port, extra_hosts=()):
     return Handler
 
 
+def watched_state(saved):
+    """Что пересобирает пакет: время изменения файлов спеки, журнала и результатов мутаций и HEAD репозитория."""
+    paths = [path for path in Path(saved["spec"]).glob("*") if path.is_file()] + [Path(saved["journal"])]
+    for part in (Path(part) for part in (saved.get("mutations") or "").split(",") if part):
+        paths += sorted(part.rglob("mutations.json")) if part.is_dir() else [part]
+    head = subprocess.run(["git", "-C", saved["repo"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    return sorted((str(path), path.stat().st_mtime) for path in paths if path.exists()), head
+
+
+def watch_once(registry, seen, run=subprocess.run):
+    """Один обход пакетов с pack.yaml: первый раз запоминает состояние, при изменении пересобирает. По одному, по очереди."""
+    for name, pack in load_registry(registry).items():
+        saved_path = Path(pack["inputs"]) / "pack.yaml"
+        if not saved_path.exists():
+            continue
+        saved = yaml.safe_load(saved_path.read_text()) or {}
+        state = watched_state(saved)
+        if name in seen and seen[name] != state:
+            result = run([sys.executable, "-m", "mandate.cli", "rebuild", pack["inputs"]], capture_output=True, text=True)
+            tail = (result.stderr or result.stdout or "").strip().splitlines()[-1:] or [""]
+            print(f"{name}: пересборка {'готова' if result.returncode == 0 else 'упала: ' + tail[0]}", flush=True)
+            state = watched_state(saved)
+        seen[name] = state
+
+
+def watch(registry):
+    seen = {}
+    while True:
+        try:
+            watch_once(registry, seen)
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            print(f"Наблюдение за пакетами: {error}", flush=True)
+        time.sleep(WATCH_SECONDS)
+
+
 def server_alive(port):
     request = urllib.request.Request(f"http://127.0.0.1:{port}/api/packs", headers={MARKER_HEADER: "1"})
     try:
@@ -249,6 +290,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--host", default="127.0.0.1", help="адрес, на котором слушать; 0.0.0.0 — все интерфейсы")
     parser.add_argument("--allow-host", action="append", default=[], help="ещё один допустимый Host (host или host:port), например адрес Mac в сети телефона; можно несколько раз")
     parser.add_argument("--forget", action="store_true", help="убрать пакет из списка проверок")
+    parser.add_argument("--watch", action="store_true", help="каждые 5 с пересобирать пакеты с pack.yaml, когда меняются спека, журнал, мутации или HEAD")
     parser.add_argument("--registry", default=str(DEFAULT_REGISTRY), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.forget:
@@ -262,6 +304,8 @@ def main(argv=None, prog=None):
     url = f"http://127.0.0.1:{args.port}/p/{name}/"
     if server_alive(args.port):
         print(f"Сервер уже работает, проверка добавлена: {url}")
+        if args.watch:
+            print("--watch действует только в процессе, который запустил сервер")
         return 0
     try:
         hosts = extra_hosts(args.host, args.allow_host, args.port)
@@ -272,6 +316,9 @@ def main(argv=None, prog=None):
     print(f"Проверка: {url}\nВсе проверки: http://127.0.0.1:{args.port}/", flush=True)
     for host in hosts:
         print(f"С другого устройства: http://{host}/p/{name}/", flush=True)
+    if args.watch:
+        threading.Thread(target=watch, args=(args.registry,), daemon=True).start()
+        print("Пакеты с pack.yaml пересобираются при изменении спеки, журнала, мутаций и HEAD", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
