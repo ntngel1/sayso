@@ -75,6 +75,34 @@ def pack_summary(name, inputs):
     }
 
 
+def kept_choice(item, verdict):
+    """Выбор развилки совпадает с реализованным, а без него — с рекомендованным; у остальных пунктов выбора нет."""
+    if "options" not in item:
+        return True
+    try:
+        signed = approvals.chosen_signature("decision", item, verdict, approvals.alternatives) or {}
+    except ValueError:
+        return False
+    return signed.get("chosen") == (item.get("implemented") or item.get("recommendation"))
+
+
+def only_confirmations(inputs, body):
+    """Пачка без замечаний: каждое подтверждение — «верно» без заметки и без выбора не того, что сделано или рекомендовано.
+    Такую пачку агенту разбирать нечего."""
+    confirmed = body.get("confirmed") or []
+    if body.get("items") or not confirmed:
+        return False
+    verdicts = rounds.read_complete_json(Path(inputs) / "verdicts.json") or {}
+    packed = approvals.packed_items(inputs)
+    for entry in confirmed:
+        verdict = {"v": "ok", **verdicts.get(entry.get("id"), {}), **({"choice": entry["choice"]} if entry.get("choice") else {})}
+        if verdict["v"] != "ok" or (verdict.get("note") or "").strip() or verdict.get("choice") == "own":
+            return False
+        if not kept_choice(packed.get(entry.get("id"), {}), verdict):
+            return False
+    return True
+
+
 def make_handler(registry, port, extra_hosts=()):
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", *extra_hosts}
 
@@ -185,6 +213,12 @@ def make_handler(registry, port, extra_hosts=()):
                 number = rounds.create_round(inputs, body.get("items") or [], body.get("head", ""), body.get("confirmed") or [])
             except ValueError as error:
                 self.send_json(409, {"error": str(error)})
+                return
+            if only_confirmations(inputs, body):
+                rounds.write_json(rounds.rounds_dir(inputs) / f"{number}-response.json",
+                                  {"round": number, "status": "fixed", "note": "только подтверждения", "items": []})
+                print(f"{name}: пачка {number}, только подтверждения ({len(body['confirmed'])}), закрыта без агента", flush=True)
+                self.send_json(200, {"round": number})
                 return
             print(f"{name}: пачка {number}, замечаний {len(body.get('items') or [])}, подтверждено {len(body.get('confirmed') or [])}", flush=True)
             self.send_json(200, {"round": number})

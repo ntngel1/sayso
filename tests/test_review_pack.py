@@ -521,6 +521,25 @@ class ServeTests(unittest.TestCase):
         self.assertEqual((status, [pack["name"] for pack in json.loads(data)]), (200, ["pr1"]))
         self.assertIn("Проверки", self.call("GET", "/")[1].decode())
 
+    def test_batch_of_plain_confirmations_is_closed_at_once_and_a_noted_or_other_choice_waits_for_the_agent(self):
+        rounds.write_json(self.inputs / "decisions.json", {"head": "abc", "items": [
+            {"id": "D-1", "options": [{"id": "a"}, {"id": "b"}], "recommendation": "a"}]})
+        rounds.write_json(self.inputs / "verdicts.json", {"c1": {"v": "ok", "choice": "ok"}, "c2": {"v": "ok", "choice": "ok", "note": "но проверь логи"},
+                                                          "D-1": {"v": "ok", "choice": "opt0"}})
+        plain = [{"id": "c1", "choice": "ok"}, {"id": "D-1", "choice": "opt0"}]
+
+        first = self.call("POST", "/p/pr1/api/rounds", {"head": "abc", "items": [], "confirmed": plain})
+        noted = self.call("POST", "/p/pr1/api/rounds", {"head": "abc", "items": [], "confirmed": [{"id": "c2", "choice": "ok"}]})
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            pending = rounds.main(["pending", "--inputs", str(self.inputs), "--by", "a"])
+
+        response = json.loads((self.inputs / "rounds" / "1-response.json").read_text())
+        self.assertEqual((json.loads(first[1]), response["status"], response["note"]), ({"round": 1}, "fixed", "только подтверждения"))
+        self.assertTrue((self.inputs / "rounds" / "1-request.json").exists())
+        self.assertEqual((json.loads(noted[1]), pending, Path(out.getvalue().strip()).name), ({"round": 2}, 0, "2-request.json"))
+        self.assertFalse((self.inputs / "rounds" / "2-response.json").exists())
+        self.assertFalse(serve.only_confirmations(self.inputs, {"items": [], "confirmed": [{"id": "D-1", "choice": "opt1"}]}))
+
     def test_creates_round_and_refuses_second_until_answered(self):
         status, data, _ = self.call("POST", "/p/pr1/api/rounds", {"head": "abc", "items": [{"id": "c1"}]})
 
