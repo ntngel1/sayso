@@ -886,6 +886,60 @@ console.log(JSON.stringify([...before, unsentCount(), batchHtml()]));"""
         self.assertEqual((after, empty), (0, '<span class="c-wait">Нечего отправлять</span>'))
 
 
+class SecondRepoTests(TaskFixture):
+
+    BACKEND_SPEC = """package ru.gw
+
+class OkAdminSpec extends BaseSpec {
+  "S-1-1 вызывать ok-admin с токеном" in {
+    val response = client.refund()
+    response.status mustBe 204
+  }
+}
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.backend = self.root / "backend-wt"
+        (self.backend / "gateway" / "test").mkdir(parents=True)
+        (self.backend / "gateway" / "test" / "OkAdminSpec.scala").write_text(self.BACKEND_SPEC)
+        subprocess.run(["git", "init", "-q"], cwd=self.backend, check=True)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A"], cwd=self.backend, check=True)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"], cwd=self.backend, check=True)
+        backend_record = {"scenario": "S-1-1", "tests": [{"module": "backend/gateway-web-main", "suite": "ru.gw.OkAdminSpec", "name": "S-1-1 вызывать ok-admin с токеном"}],
+                          "red": {"how": "compile", "tail": "not found"}, "mutation": {"file": "gateway/Client.scala", "old": "a", "new": "b", "verified": True}}
+        docs_record = {"scenario": "S-1-2", "tests": [], "red": {"how": "docs", "tail": "порядок выкатки"}, "note": "docs/rollout.md, раздел «Откат»"}
+        self.write_journal([backend_record, docs_record])
+
+    def test_backend_test_is_read_from_its_worktree_and_verified_mutation_counts_as_killed(self):
+        self.sign(self.closed_forks())
+        items = self.build_task("--repo-extra", f"backend={self.backend}")
+        test = items["pin:S-1-1"]["pin"]["tests"][0]
+
+        self.assertEqual((test["found"], test["repo"], test["file"], test["line"]), (True, "backend", "gateway/test/OkAdminSpec.scala", 4))
+        self.assertEqual(items["pin:S-1-1"]["code"], [])
+        self.assertEqual(items["pin:S-1-1"]["evidence_of"], {"red": True, "mutation": "killed", "found": True, "enough": True})
+        self.assertFalse(self.build_task()["pin:S-1-1"]["pin"]["tests"][0]["found"])
+
+    def test_documented_only_scenario_is_out_of_the_test_queue(self):
+        item = self.build_task("--repo-extra", f"backend={self.backend}")["pin:S-1-2"]
+
+        self.assertEqual((item["queue"], item["readonly"], item["docs"], item["section"]), (False, True, True, "signed"))
+        self.assertEqual(item["signed"], "проверяется документом: docs/rollout.md, раздел «Откат»")
+        self.assertEqual(item["evidence"], {"level": "none", "refs": []})
+
+    def test_approve_writes_repo_into_pins_of_backend_tests(self):
+        self.sign(self.closed_forks())
+        items = self.build_task("--repo-extra", f"backend={self.backend}")
+        rounds.write_json(self.pack / "verdicts.json", {"pin:S-1-1": {"v": "ok", "choice": "evidence", "hash": approvals.verdict_hash(items["pin:S-1-1"])}})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        pinned = yaml.safe_load((self.spec / "pins.yaml").read_text())
+        self.assertEqual([(entry["scenario"], entry["repo"], entry["chosen_via"]) for entry in pinned], [("S-1-1", "backend", "evidence")])
+
+
 class ResignDiffTests(TaskFixture):
 
     def scenario(self, scenario_id):

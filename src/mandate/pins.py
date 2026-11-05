@@ -50,7 +50,7 @@ def build(pack, spec, journal, by, previous=(), now=None, prefix=""):
             continue
         for test in tests:
             key = pin_pack.test_key(test)
-            entry = {"scenario": scenario_id, "test": key, "body_hash": test["body_hash"], "by": by, "at": at,
+            entry = {"scenario": scenario_id, "test": key, **({"repo": test["repo"]} if test.get("repo") else {}), "body_hash": test["body_hash"], "by": by, "at": at,
                      "verdict": "approved" if verdict["v"] == "ok" else "rejected", **({"note": note} if note else {}),
                      **({"chosen_via": "evidence"} if verdict.get("choice") == "evidence" else {})}
             old = previous.get((scenario_id, *key.values()))

@@ -664,6 +664,7 @@ const shortId = id => id.replace(/^(?:pin:)?((?:verify:)?[SDA])-\d+-/, '$1-');
 function rowStatus(e) {
   if (e.kind === 'group') { const left = groupMembers().filter(m => !reviewed(m.id)).length; return left ? { text: `группа · ${left}`, cls: 'todo' } : { text: '✓', cls: 'done' }; }
   if (unreadAnswer(e.id)) return { text: 'ответ', cls: 'answer' };
+  if (sourceOf(e).docs) return { text: 'документ', cls: 'done', title: sourceOf(e).signed || '' };
   const reasonText = reason => reason.kind === 'rejected' ? 'прежняя подпись: не про это' : reason.kind === 'changed' ? `тесты изменились после подписи ${dayMonth(reason.at)}` : 'первый раз';
   if (sourceOf(e).locked) return { text: 'заблок.', cls: 'muted', title: sourceOf(e).pin_reason ? `заблок. · ${reasonText(sourceOf(e).pin_reason)}` : '' };
   if (verdicts[e.id]?.v === 'ask' && waitingRound(e.id)) return { text: 'вопрос задан', cls: 'muted' };

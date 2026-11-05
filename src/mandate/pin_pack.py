@@ -47,13 +47,14 @@ def merge_journal(journal):
     merged = {}
     for entry in journal:
         record = merged.setdefault(entry.get("scenario"), {"scenario": entry.get("scenario"), "tests": [], "reds": [], "green": True,
-                                                          "commits": [], "mutations": []})
+                                                          "commits": [], "mutations": [], "notes": []})
         known = [test_key(test) for test in record["tests"]]
         record["tests"] += [test for test in entry.get("tests") or [] if test_key(test) not in known]
         record["reds"] += [entry["red"]] if entry.get("red") else []
         record["green"] = record["green"] and bool(entry.get("green"))
         record["commits"] += [str(commit) for commit in entry.get("commits") or [] if str(commit) not in record["commits"]]
         record["mutations"] += [entry["mutation"]] if entry.get("mutation") else []
+        record["notes"] += [approvals.flat(entry["note"])] if entry.get("note") else []
     return list(merged.values())
 
 
@@ -62,7 +63,7 @@ def pin_claim(scenario, flow, tests, pin):
         "id": scenario["id"], "title": scenario.get("title"), "flow": flow,
         "claim": f"Дано {approvals.flat(scenario.get('given'))} / Когда {approvals.flat(scenario.get('when'))} / Тогда {approvals.flat(scenario.get('then'))}",
         **{key: approvals.flat(scenario.get(key)) for key in ("given", "when", "then")},
-        "code": [test["excerpt"]["ref"] for test in tests if test["found"]],
+        "code": [test["excerpt"]["ref"] for test in tests if test["found"] and not test.get("repo")],
         "evidence": {"level": "unit-test", "refs": [f"{test['suite']}: {test['name']}" for test in tests]},
         "risk": scenario.get("risk"), "assumptions": [], "pin": {"tests": tests, **pin}, **draft_pack.summary_of(scenario),
         "hash": approvals.item_hash("scenario", scenario)}
