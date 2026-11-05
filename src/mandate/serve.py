@@ -124,6 +124,28 @@ def make_handler(registry, port, extra_hosts=()):
             self.end_headers()
             self.wfile.write(body)
 
+        def send_data(self, path):
+            """Данные страницы: ETag по времени и размеру файла — проверка свежести с телефона не тянет мегабайты заново."""
+            if not path.exists():
+                self.send_json(404, {"error": "нет data.json: пересобери страницу"})
+                return
+            stat = path.stat()
+            tag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+            if self.headers.get("If-None-Match") == tag:
+                self.send_response(304)
+                self.send_header("ETag", tag)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            body = path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("ETag", tag)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def send_json(self, status, data):
             self.send_body(status, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8")
 
@@ -177,6 +199,8 @@ def make_handler(registry, port, extra_hosts=()):
                 self.redirect(f"/p/{name}/")
             elif rest in ("/", "/index.html"):
                 self.send_body(200, (inputs / "page.html").read_bytes(), "text/html; charset=utf-8")
+            elif rest == "/data.json":
+                self.send_data(inputs / "data.json")
             elif rest == "/api/state":
                 verdicts = rounds.read_complete_json(inputs / "verdicts.json") or {}
                 self.send_json(200, {"reviewPack": True, "pack": name, "verdicts": verdicts, "rounds": rounds.load_rounds(inputs)})

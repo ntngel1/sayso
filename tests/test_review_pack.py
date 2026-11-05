@@ -515,6 +515,19 @@ class ServeTests(unittest.TestCase):
 
         self.assertEqual(taken, [(0, "1-request.json"), (0, "2-request.json"), (1, None)])
 
+    def test_page_data_is_served_with_etag_and_unchanged_data_is_not_sent_again(self):
+        self.assertEqual(self.call("GET", "/p/pr1/data.json")[0], 404)
+        (self.inputs / "data.json").write_text('{"items": []}')
+        connection = HTTPConnection("127.0.0.1", self.port)
+        connection.request("GET", "/p/pr1/data.json")
+        response = connection.getresponse()
+        tag, body, cache = response.getheader("ETag"), response.read(), response.getheader("Cache-Control")
+        connection.close()
+
+        self.assertEqual((response.status, body, cache), (200, b'{"items": []}', "no-cache"))
+        self.assertEqual(self.call("GET", "/p/pr1/data.json", headers={"If-None-Match": tag})[:2], (304, b""))
+        self.assertEqual(self.call("GET", "/p/pr1/data.json", headers={"Host": "evil.test"})[0], 403)
+
     def test_unknown_pack_is_not_found(self):
         self.assertEqual(self.call("GET", "/p/nope/")[0], 404)
 
