@@ -1,4 +1,5 @@
 <title>__TITLE__</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Golos+Text:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&family=Onest:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
@@ -318,7 +319,25 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .qv-task.screen .c-pane { grid-column: 1; grid-row: 3; }
 .qv-task.screen .c-side { grid-column: 2; grid-row: 3; }
 @media (min-width: 1000px) { .qv-task .t-list { overflow-y: auto; } }
-@media (max-width: 999px) { .qv-task, .qv-task.screen { grid-template-columns: minmax(0, 1fr); } .qv-task .t-list { max-height: 40vh; overflow-y: auto; } }
+@media (max-width: 999px) { .qv-task, .qv-task.screen { grid-template-columns: minmax(0, 1fr); } .qv-task .t-list { max-height: 40vh; overflow-y: auto; }
+  .qv-task.screen .c-pane, .qv-task.screen .c-side { grid-column: 1; grid-row: auto; } }
+.code-toggle { display: none; }
+@media (max-width: 699px) {
+  body { margin: 0; }
+  .qv-task { grid-template-rows: none; min-height: 100dvh; }
+  .qv-task .c-head, .qv-task .t-filters { padding-inline: max(16px, env(safe-area-inset-left, 0px)) max(16px, env(safe-area-inset-right, 0px)); }
+  .qv-task .c-side { border-inline: 0; border-bottom: 1px solid var(--line); }
+  .qv-task .c-side-body { padding: 16px; }
+  .qv-task .l-row { padding: 9px 16px; min-height: 40px; }
+  .qv-task .l-flow { padding-inline: 16px; }
+  .qv-task .c-foot { display: none; }
+  .qv-task .c-opt, .qv-task .c-send, .qv-task .t-filters [data-view] { min-height: 44px; }
+  .qv-task .c-pane { border-right: 0; }
+  .qv-task .g-table .n { white-space: normal; }
+  .qv-task .g-table td, .qv-task .g-table th { padding-inline: 6px; }
+  .qv-task:not(.screen):not(.show-code):not(.pane-main) .c-pane { display: none; }
+  .qv-task:not(.screen):not(.pane-main) .code-toggle { display: inline-flex; align-self: flex-start; align-items: center; min-height: 44px; border: 1px solid var(--line); }
+}
 .t-screens { display: flex; gap: 14px; }
 .t-screens [aria-pressed="true"] { color: var(--ink); font-weight: 600; }
 .back-small { font-size: 12px; color: var(--muted); }
@@ -651,6 +670,7 @@ const inQueue = e => e.kind === 'group' ? !reviewed(e.id) : stateOf(e).queue;
 const firstOpen = () => (DATA.task ? entries.find(inQueue) : entries.find(e => !isGuard(e) && !reviewed(e.id)) || entries[0])?.id;
 if (!entryById[currentId] || (DATA.task && !inQueue(entryById[currentId]))) currentId = firstOpen();
 let codeTab = 0;
+let codeShown = false;
 const PAGE_TITLE = DATA.title;
 const PAGE_SUB = DATA.subtitle;
 
@@ -1417,6 +1437,7 @@ function branchHtml(e) {
   return lines.map(line => `<p class="para">${line}</p>`).join('');
 }
 function codeDetail(e, visible) {
+  $('view-queue').firstElementChild.classList.toggle('pane-main', e.kind === 'group');
   if (e.kind === 'group') { groupDetail(e); return; }
   if (e.kind === 'guards') {
     $('code-pane').innerHTML = `<div class="c-body">${guardTableHtml()}</div>`;
@@ -1451,6 +1472,7 @@ function codeDetail(e, visible) {
       ${noteHtml(e)}
       ${smallEdit(e) ? `<details class="gwt-more"><summary>полный текст</summary>${fullTextHtml(e, true)}</details>` : ''}
       ${pinMoreHtml(e)}
+      ${ex.length || e.decision?.cause ? `<button type="button" class="c-opt code-toggle" data-code-toggle aria-expanded="${codeShown}">${codeShown ? 'Скрыть код' : `Код${ex.length > 1 ? ` · ${ex.length}` : ''}`}</button>` : ''}
     </div>
     <div class="c-foot"><span><span class="k">j k</span> ${DATA.task && filter.view === 'queue' ? 'следующий / предыдущий неподписанный' : 'пункт'}</span><span><span class="k">1–${optionsOf(e).length}</span> ответ</span>${DATA.task ? '<span><span class="k">Enter</span> полный текст</span>' : ''}${canClarify(e.id) ? '<span><span class="k">u</span> уточнить у продукта</span>' : ''}${ex.length > 1 ? '<span><span class="k">]</span> следующее место</span>' : ''}<span><span class="k">s</span> отправить агенту</span></div>`;
 }
@@ -1621,6 +1643,7 @@ document.addEventListener('click', e => {
   if ((el = hit('[data-pidx]'))) { pickPalette(Number(el.dataset.pidx)); return; }
   if (t === $('palette')) { closePalette(); return; }
   if (hit('[data-palette]')) { openPalette(); return; }
+  if (hit('[data-code-toggle]')) { codeShown = !codeShown; $('view-queue').firstElementChild.classList.toggle('show-code', codeShown); refreshQueue(); return; }
   if (hit('[data-unfold]')) { sitting.open = true; refreshQueue(); return; }
   if (t === $('dispatch')) { closeDispatch(); return; }
   if (hit('[data-dispatch]')) { openDispatch(); return; }
