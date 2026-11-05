@@ -138,6 +138,7 @@ claude plugin install mandate@mandate
 
 ```bash
 uv run python -m unittest discover tests
+node --test tests/page  # состояние карточек консоли: src/mandate/templates/page_state.js
 claude plugin validate plugin
 claude plugin validate .
 ```

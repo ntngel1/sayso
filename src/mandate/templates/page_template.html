@@ -391,6 +391,7 @@ details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/scala.min.js"></script>
 <script>
+/*__STATE__*/
 const DATA = /*__DATA__*/null;
 const REPO = DATA.browseUrl;
 const $ = id => document.getElementById(id);
@@ -453,7 +454,7 @@ const decisionEntries = [...DATA.decisions]
   .map(d => ({ id: d.id, kind: 'decision', text: d.decision, decision: d, title: d.title || null, base: d.source === 'owner' ? 4 : 0, tier: d.source === 'owner' ? 3 : 1,
     flows: d.flows || [], modules: d.modules || [], code: d.code || [], excerpts: d.excerpts || [] }));
 const isGuard = e => !DATA.task && draftMode(e) && !!e.claim?.guard;
-DATA.items.forEach(i => { i.tier = tierOf(i.rank); i.base = isGuard(i) ? GUARD_GROUP - 1 : i.tier + 1; });
+DATA.items.forEach(i => { i.tier = tierOf(i.rank); i.base = isGuard(i) ? GUARD_GROUP - 1 : i.tier + 1; i.mode = modeOf(i); i.guard = isGuard(i); });
 const guards = DATA.items.filter(isGuard);
 const guardBlock = guards.length ? { id: GUARD_ID, kind: 'guards', title: 'Что не ломаем', text: 'Существующее поведение, которое задача обязана сохранить',
   tier: 3, base: GUARD_GROUP - 1, flows: [...new Set(guards.flatMap(g => g.flows))], modules: [...new Set(guards.flatMap(g => g.modules))], code: [], excerpts: [] } : null;
@@ -480,15 +481,10 @@ const entryById = Object.fromEntries(entries.map(e => [e.id, e]));
 const counted = entries.filter(e => (DATA.task ? !e.readonly : !(e.kind === 'decision' && e.base === 4)) && e !== guardBlock);
 const codeHref = ref => { const m = String(ref).match(/^(.+?)(?::(\d+(?:-\d+)?))?$/); return `${REPO}${m[1]}?at=${DATA.head}${m[2] ? '#' + m[2] : ''}`; };
 const vOf = id => verdicts[id]?.v;
-const latestRoundWith = id => [...server.rounds].reverse().find(r => r.request.items.some(i => i.id === id));
 const lastRechoice = id => verdicts[id]?.history?.at(-1);
-const answerOf = id => {
-  const r = latestRoundWith(id);
-  const answer = r?.response?.items?.find(i => i.id === id);
-  return answer && r.round > (lastRechoice(id)?.round ?? 0) ? { round: r.round, ...answer } : null;
-};
-const waitingRound = id => { const r = latestRoundWith(id); return r && !r.response ? r.round : null; };
-const replyOf = id => { const a = answerOf(id), reply = verdicts[id]?.reply; return a && reply?.round === a.round ? reply : null; };
+const answerOf = id => answerIn(id, verdicts[id], server.rounds);
+const waitingRound = id => waitingIn(id, server.rounds);
+const replyOf = id => replyIn(answerOf(id), verdicts[id]);
 const answerPending = id => !!answerOf(id) && !replyOf(id);
 const readAnswers = new Set(store.get('read') || []);
 const answerKey = id => { const answer = answerOf(id); return answer ? `${id}:${answer.round}` : null; };
@@ -510,21 +506,26 @@ const canRechoose = e => e.kind === 'decision' && replyOf(e.id)?.v === 'reject';
 const REPLY_KEYS = ['accept', 'reject'];
 const acceptedUnsigned = e => (draftMode(e) || pinMode(e)) && e.kind !== 'decision' && ['ask', 'bad'].includes(vOf(e.id)) && replyOf(e.id)?.v === 'accept';
 const ungrouped = e => draftMode(e) && verdicts[e.id]?.choice === 'group' && !isGuard(e) && !sourceOf(e).group;
-const awaitsSign = id => !!entryById[id] && (acceptedUnsigned(entryById[id]) || ungrouped(entryById[id]));
-const reviewed = id => id === GROUP_ID ? groupMembers().every(m => reviewed(m.id)) : id === GUARD_ID ? guards.every(g => reviewed(g.id)) : entryById[id]?.readonly ? true : awaitsSign(id) ? false : answerOf(id) ? !answerPending(id) : !!vOf(id);
+const awaitsSign = id => !!entryById[id] && !!stateOf(entryById[id]).resign;
+const chosenOption = id => {
+  const index = /^opt(\d+)$/.exec(verdicts[id]?.v ? verdicts[id].choice : '');
+  return index ? entryById[id]?.decision?.options?.[index[1]]?.id : undefined;
+};
+const stateOf = e => itemState(e, verdicts[e.id], server.rounds, { rechoosing: rechoosing(e.id), grouped: inGroup(e), chosen: chosenOption(sourceOf(e).requires?.decision) });
+const reviewed = id => id === GROUP_ID ? groupMembers().every(m => reviewed(m.id)) : id === GUARD_ID ? guards.every(g => reviewed(g.id)) : entryById[id] ? !isOpen(stateOf(entryById[id])) : !!vOf(id);
+const MARK = { signed_readonly: 'ok', answered: 'answer', awaiting_answer: 'wait' };
 const markOf = id => {
   if (id === GUARD_ID) return reviewed(id) ? 'ok' : undefined;
-  if (entryById[id]?.readonly) return 'ok';
-  if (awaitsSign(id)) return 'resign';
-  if (answerPending(id)) return 'answer';
-  if (waitingRound(id)) return 'wait';
+  const state = stateOf(entryById[id]);
+  if (state.resign) return 'resign';
+  if (MARK[state.status]) return MARK[state.status];
   const reply = replyOf(id);
   if (reply) return reply.v === 'accept' ? 'ok' : 'bad';
   return vOf(id);
 };
 const canClarify = id => draftMode(entryById[id]) && !answerOf(id) && !awaitsSign(id) && ['ok', 'bad'].includes(vOf(id)) && verdicts[id].choice !== 'own';
 const provisional = id => canClarify(id) && !!verdicts[id].clarify;
-const regroup = () => entries.forEach(e => { e.group = answerPending(e.id) ? 0 : e.base + 1; });
+const regroup = () => entries.forEach(e => { e.group = stateOf(e).status === 'answered' ? 0 : e.base + 1; });
 regroup();
 const titleOf = e => e.title || e.text;
 const descOf = e => e.title ? e.text : '';
@@ -603,12 +604,13 @@ const verdictChoices = e => sourceOf(e).verify?.choices ? sourceOf(e).verify.cho
   { key: 'bad', v: 'bad', title: pinMode(e) ? 'Не про это — опишу' : 'Ошибка' },
   { key: 'ask', v: 'ask', title: 'Вопрос' }
 ];
+const CLOSED = ['signed_readonly', 'waits_decision', 'dropped'];
 function optionsOf(e) {
   if (e.kind === 'guards') return [{ key: 'group', v: 'ok', title: 'Текущее поведение сохраняется' }];
   if (e.kind === 'group') return [{ key: 'groupsign', v: 'ok', title: 'Подтверждаю все отмеченные' }];
-  if ((e.readonly && !rechoosing(e.id)) || sourceOf(e).locked) return [];
-  if (awaitsSign(e.id)) return e.kind === 'decision' ? decisionChoices(e) : verdictChoices(e);
-  if (answerOf(e.id)) return [
+  const state = stateOf(e);
+  if (CLOSED.includes(state.status)) return [];
+  if (answerOf(e.id) && !state.resign) return [
     { key: 'accept', v: 'ok', title: 'Принять ответ' },
     { key: 'reject', v: 'bad', title: 'Не так — ещё раз' },
     ...(canRechoose(e) ? decisionChoices(e).filter(o => o.key !== 'ask') : [])
@@ -638,7 +640,7 @@ const pressed = (e, o) => {
 /* ---------- очередь ---------- */
 const filter = { group: null, flow: null, module: null, phase: null, view: store.get('view') || 'queue', hideDone: !!store.get('hideDone') };
 let currentId = store.get('current');
-const inQueue = e => !e.readonly && !reviewed(e.id) && (inGroup(e) ? !!answerOf(e.id) : e.queue || !!answerOf(e.id));
+const inQueue = e => e.kind === 'group' ? !reviewed(e.id) : stateOf(e).queue;
 const firstOpen = () => (DATA.task ? entries.find(inQueue) : entries.find(e => !isGuard(e) && !reviewed(e.id)) || entries[0])?.id;
 if (!entryById[currentId] || (DATA.task && !inQueue(entryById[currentId]))) currentId = firstOpen();
 let codeTab = 0;
@@ -663,21 +665,10 @@ const stepId = (ids, current, delta, ok) => {
 const shortId = id => id.replace(/^(?:pin:)?((?:verify:)?[SDA])-\d+-/, '$1-');
 function rowStatus(e) {
   if (e.kind === 'group') { const left = groupMembers().filter(m => !reviewed(m.id)).length; return left ? { text: `группа · ${left}`, cls: 'todo' } : { text: '✓', cls: 'done' }; }
-  if (unreadAnswer(e.id)) return { text: 'ответ', cls: 'answer' };
-  if (sourceOf(e).docs) return { text: 'документ', cls: 'done', title: sourceOf(e).signed || '' };
-  const reasonText = reason => reason.kind === 'rejected' ? 'прежняя подпись: не про это' : reason.kind === 'changed' ? `тесты изменились после подписи ${dayMonth(reason.at)}` : 'первый раз';
-  if (sourceOf(e).locked) return { text: 'заблок.', cls: 'muted', title: sourceOf(e).pin_reason ? `заблок. · ${reasonText(sourceOf(e).pin_reason)}` : '' };
-  if (verdicts[e.id]?.v === 'ask' && waitingRound(e.id)) return { text: 'вопрос задан', cls: 'muted' };
-  if (reviewed(e.id)) return { text: '✓', cls: 'done' };
-  const proof = sourceOf(e).evidence_of;
-  if (proof && !proof.enough) return { text: proof.found === false ? 'тест не найден' : !proof.red ? 'нет красного прогона' : proof.mutation === 'survived' ? 'мутация выжила' : 'нет мутации', cls: 'todo',
-    title: sourceOf(e).pin_reason ? reasonText(sourceOf(e).pin_reason) : '' };
-  if (sourceOf(e).pin_reason) return { text: reasonText(sourceOf(e).pin_reason), cls: 'todo' };
-  if (sourceOf(e).resign_at) return { text: `текст изменён после подписи ${dayMonth(sourceOf(e).resign_at)}`, cls: 'todo' };
-  if (sourceOf(e).stale || sourceOf(e).section === 'resign') return { text: 'изменён', cls: 'todo' };
-  if (e.kind === 'decision' && e.decision.options) return { text: 'ждёт выбора', cls: 'todo' };
-  return { text: '', cls: 'todo' };
+  const state = stateOf(e);
+  return { text: state.reason, cls: ROW_CLASS[state.status] || 'done', title: state.detail || '' };
 }
+const ROW_CLASS = { answered: 'answer', unsigned: 'todo', stale: 'todo', waits_decision: 'muted', dropped: 'muted', awaiting_answer: 'muted' };
 function listHtml(visible) {
   let flow = null;
   return visible.map(e => {
@@ -781,7 +772,10 @@ const productKey = id => 'product:' + id;
 const productState = q => ({ status: q.status, ...(q.asked_at ? { asked_at: q.asked_at } : {}), ...(q.closed_at ? { closed_at: q.closed_at } : {}),
   ...(q.resolution ? { resolution: q.resolution } : {}), ...(q.note ? { note: q.note } : {}), ...(verdicts[productKey(q.id)] || {}) });
 const productOpen = () => PRODUCT.filter(q => productState(q).status !== 'closed');
-const rechoosing = id => ['rechoosing'].includes(verdicts[productKey(id)]?.status) || verdicts[productKey(id)]?.resolution === 'rechosen';
+function rechoosing(id) {
+  const product = verdicts['product:' + id];
+  return product?.status === 'rechoosing' || product?.resolution === 'rechosen';
+}
 const today = () => new Date().toISOString().slice(0, 10);
 function setProduct(id, patch) {
   const q = PRODUCT.find(x => x.id === id);
@@ -869,12 +863,8 @@ const counts = () => {
   return { done: counted.filter(e => reviewed(e.id)).length, total: counted.length, bad: n('bad'), ask: n('ask'), provisional: counted.filter(e => provisional(e.id)).length };
 };
 
-const draftItems = () => [...entries.filter(e => {
-  const v = verdicts[e.id];
-  if (!v) return false;
-  if (answerOf(e.id)) { const reply = replyOf(e.id); return reply?.v === 'reject' && !reply.sent; }
-  return (v.v === 'bad' || (v.v === 'ask' && (v.note || '').trim())) && !v.sent && !waitingRound(e.id);
-}), ...productDrafts()];
+const draftItems = () => [...unsentEntries().filter(e => replyOf(e.id) || vOf(e.id) !== 'ok'), ...productDrafts()];
+const unsentEntries = () => entries.filter(e => stateOf(e).status === 'unsent');
 function askNow(id) {
   const v = verdicts[id];
   if (v?.v !== 'ask' || v.sent || !(v.note || '').trim()) return false;
@@ -886,8 +876,8 @@ function askNow(id) {
 const roundInProgress = () => server.rounds.find(r => !r.response && r.request.kind !== 'question');
 
 const pickedOption = choice => /^(alt|opt)/.test(choice || '');
-const confirmedItems = () => entries.filter(e => !e.readonly && vOf(e.id) === 'ok' && !verdicts[e.id].sent && !answerOf(e.id) && !waitingRound(e.id));
-const unsentCount = () => draftItems().length + confirmedItems().length;
+const confirmedItems = () => unsentEntries().filter(e => !replyOf(e.id) && vOf(e.id) === 'ok');
+const unsentCount = () => unsentIn(entries.map(stateOf)) + productDrafts().length;
 
 function batchHtml() {
   const busy = roundInProgress();
@@ -950,7 +940,7 @@ async function sendBatch() {
     const base = { id: e.id, kind: e.kind, title: titleOf(e), text: e.text, code: e.code };
     return reply ? { ...base, followup_of: reply.round, note: reply.note || '' } : { ...base, verdict: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '' };
   });
-  const confirmedPayload = confirmed.map(e => ({ id: e.id, kind: e.kind, title: titleOf(e), choice: verdicts[e.id].choice, choiceText: verdicts[e.id].choiceText }));
+  const confirmedPayload = confirmed.map(e => ({ id: e.id, kind: e.kind, title: titleOf(e), choice: verdicts[e.id].choice, choiceText: verdicts[e.id].choiceText, ...(verdicts[e.id].via ? { via: verdicts[e.id].via } : {}) }));
   let response;
   try { response = await api('POST', 'api/rounds', { head: DATA.head, items: payload, confirmed: confirmedPayload }); } catch (err) { response = null; }
   if (!response?.ok) { closeDispatch(); alertBar('Не отправить: сервер не ответил или прошлая пачка ещё без ответа'); return; }
@@ -1342,12 +1332,12 @@ function causePaneHtml(d) {
     ${scenarios.length ? `<p class="para"><span class="lbl">Зависимые сценарии:</span></p><ul>${scenarios.map(s => `<li><button type="button" class="linkish" data-ref="${esc(s.id)}">${esc(s.id)}</button> ${esc(titleOf(s))}${s.claim?.then ? `<div class="o-sub">Тогда ${esc(s.claim.then)}</div>` : ''}</li>`).join('')}</ul>` : ''}</div>`;
 }
 function unreadHtml() {
-  const cards = entries.filter(e => unreadAnswer(e.id)).map(e => e.id), task = taskKeys().filter(unreadAnswer);
+  const cards = entries.filter(e => stateOf(e).status === 'answered').map(e => e.id), task = taskKeys().filter(unreadAnswer);
   const product = PRODUCT.map(q => productKey(q.id)).filter(unreadAnswer);
   const total = cards.length + task.length + product.length;
   if (!total) return '';
   const target = cards.length ? `data-ref="${esc(cards[0])}"` : task.length ? 'data-phase="taskq"' : 'data-phase="product"';
-  return `<button type="button" class="linkish unread-link" ${target}>Ответы · ${total} ${plural(total, 'непрочитанный', 'непрочитанных', 'непрочитанных')}</button>`;
+  return `<button type="button" class="linkish unread-link" ${target}>Ответы · ${total}</button>`;
 }
 const toSign = () => groupMembers().filter(m => !reviewed(m.id) && !groupUnchecked.has(m.id));
 function signGroup() {

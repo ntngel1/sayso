@@ -253,10 +253,11 @@ def main(argv=None, prog=None):
         "product": (rounds.read_complete_json(inputs / approvals.PRODUCT_PACK) or {}).get("items", []) if task else [],
         "taskLock": {key: task_meta.get(key) for key in ("tests_locked", "open_forks", "open_reworks")} if task else None,
     }
-    template = (Path(__file__).parent / "templates" / "page_template.html").read_text()
+    templates = Path(__file__).parent / "templates"
     payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
-    page = (template
+    page = ((templates / "page_template.html").read_text()
             .replace("__TITLE__", html.escape(args.title))
+            .replace("/*__STATE__*/", (templates / "page_state.js").read_text())
             .replace("/*__DATA__*/null", payload))
     Path(args.out).write_text(page)
     branch = args.branch or (git(root, "rev-parse", "--abbrev-ref", "HEAD").strip() if git(root, "rev-parse", "HEAD").strip() == head else "")

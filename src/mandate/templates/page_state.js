@@ -1,0 +1,70 @@
+const OPEN_STATUSES = ['unsigned', 'stale', 'answered'];
+const stateDayMonth = date => date ? date.slice(8, 10) + '.' + date.slice(5, 7) : '';
+const stateShortId = id => String(id || '').replace(/^(?:pin:)?((?:verify:)?[SDA])-\d+-/, '$1-');
+
+function roundsWith(id, rounds) {
+  return (rounds || []).filter(r => r.request.items.some(i => i.id === id));
+}
+
+function answerIn(id, verdict, rounds) {
+  const latest = roundsWith(id, rounds).at(-1);
+  const answer = latest?.response?.items?.find(i => i.id === id);
+  return answer && latest.round > (verdict?.history?.at(-1)?.round ?? 0) ? { round: latest.round, ...answer } : null;
+}
+
+function waitingIn(id, rounds) {
+  const latest = roundsWith(id, rounds).at(-1);
+  return latest && !latest.response ? latest.round : null;
+}
+
+const replyIn = (answer, verdict) => answer && verdict?.reply?.round === answer.round ? verdict.reply : null;
+
+const PIN_REASON = reason => reason.kind === 'rejected' ? 'прежняя подпись: не про это'
+  : reason.kind === 'changed' ? `тесты изменились после подписи ${stateDayMonth(reason.at)}` : 'первый раз';
+
+function unsignedReason(item, source) {
+  const proof = source.evidence_of;
+  if (proof && !proof.enough) return proof.found === false ? 'тест не найден' : !proof.red ? 'нет красного прогона' : proof.mutation === 'survived' ? 'мутация выжила' : 'нет мутации';
+  if (source.pin_reason) return PIN_REASON(source.pin_reason);
+  if (item.kind === 'decision' && item.decision?.options) return 'ждёт выбора';
+  return '';
+}
+
+function branchOf(source, chosen) {
+  if (!source.requires || chosen === undefined || chosen === null) return null;
+  return chosen === source.requires.option ? 'queued' : 'dropped';
+}
+
+function itemState(item, verdict, rounds, context = {}) {
+  const source = item.claim || item.decision || item.assumption || {};
+  const v = verdict || {};
+  const branch = branchOf(source, context.chosen);
+  const queueState = branch || source.queue_state;
+  const queued = !context.grouped && (branch === 'queued' || !!source.queue);
+  const answer = answerIn(item.id, v, rounds);
+  const result = (status, reason, extra = {}) => ({ status, reason, queue: OPEN_STATUSES.includes(status) && (queued || !!answer), ...extra });
+  if (queueState === 'dropped') return result('dropped', branch ? `выбран другой вариант ${stateShortId(source.requires.decision)}` : source.queue_reason || 'вне выбранной ветви');
+  if (queueState === 'waits_decision') return result('waits_decision', source.queue_reason || `ждёт ${stateShortId(source.requires?.decision)}`);
+  if (source.locked) return result('waits_decision', 'заблок.', { detail: source.pin_reason ? `заблок. · ${PIN_REASON(source.pin_reason)}` : '' });
+  if (item.readonly && !context.rechoosing) return result('signed_readonly', source.docs ? 'документ' : '✓', { detail: source.signed || '' });
+  const reply = replyIn(answer, v), waiting = waitingIn(item.id, rounds);
+  const mode = item.mode || source.mode;
+  if (answer && !reply) return result('answered', 'ответ');
+  if ((mode === 'draft' || mode === 'pin') && item.kind !== 'decision' && ['ask', 'bad'].includes(v.v) && reply?.v === 'accept')
+    return result('unsigned', 'ответ принят — подпиши обновлённый текст', { resign: true });
+  if (mode === 'draft' && v.choice === 'group' && !item.guard && !source.group) return result('unsigned', 'групповая подпись снята', { resign: true });
+  if (reply) return reply.v === 'reject' && !reply.sent ? result('unsent', 'не так — уйдёт в пачку') : result('sent', '✓');
+  if (waiting) return result('awaiting_answer', v.v === 'ask' ? 'вопрос задан' : `пачка ${waiting} у агента`);
+  if (!v.v) {
+    if (v.history?.at(-1)?.stale || source.stale || source.section === 'resign' || source.queue_state === 'stale')
+      return result('stale', source.resign_at ? `текст изменён после подписи ${stateDayMonth(source.resign_at)}` : 'изменён',
+        source.pin_reason ? { detail: PIN_REASON(source.pin_reason) } : {});
+    return result('unsigned', unsignedReason(item, source), source.pin_reason ? { detail: PIN_REASON(source.pin_reason) } : {});
+  }
+  return v.sent ? result('sent', '✓') : result('unsent', '✓ · не отправлено');
+}
+
+const isOpen = state => OPEN_STATUSES.includes(state.status);
+const unsentIn = states => states.filter(state => state.status === 'unsent').length;
+
+if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isOpen, unsentIn, OPEN_STATUSES };

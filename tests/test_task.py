@@ -248,6 +248,7 @@ console.log(JSON.stringify([staleVerdict("resign", {{ v: "ok" }}), staleVerdict(
 const filter = {{ phase: null }};
 const entries = [{{ id: "pin:S-1", queue: false, phase: "tests" }}, {{ id: "D-35", queue: true, phase: "spec" }}, {{ id: "D-1", readonly: true, phase: "spec" }}];
 const reviewed = id => id === "D-1", answerOf = () => null, isGuard = () => false, inGroup = () => false;
+const stateOf = e => ({{ queue: !e.readonly && !reviewed(e.id) && !!e.queue }});
 let currentId = "pin:S-1";
 {source}
 const shown = () => entries.filter(inQueue).map(e => e.id);
@@ -502,13 +503,16 @@ console.log(JSON.stringify(summaryBodyHtml({{ title: "T", decision: {{ summary: 
         start = template.index("const queueFlowOf")
         nav = template[start:template.index("function taskFilters", start)]
         head = template[template.index("const titleBlockHtml"):template.index("function editHtml")]
-        script = f"""const DATA = {{ task: true }}, esc = s => String(s ?? ''), richText = esc, flowTitle = {{ f1: "Возврат", f2: "Отмена" }};
+        state = (Path(page.__file__).parent / "templates" / "page_state.js").read_text()
+        script = f"""{state}
+const DATA = {{ task: true }}, esc = s => String(s ?? ''), richText = esc, flowTitle = {{ f1: "Возврат", f2: "Отмена" }};
 const sourceOf = e => e.claim || e.decision || {{}}, titleOf = e => e.title, descHtml = () => '<div class="gwt">ДАНО</div>', scenarioFactsHtml = () => '';
 const paragraphsHtml = () => '', signedTextHtml = () => '', paragraphs = () => [], paragraphHtml = () => '';
 const filter = {{ view: "queue", phase: null }}, verdicts = {{}}, currentId = "S-6169-1";
 const signed = new Set(["S-6169-1", "S-6169-3"]), unread = new Set(["S-6169-5"]);
 const reviewed = id => signed.has(id), unreadAnswer = id => unread.has(id), waitingRound = () => null, answerOf = () => null;
-const inGroup = () => false, groupMembers = () => [], inQueue = e => !signed.has(e.id) && e.phase !== "tests";
+const inGroup = () => false, groupMembers = () => [], inQueue = e => !signed.has(e.id) && e.phase !== "tests", entryById = {{}};
+const stateOf = e => signed.has(e.id) ? {{ status: "sent", reason: "✓" }} : unread.has(e.id) ? {{ status: "answered", reason: "ответ" }} : itemState(e, null, []);
 const pinMode = e => e.id.startsWith("pin:"), dayMonth = date => date ? date.slice(8, 10) + "." + date.slice(5, 7) : "";
 {nav}
 {head}
@@ -867,7 +871,10 @@ class EvidenceTests(TaskFixture):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         source = template[template.index("const byEvidence"):template.index("function taskFilters")]
         status = template[template.index("function rowStatus"):template.index("function listHtml")]
-        script = f"""const esc = s => String(s ?? ''), verdicts = {{}}, saveVerdicts = () => {{}}, refreshQueue = () => {{}};
+        state = (Path(page.__file__).parent / "templates" / "page_state.js").read_text()
+        script = f"""{state}
+const esc = s => String(s ?? ''), verdicts = {{}}, saveVerdicts = () => {{}}, refreshQueue = () => {{}};
+const entryById = {{}}, stateOf = e => itemState(e, verdicts[e.id], []);
 const sourceOf = e => e.claim || {{}}, pinMode = e => e.id.startsWith("pin:"), inQueue = e => !!e.claim.queue, reviewed = id => !!verdicts[id];
 const unreadAnswer = () => false, waitingRound = () => null, dayMonth = d => d, groupMembers = () => [];
 const pin = (id, proof, queue = true) => ({{ id, claim: {{ queue, evidence_of: proof, pin_reason: {{ kind: "first" }}, pin: {{ reds: [{{ how: "assert" }}] }} }} }});
@@ -894,11 +901,13 @@ class SendButtonTests(unittest.TestCase):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         start = template.index("const draftItems")
         source = template[start:template.index("\n}\n", template.index("function batchHtml")) + 3]
-        script = f"""const entries = [{{ id: "S-1" }}, {{ id: "pin:S-2" }}, {{ id: "D-3" }}, {{ id: "S-4", readonly: true }}, {{ id: "S-5" }}];
+        state = (Path(page.__file__).parent / "templates" / "page_state.js").read_text()
+        script = f"""{state}
+const entries = [{{ id: "S-1" }}, {{ id: "pin:S-2" }}, {{ id: "D-3" }}, {{ id: "S-4", readonly: true }}, {{ id: "S-5" }}];
 const verdicts = {{ "S-1": {{ v: "ok", choice: "ok" }}, "pin:S-2": {{ v: "ok", choice: "evidence" }}, "D-3": {{ v: "bad", choice: "opt1", note: "не так" }},
   "S-4": {{ v: "ok", choice: "ok" }}, "S-5": {{ v: "ok", choice: "group", sent: 2 }} }};
 const server = {{ rounds: [] }}, answerOf = () => null, replyOf = () => null, waitingRound = () => null, productDrafts = () => [], pushVerdicts = () => {{}};
-const vOf = id => verdicts[id]?.v;
+const vOf = id => verdicts[id]?.v, stateOf = e => itemState(e, verdicts[e.id], server.rounds);
 {source}
 const before = [unsentCount(), draftItems().map(e => e.id), confirmedItems().map(e => e.id), batchHtml()];
 [...draftItems(), ...confirmedItems()].forEach(e => {{ verdicts[e.id].sent = 3; }});
