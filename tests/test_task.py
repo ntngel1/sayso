@@ -600,6 +600,31 @@ console.log(JSON.stringify([taskKeys(), taskQuestionHtml("task:1"), taskQuestion
         self.assertIn("вопрос отправлен, ждёт ответа", waiting)
         self.assertNotIn("data-task-reask", waiting)
 
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_closed_question_keeps_an_editable_note_and_can_be_reopened(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const PRODUCT = ")
+        source = template[start:template.index("function productView", start)]
+        act = template[template.index("function productAct"):template.index("\n}\n", template.index("function productAct")) + 3]
+        script = f"""const DATA = {{ product: [{{ id: "D-1", title: "Письмо", chosen: "b", question: "нужно ли?", status: "closed", resolution: "confirmed", closed_at: "2026-11-05" }}] }};
+const verdicts = {{}}, esc = s => String(s ?? ''), richText = esc, saveVerdicts = () => {{}}, refreshQueue = () => {{}}, openEntry = () => {{}};
+{source}
+{act}
+const closed = productCardHtml(DATA.product[0]);
+setProduct("D-1", {{ note: "да, всегда" }});
+productAct("D-1", "reopen");
+console.log(JSON.stringify([closed, verdicts["product:D-1"], productCardHtml(DATA.product[0]).includes('data-product-act="asked"')]));"""
+
+        closed, state, reopened = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertIn("закрыт: выбор подтверждён · 05.11", closed)
+        self.assertIn('data-product-act="reopen"', closed)
+        self.assertNotIn('data-product-act="confirmed"', closed)
+        self.assertIn('<textarea data-product-note="D-1"', closed)
+        self.assertNotIn("disabled", closed)
+        self.assertEqual((state["status"], state["note"], state["resolution"], state["closed_at"]), ("open", "да, всегда", None, None))
+        self.assertTrue(reopened)
+
     def test_questions_prints_only_open_and_asked_ones(self):
         draft = approvals.load_draft(self.spec)
 
@@ -624,7 +649,7 @@ console.log(JSON.stringify([cards.map(card => (card.match(/data-product-act/g) |
 
         buttons, statuses, plain = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 
-        self.assertEqual(buttons, [4, 4, 0])
+        self.assertEqual(buttons, [4, 4, 1])
         self.assertEqual(statuses, ["открыт", "задан 05.11", "закрыт: снят"])
         self.assertEqual(plain, "D-1 · Письмо · выбрано: b · вопрос: нужно ли?\nD-2 · Бар · выбрано: a · вопрос: устроит?")
 

@@ -281,7 +281,8 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .p-top { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .p-top h2 { font-size: 18px; margin-right: auto; }
 .p-card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
-.p-card.closed { opacity: .6; }
+.p-card.closed .p-status { color: var(--ink); }
+.p-reopen { align-self: flex-start; font-size: 12.5px; color: var(--muted) !important; }
 .p-head { display: flex; gap: 12px; justify-content: space-between; align-items: baseline; flex-wrap: wrap; }
 .p-status { font-size: 12.5px; color: var(--muted); }
 .p-status.open { color: var(--accent); }
@@ -763,13 +764,13 @@ const RESOLUTION = { confirmed: 'выбор подтверждён', rechosen: '
 const dayMonth = date => date ? date.slice(8, 10) + '.' + date.slice(5, 7) : '';
 function productStatusText(state) {
   if (state.status === 'asked') return `задан ${dayMonth(state.asked_at)}`;
-  if (state.status === 'closed') return `закрыт: ${RESOLUTION[state.resolution] || ''}`;
+  if (state.status === 'closed') return `закрыт: ${RESOLUTION[state.resolution] || ''}${state.closed_at ? ` · ${dayMonth(state.closed_at)}` : ''}`;
   if (state.status === 'rechoosing') return 'выбирается заново';
   return 'открыт';
 }
 function productCardHtml(q) {
   const state = productState(q), closed = state.status === 'closed';
-  const actions = closed ? '' : `<div class="p-actions">
+  const actions = closed ? `<button type="button" class="linkish p-reopen" data-product-act="reopen" data-product-id="${esc(q.id)}">Снять закрытие</button>` : `<div class="p-actions">
       <button type="button" class="c-opt" data-product-act="asked" data-product-id="${esc(q.id)}" aria-pressed="${state.status === 'asked'}">Задал</button>
       <button type="button" class="c-opt" data-product-act="confirmed" data-product-id="${esc(q.id)}">Ответ: выбор подтверждён</button>
       <button type="button" class="c-opt" data-product-act="rechoose" data-product-id="${esc(q.id)}">Ответ другой — выбрать заново</button>
@@ -796,6 +797,7 @@ function productAct(id, act) {
   else if (act === 'confirmed') setProduct(id, { status: 'closed', resolution: 'confirmed', ...closedAt });
   else if (act === 'withdrawn') setProduct(id, { status: 'closed', resolution: 'withdrawn', ...closedAt });
   else if (act === 'rechoose') { setProduct(id, { status: 'rechoosing' }); openEntry(id); return; }
+  else if (act === 'reopen') setProduct(id, { status: 'open', resolution: null, closed_at: null });
   refreshQueue();
 }
 function setPhase(phase) {
