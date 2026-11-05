@@ -607,7 +607,7 @@ console.log(JSON.stringify([taskKeys(), taskQuestionHtml("task:1"), taskQuestion
         source = template[start:template.index("function productView", start)]
         act = template[template.index("function productAct"):template.index("\n}\n", template.index("function productAct")) + 3]
         script = f"""const DATA = {{ product: [{{ id: "D-1", title: "Письмо", chosen: "b", question: "нужно ли?", status: "closed", resolution: "confirmed", closed_at: "2026-11-05" }}] }};
-const verdicts = {{}}, esc = s => String(s ?? ''), richText = esc, saveVerdicts = () => {{}}, refreshQueue = () => {{}}, openEntry = () => {{}};
+const verdicts = {{}}, esc = s => String(s ?? ''), richText = esc, saveVerdicts = () => {{}}, refreshQueue = () => {{}}, openEntry = () => {{}}, threadHtml = () => '';
 {source}
 {act}
 const closed = productCardHtml(DATA.product[0]);
@@ -642,14 +642,16 @@ console.log(JSON.stringify([closed, verdicts["product:D-1"], productCardHtml(DAT
         script = f"""const DATA = {{ product: [{{ id: "D-1", title: "Письмо", chosen: "b", question: "нужно ли?", status: "open" }},
   {{ id: "D-2", title: "Бар", chosen: "a", question: "устроит?", status: "asked", asked_at: "2026-11-05" }},
   {{ id: "D-3", title: "Срок", chosen: "a", question: "так?", status: "closed", resolution: "withdrawn" }}] }};
-const verdicts = {{}}, esc = s => String(s ?? ''), richText = esc, saveVerdicts = () => {{}};
+const verdicts = {{}}, esc = s => String(s ?? ''), richText = esc, saveVerdicts = () => {{}}, threadHtml = e => `<div class="thread" data-for="${{e.id}}"></div>`;
 {source}
 const cards = DATA.product.map(productCardHtml);
-console.log(JSON.stringify([cards.map(card => (card.match(/data-product-act/g) || []).length), cards.map(card => card.match(/class="p-status [a-z]+">([^<]+)/)[1]), productPlain()]));"""
+console.log(JSON.stringify([cards.map(card => (card.match(/data-product-act/g) || []).length), cards.map(card => card.match(/class="p-status [a-z]+">([^<]+)/)[1]), productPlain(),
+  cards.map(card => card.includes('data-product-ask=') && card.includes('data-for="product:'))]));"""
 
-        buttons, statuses, plain = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+        buttons, statuses, plain, asks = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 
         self.assertEqual(buttons, [4, 4, 1])
+        self.assertEqual(asks, [True, True, True])
         self.assertEqual(statuses, ["открыт", "задан 05.11", "закрыт: снят"])
         self.assertEqual(plain, "D-1 · Письмо · выбрано: b · вопрос: нужно ли?\nD-2 · Бар · выбрано: a · вопрос: устроит?")
 

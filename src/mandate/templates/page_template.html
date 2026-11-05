@@ -781,7 +781,9 @@ function productCardHtml(q) {
     <p class="para"><span class="lbl">Выбрано пока:</span> ${esc(q.chosen)}</p>
     <p class="para"><span class="lbl">Вопрос:</span> ${esc(q.question)}</p>
     ${actions}
-    <div class="note-box"><textarea data-product-note="${esc(q.id)}" placeholder="Ответ продукта">${esc(state.note || '')}</textarea></div>
+    <div class="note-box"><textarea data-product-note="${esc(q.id)}" placeholder="Ответ продукта или поручение агенту">${esc(state.note || '')}</textarea>
+      <span><button type="button" class="c-opt p-ask" data-product-ask="${esc(q.id)}">Спросить агента</button> <span class="hint"><span class="k">⌘↵</span></span></span></div>
+    ${threadHtml({ id: productKey(q.id) })}
   </section>`;
 }
 const productPlain = () => productOpen().map(q => `${q.id} · ${q.title} · выбрано: ${q.chosen} · вопрос: ${q.question}`).join('\n');
@@ -790,6 +792,14 @@ function productView() {
     <button type="button" class="c-send" data-product-copy ${productOpen().length ? '' : 'disabled'}>Скопировать все открытые</button><span class="hint" id="product-copied"></span></div>
     ${PRODUCT.map(productCardHtml).join('') || '<p class="empty">Предварительных подписей с вопросом нет.</p>'}</div>`;
   $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Вопросы из предварительных подписей. «Задал» — вопрос ушёл продукту; «выбор подтверждён» и «снять» закрывают его, и при mandate approve с подписи снимается пометка «предварительно». «Выбрать заново» открывает пункт — после нового выбора вопрос закрыт как «выбрано заново».</p></div>`;
+}
+function productAsk(id) {
+  const q = PRODUCT.find(x => x.id === id);
+  if (!q || !(productState(q).note || '').trim()) return false;
+  setProduct(id, { ask_now: true });
+  clearTimeout(server.saveTimer);
+  pushVerdicts();
+  return true;
 }
 function productAct(id, act) {
   const closedAt = { closed_at: today() };
@@ -1012,6 +1022,7 @@ function renderQueue() {
   }
   if (entryById[currentId]) markRead(currentId);
   if (filter.phase === 'taskq') taskKeys().forEach(markRead);
+  if (filter.phase === 'product') PRODUCT.forEach(q => markRead(productKey(q.id)));
   codeBar(visible);
   codeNav(visible);
   if (filter.phase === 'product') { productView(); return; }
@@ -1294,9 +1305,10 @@ function causePaneHtml(d) {
 }
 function unreadHtml() {
   const cards = entries.filter(e => unreadAnswer(e.id)).map(e => e.id), task = taskKeys().filter(unreadAnswer);
-  const total = cards.length + task.length;
+  const product = PRODUCT.map(q => productKey(q.id)).filter(unreadAnswer);
+  const total = cards.length + task.length + product.length;
   if (!total) return '';
-  const target = cards.length ? `data-ref="${esc(cards[0])}"` : 'data-phase="taskq"';
+  const target = cards.length ? `data-ref="${esc(cards[0])}"` : task.length ? 'data-phase="taskq"' : 'data-phase="product"';
   return `<button type="button" class="linkish unread-link" ${target}>Ответы · ${total} ${plural(total, 'непрочитанный', 'непрочитанных', 'непрочитанных')}</button>`;
 }
 const toSign = () => groupMembers().filter(m => !reviewed(m.id) && !groupUnchecked.has(m.id));
@@ -1538,6 +1550,7 @@ document.addEventListener('click', e => {
     if (!askTask(box?.value, { key, round: verdicts[key].sent })) box?.focus();
     return;
   }
+  if ((el = hit('[data-product-ask]'))) { if (!productAsk(el.dataset.productAsk)) document.querySelector(`[data-product-note="${el.dataset.productAsk}"]`)?.focus(); return; }
   if ((el = hit('[data-product-act]'))) { productAct(el.dataset.productId, el.dataset.productAct); return; }
   if (hit('[data-decided-copy]')) { navigator.clipboard?.writeText(DECIDED.markdown || '').then(() => { $('decided-copied').textContent = 'скопировано'; }).catch(() => { $('decided-copied').textContent = 'буфер недоступен'; }); return; }
   if (hit('[data-product-copy]')) { navigator.clipboard?.writeText(productPlain()).then(() => { $('product-copied').textContent = 'скопировано'; }).catch(() => { $('product-copied').textContent = 'буфер недоступен'; }); return; }
@@ -1585,6 +1598,7 @@ document.addEventListener('keydown', e => {
   }
   if (e.target.closest('input, textarea, select')) {
     if (e.key === 'Escape') e.target.blur();
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.dataset.productNote) { e.preventDefault(); productAsk(e.target.dataset.productNote); return; }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'task-question') { e.preventDefault(); if (askTask(taskDraft)) { taskDraft = ''; setPhase('taskq'); } return; }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'note') { e.preventDefault(); e.target.blur(); if (!askNow(e.target.dataset.note)) nextUnreviewed(); }
     return;

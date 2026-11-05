@@ -80,14 +80,27 @@ def send_questions(inputs, verdicts, head):
     Возвращает {id: номер раунда} — страница узнаёт из ответа сервера, что вопрос ушёл."""
     packed, sent = packed_items(inputs), {}
     title = (rounds.read_complete_json(Path(inputs) / "pack.json") or {}).get("title", "")
+    products = {item["id"]: item for item in (rounds.read_complete_json(Path(inputs) / PRODUCT_PACK) or {}).get("items", [])}
     for item_id, verdict in verdicts.items():
         if not isinstance(verdict, dict) or not verdict.pop("ask_now", False):
             continue
-        if verdict.get("v") != "ask" or not (verdict.get("note") or "").strip() or verdict.get("sent"):
+        if not (verdict.get("note") or "").strip():
             continue
-        item = task_question(item_id, title, verdict) if item_id.startswith(TASK_PREFIX) else question_item(item_id, packed.get(item_id, {}), verdict)
+        if item_id.startswith(PRODUCT_PREFIX):
+            item = product_question(item_id, products.get(item_id[len(PRODUCT_PREFIX):], {}), verdict)
+        elif verdict.get("v") != "ask" or verdict.get("sent"):
+            continue
+        else:
+            item = task_question(item_id, title, verdict) if item_id.startswith(TASK_PREFIX) else question_item(item_id, packed.get(item_id, {}), verdict)
         verdict["sent"] = sent[item_id] = rounds.create_round(inputs, [item], head, kind="question")
     return sent
+
+
+def product_question(item_id, product, verdict):
+    """Поручение агенту из заметки вопроса продукту: id `product:<id>` — ответ видно на карточке вопроса, а не развилки.
+    Каждая отправка — новый раунд: заметка меняется, и вопрос можно задать снова."""
+    return {"id": item_id, "kind": "product", "title": product.get("title", ""), "text": product.get("question", ""), "code": [],
+            "verdict": "ask", "choice": "ask", "note": (verdict.get("note") or "").strip()}
 
 
 def task_question(item_id, title, verdict):

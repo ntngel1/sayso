@@ -475,6 +475,25 @@ class ServeTests(unittest.TestCase):
         response = {"round": 1, "items": [{"id": "task:1", "status": "answered", "text": "Так решили в D-1."}]}
         self.assertEqual(rounds.check_response(first, response), [])
 
+    def test_product_question_note_goes_out_as_a_question_round_each_time_it_is_sent(self):
+        rounds.write_json(self.inputs / "product.json", {"head": "abc", "items": [{"id": "D-1", "title": "Письмо", "question": "нужно ли?"}]})
+
+        status, data, _ = self.call("PUT", "/p/pr1/api/verdicts", {"product:D-1": {"status": "closed", "resolution": "confirmed", "note": "Проверь, кто шлёт письмо", "ask_now": True}})
+        saved = json.loads((self.inputs / "verdicts.json").read_text())
+        self.call("PUT", "/p/pr1/api/verdicts", {"product:D-1": {**saved["product:D-1"], "note": "И для партнёров", "ask_now": True},
+                                                 "product:D-2": {"status": "open", "note": " ", "ask_now": True}})
+
+        first = json.loads((self.inputs / "rounds" / "1-request.json").read_text())
+        second = json.loads((self.inputs / "rounds" / "2-request.json").read_text())
+        final = json.loads((self.inputs / "verdicts.json").read_text())
+        self.assertEqual(json.loads(data)["questions"], {"product:D-1": 1})
+        self.assertEqual((first["kind"], first["items"]), ("question", [{"id": "product:D-1", "kind": "product", "title": "Письмо", "text": "нужно ли?",
+                                                                         "code": [], "verdict": "ask", "choice": "ask", "note": "Проверь, кто шлёт письмо"}]))
+        self.assertEqual((second["items"][0]["note"], final["product:D-1"]["sent"], final["product:D-1"]["note"]), ("И для партнёров", 2, "И для партнёров"))
+        self.assertFalse((self.inputs / "rounds" / "3-request.json").exists())
+        response = {"round": 1, "items": [{"id": "product:D-1", "status": "answered", "text": "Шлёт Kinoplan."}]}
+        self.assertEqual(rounds.check_response(first, response), [])
+
     def test_pending_hands_out_open_rounds_one_by_one(self):
         rounds.create_round(self.inputs, [{"id": "c1"}], "abc", kind="question")
         rounds.create_round(self.inputs, [{"id": "c2"}], "abc", kind="question")
