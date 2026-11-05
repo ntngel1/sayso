@@ -125,6 +125,25 @@ def test_matcher(tests):
     return matches
 
 
+def check_branch(report, where, claim, ids, decisions):
+    """Ветви сценария: `requires` и `rule` — на существующую развилку и вариант, `exclusive_with` — на сценарий;
+    подписанный сценарий выпавшей ветви — противоречие подписей."""
+    requires = claim.get("requires") or {}
+    if requires:
+        decision = decisions.get(requires.get("decision"))
+        if decision is None:
+            report.error(where, f"requires: развилки {requires.get('decision')} нет в decisions.json")
+        elif requires.get("option") not in {option.get("id") for option in decision.get("options") or []}:
+            report.error(where, f"requires: в {requires.get('decision')} нет варианта {requires.get('option')!r}")
+    if claim.get("rule") and claim["rule"] not in decisions:
+        report.error(where, f"rule: развилки {claim['rule']} нет в decisions.json")
+    for other in claim.get("exclusive_with") or []:
+        if ids.get(other) != "claims.json":
+            report.error(where, f"exclusive_with: сценария {other} нет в claims.json")
+    if claim.get("queue_state") == "dropped" and claim.get("readonly"):
+        report.error(where, f"подписан сценарий выпавшей ветви ({claim.get('queue_reason')})")
+
+
 def pin_meta(inputs):
     """Пакет pin-pack узнаётся по pin.json: в нём каталог спеки, где лежит pins.yaml."""
     path = Path(inputs) / "pin.json"
@@ -202,6 +221,7 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
         report.warn("tour.json", f"{path} картограф сам отметил как непокрытый")
 
     matches = test_matcher(loaded.get("tests.json"))
+    decision_by_id = {decision.get("id"): decision for decision in decisions}
     for claim in claims:
         where = f"claims.json:{claim.get('id')}"
         require(report, where, claim, ["claim", "flow", "evidence", "risk", *([] if draft else ["code"])])
@@ -230,6 +250,7 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
             tree.check_ref(report, where, ref)
         if uses_steps and claim.get("id") and claim["id"] not in step_claims:
             report.warn(where, "не упомянуто ни в одном шаге потоков")
+        check_branch(report, where, claim, ids, decision_by_id)
 
     for assumption in assumptions:
         where = f"assumptions.json:{assumption.get('id')}"

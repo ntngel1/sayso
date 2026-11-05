@@ -158,6 +158,8 @@ def chosen_signature(kind, item, verdict, alternatives_of):
         return None
     if kind != "decision":
         signed = {"verdict": "approved" if verdict["v"] == "ok" else "rejected", "note": note}
+        if verdict.get("via") == "rule":
+            return {**signed, "chosen_via": "rule"}
         return {**signed, "chosen_via": "group"} if choice == "group" else signed
     if choice == "own":
         return {"chosen": "own", "own": (verdict.get("note") or "").strip(), "chosen_via": "manual"}
@@ -229,6 +231,9 @@ def build(pack, draft, by, previous=(), now=None):
             current = item_hash(kind, item)
             shown = packed.get(item["id"], {})
             if (shown.get("readonly") and item["id"] not in rechosen) or verdict_state(verdict, {"hash": current, "stale": shown.get("stale")}) == "stale":
+                continue
+            if shown.get("queue_state") == "dropped":
+                skipped.append(f"{item['id']}: сценарий {shown.get('queue_reason')}, оценка не применена")
                 continue
             if packed.get(item["id"], {}).get("hash") != current:
                 skipped.append(f"{item['id']}: текст в черновике изменился после сборки пакета, пересобери draft-pack")

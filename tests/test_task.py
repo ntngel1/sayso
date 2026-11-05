@@ -80,12 +80,12 @@ class TaskPackTests(TaskFixture):
     def queue(self, items):
         return [item["id"] for item in sorted((item for item in items.values() if item["queue"]), key=lambda item: item["order"])]
 
-    def test_queue_goes_by_flow_with_decision_after_its_scenario_and_signed_stay_read_only(self):
+    def test_queue_puts_blocking_decision_first_then_goes_by_flow_and_signed_stay_read_only(self):
         self.sign([self.signature("S-1-1", verdict="approved"), {**self.signature("S-1-2", verdict="approved"), "hash": "000000000000"}])
 
         items = self.build_task()
 
-        self.assertEqual(self.queue(items), ["D-1-1", "S-1-2", "D-1-2"])
+        self.assertEqual(self.queue(items), ["D-1-2", "D-1-1", "S-1-2"])
         self.assertEqual([items[item_id]["queue_flow"] for item_id in ("D-1-1", "S-1-2", "D-1-2")], ["f1", "f1", ""])
         self.assertEqual((items["S-1-1"]["readonly"], items["S-1-1"]["signed"]), (True, "верно, anna 2026-11-01T10:00"))
         self.assertIn("текст изменился после подписи", items["S-1-2"]["stale"])
@@ -450,7 +450,7 @@ class FlowOrderTests(TaskFixture):
 
         task_pack.queue_order(items, {"S-1": 0, "S-2": 1, "D-1": 2, "D-2": 3, "A-1": 4}, {"f1": 0, "f2": 1})
 
-        self.assertEqual([item["id"] for item in sorted(items, key=lambda item: item["order"])], ["S-1", "pin:S-1", "S-2", "D-1", "A-1", "D-2"])
+        self.assertEqual([item["id"] for item in sorted(items, key=lambda item: item["order"])], ["A-1", "S-1", "pin:S-1", "S-2", "D-1", "D-2"])
         self.assertEqual({item["id"]: item["queue_flow"] for item in items}, {"S-2": "f2", "S-1": "f1", "D-1": "f2", "A-1": "f2", "D-2": "", "pin:S-1": "f1"})
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
@@ -1063,6 +1063,105 @@ class TaskApproveTests(TaskFixture):
 
         self.assertEqual(signed, [self.old])
         self.assertNotIn("Пропущено", output)
+
+
+class BranchTests(TaskFixture):
+
+    SCENARIOS = """- id: S-1-3
+  title: Возврат вторым способом
+  given: выбран способ b
+  when: админ вызывает возврат
+  then: ответ 202
+  kind: new
+  risk: medium
+  source: jira
+  requires: {decision: D-1-1, option: b}
+- id: S-1-4
+  title: Возврат первым способом
+  given: выбран способ a
+  when: админ вызывает возврат
+  then: ответ 200
+  kind: new
+  risk: medium
+  source: jira
+  exclusive_with: [S-1-3]
+- id: S-1-5
+  title: Права проверяются до поиска
+  given: продажи нет
+  when: гость вызывает возврат
+  then: ответ 403
+  kind: new
+  risk: low
+  source: jira
+  rule: D-1-3
+"""
+    RULE = {"id": "D-1-3", "kind": "rule", "title": "Права раньше существования", "question": "что проверять первым",
+            "options": [{"id": "a", "text": "права", "consequence": "403"}, {"id": "b", "text": "существование", "consequence": "404"}],
+            "recommendation": "a", "raised": "spec", "scenarios": []}
+
+    def setUp(self):
+        super().setUp()
+        (self.spec / "scenarios.yaml").write_text((self.spec / "scenarios.yaml").read_text() + self.SCENARIOS)
+        (self.spec / "decisions.yaml").write_text(yaml.safe_dump([*DECISIONS, self.RULE], allow_unicode=True))
+
+    def state(self, item):
+        return item["queue_state"], item["queue_reason"], item["queue"]
+
+    def test_scenario_waits_for_its_decision_and_drops_when_another_option_is_signed(self):
+        self.assertEqual(self.state(self.build_task()["S-1-3"]), ("waits_decision", "ждёт D-1-1", False))
+
+        self.sign(self.closed_forks(chosen="a"))
+        self.assertEqual(self.state(self.build_task()["S-1-3"]), ("dropped", "выпал: D-1-1 = a", False))
+
+        self.sign(self.closed_forks(chosen="b"))
+        item = self.build_task()["S-1-3"]
+        self.assertEqual(self.state(item), ("queued", "", True))
+        self.assertEqual(item["requires"], {"decision": "D-1-1", "option": "b"})
+
+    def test_exclusive_pair_is_symmetric_and_approved_partner_drops_the_other(self):
+        before = self.build_task()
+        self.assertEqual((before["S-1-3"]["exclusive_with"], before["S-1-4"]["exclusive_with"]), (["S-1-4"], ["S-1-3"]))
+
+        self.sign([*self.closed_forks(chosen="b"), self.signature("S-1-4", verdict="approved")])
+        items = self.build_task()
+
+        self.assertEqual(self.state(items["S-1-3"]), ("dropped", "выпал: подписан S-1-4", False))
+        self.assertEqual(self.state(items["S-1-4"]), ("signed", "", False))
+        self.assertNotIn("group", items["S-1-3"])
+
+    def test_rule_lists_its_scenarios_and_goes_first_with_blocking_decision(self):
+        items = self.build_task()
+
+        self.assertEqual((items["D-1-3"]["is_rule"], items["D-1-3"]["rule_scenarios"], items["D-1-3"]["blocking"]), (True, ["S-1-5"], False))
+        self.assertEqual((items["D-1-1"]["is_rule"], items["D-1-1"]["rule_scenarios"], items["D-1-2"]["blocking"]), (False, [], True))
+        self.assertEqual((items["S-1-5"]["rule"], items["S-1-5"]["queue_state"]), ("D-1-3", "queued"))
+        self.assertEqual(self.queue(items)[:2], ["D-1-2", "D-1-3"])
+
+    def queue(self, items):
+        return [item["id"] for item in sorted((item for item in items.values() if item["queue"]), key=lambda item: item["order"])]
+
+    def test_validator_rejects_unknown_option_and_signed_scenario_of_dropped_branch(self):
+        self.sign([*self.closed_forks(chosen="a"), self.signature("S-1-3", verdict="approved")])
+        self.build_task()
+        claims = json.loads((self.pack / "claims.json").read_text())
+        for claim in claims["items"]:
+            if claim["id"] == "S-1-4":
+                claim["requires"] = {"decision": "D-1-1", "option": "z"}
+        rounds.write_json(self.pack / "claims.json", claims)
+
+        errors = validate.validate(self.root, self.pack, "HEAD", self.head).errors
+
+        self.assertIn("claims.json:S-1-3: подписан сценарий выпавшей ветви (выпал: D-1-1 = a)", errors)
+        self.assertIn("claims.json:S-1-4: requires: в D-1-1 нет варианта 'z'", errors)
+
+    def test_rule_verdict_is_signed_via_rule_and_verdict_on_dropped_scenario_is_skipped(self):
+        self.sign(self.closed_forks(chosen="a"))
+        self.build_task()
+
+        signed, _, output = self.approve_task({"S-1-5": {"v": "ok", "choice": "ok", "via": "rule"}, "S-1-3": {"v": "ok", "choice": "ok"}})
+
+        self.assertEqual([(entry["id"], entry.get("chosen_via")) for entry in signed if entry["id"].startswith("S-")], [("S-1-5", "rule")])
+        self.assertIn("Пропущено: S-1-3: сценарий выпал: D-1-1 = a, оценка не применена", output)
 
 
 if __name__ == "__main__":

@@ -149,7 +149,7 @@ def decided_summary(spec, items, flows, signed):
             else:
                 lines["scenarios"].append({**line, **({"mark": KIND_MARKS[source["kind"]]} if source.get("kind") in KIND_MARKS else {})})
         sections.append({"flow": flow_id, "title": titles.get(flow_id, "Общее") if flow_id else "Общее", **lines,
-                         "waiting": [item["id"] for item in members if not item.get("readonly")]})
+                         "waiting": [item["id"] for item in members if not item.get("readonly") and item.get("queue_state") != "dropped"]})
     count = sum(len(section[key]) for section in sections for key in ("scenarios", "decisions", "assumptions"))
     return {"count": count, "flows": sections, "markdown": decided_markdown(sections)}
 
@@ -179,6 +179,62 @@ def mark_spec(item, entry):
     if entry.get("hash") != item["hash"]:
         return {**item, "phase": "spec", "section": "resign", "queue": True, "mode": "draft", "stale": draft_pack.signed_as(entry), "resign_at": entry.get("at")}
     return {**item, "phase": "spec", "section": "signed", "queue": False, "mode": "draft", "readonly": True, "signed": signed_text(entry)}
+
+
+def exclusive_pairs(scenarios):
+    """`exclusive_with` симметричен: пара, названная одной стороной, действует для обеих."""
+    pairs = {scenario["id"]: list(scenario.get("exclusive_with") or []) for scenario in scenarios}
+    for scenario_id, others in list(pairs.items()):
+        for other in others:
+            if scenario_id not in pairs.setdefault(other, []):
+                pairs[other].append(scenario_id)
+    return pairs
+
+
+def branch_states(spec, signed, exclusive):
+    """Сценарии чужой ветви: развилка из `requires` подписана другим вариантом или подписан сценарий из `exclusive_with` —
+    выпал; развилка без действующей подписи — ждёт её. Остальных в ответе нет."""
+    decisions = {decision["id"]: decision for decision in spec["decision"]}
+    chosen = {decision_id: signed[decision_id].get("chosen") for decision_id, decision in decisions.items()
+              if signed.get(decision_id, {}).get("hash") == approvals.item_hash("decision", decision)}
+    approved = {scenario["id"] for scenario in spec["scenario"] if signed.get(scenario["id"], {}).get("verdict") == "approved"
+                and signed[scenario["id"]].get("hash") == approvals.item_hash("scenario", scenario)}
+    states = {}
+    for scenario in spec["scenario"]:
+        requires = scenario.get("requires") or {}
+        decision_id = requires.get("decision")
+        partner = next((other for other in exclusive.get(scenario["id"], []) if other in approved), None)
+        if decision_id in chosen and chosen[decision_id] != requires.get("option"):
+            states[scenario["id"]] = ("dropped", f"выпал: {decision_id} = {chosen[decision_id]}")
+        elif partner:
+            states[scenario["id"]] = ("dropped", f"выпал: подписан {partner}")
+        elif decision_id and decision_id not in chosen:
+            states[scenario["id"]] = ("waits_decision", f"ждёт {decision_id}")
+    return states
+
+
+def mark_branches(spec, signed, claims, decisions):
+    """Поля ветвей и правил для страницы. Выпавший сценарий остаётся `readonly`, если был подписан: валидатор это ловит."""
+    exclusive = exclusive_pairs(spec["scenario"])
+    states = branch_states(spec, signed, exclusive)
+    scenarios = {scenario["id"]: scenario for scenario in spec["scenario"]}
+    for item in claims:
+        scenario = scenarios.get(item["id"])
+        if scenario is None:
+            continue
+        state, reason = states.get(item["id"], (None, ""))
+        if state == "dropped" or (state == "waits_decision" and not item.get("readonly")):
+            item["queue"] = False
+            item.pop("group", None)
+        else:
+            state = "signed" if item.get("readonly") else "stale" if item["section"] == "resign" else "queued"
+            reason = ""
+        item.update({"rule": scenario.get("rule"), "requires": scenario.get("requires"), "exclusive_with": exclusive.get(item["id"], []),
+                     "queue_state": state, "queue_reason": reason})
+    kinds = {decision["id"]: decision.get("kind") for decision in spec["decision"]}
+    for item in decisions:
+        item.update({"is_rule": kinds.get(item["id"]) == "rule", "blocking": bool(item.get("blocking")),
+                     "rule_scenarios": [scenario["id"] for scenario in spec["scenario"] if scenario.get("rule") == item["id"]]})
 
 
 def pin_status(claim, pinned):
@@ -263,8 +319,8 @@ def pin_items(spec, journal, locate, flow_by_scenario, pinned, signed=None, resu
 
 
 def queue_order(items, spec_order, flow_rank=None):
-    """Очередь по потокам в порядке tour, внутри потока — по сценариям спеки: сценарий, его развилки, допущения и тест.
-    Решение — в потоке первого из своих сценариев, допущение — первого сценария, который на него ссылается; без
+    """Сначала блокирующие развилки, правила и допущения, затем остальное. Очередь по потокам в порядке tour, внутри
+    потока — по сценариям спеки: сценарий, его развилки, допущения и тест. Решение — в потоке первого из своих сценариев, допущение — первого сценария, который на него ссылается; без
     сценария — «общее» в конце. Пункт получает `queue_flow`; пустой — «общее»."""
     scenarios = {item["id"]: item for item in items if "claim" in item and "pin" not in item and "verify" not in item}
     by_assumption = {}
@@ -289,10 +345,15 @@ def queue_order(items, spec_order, flow_rank=None):
         scenario_id = anchor(item)
         item["queue_flow"] = item.get("flow", "") if "claim" in item or "verify" in item else scenarios[scenario_id]["flow"] if scenario_id else ""
 
+    def first(item):
+        if "verify" in item:
+            return False
+        return ("decision" in item and bool(item.get("blocking") or item.get("is_rule"))) or ("assumption" in item and "claim" not in item)
+
     def key(item):
         scenario_id = anchor(item)
         flow = rank.get(item["queue_flow"], len(rank)) if item["queue_flow"] else len(rank) + 1
-        return (flow, spec_order.get(scenario_id, len(spec_order)) if scenario_id else 0, kind(item),
+        return (0 if first(item) else 1, flow,spec_order.get(scenario_id, len(spec_order)) if scenario_id else 0, kind(item),
                 RISK_ORDER.get(item.get("risk"), 3) if item["section"] == "optional" else 0,
                 spec_order.get(item.get("scenario", item["id"]), len(spec_order)))
     for number, item in enumerate(sorted(items, key=key)):
@@ -430,6 +491,7 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
             files[name]["items"] += extra
         if any(verify):
             files["tour.json"]["flows"].append(dict(VERIFY_FLOW))
+    mark_branches(spec, signed, files["claims.json"]["items"], files["decisions.json"]["items"])
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     queue_order(items, spec_order, {flow["id"]: number for number, flow in enumerate(files["tour.json"]["flows"])})
     related = related_ids(spec, files["claims.json"]["items"])
