@@ -1,6 +1,7 @@
 import argparse
 from datetime import datetime
 from pathlib import Path
+import re
 import sys
 
 import yaml
@@ -8,6 +9,9 @@ import yaml
 from mandate import approvals, pin_pack, rounds
 
 PINS_FILE = "pins.yaml"
+ITEM_START = re.compile(r"^-\s+id:\s*(\S+)")
+TESTS_KEY = re.compile(r"^  tests:")
+NESTED = re.compile(r"^(\s{3,}\S|  - )")
 
 
 def build(pack, spec, journal, by, previous=(), now=None, prefix=""):
@@ -90,13 +94,98 @@ def approve_task(pack, spec_dir, journal_path, by, prefix):
     journal = pin_pack.load_journal(journal_path)
     entries, skipped = build(pack, spec, journal, by, previous, prefix=prefix)
     entries, removed = prune(merge(previous, entries, journal), journal)
+    entries = mark_stale(entries, current_bodies(pack, prefix))
     out.write_text(yaml.safe_dump(entries, allow_unicode=True, sort_keys=False, width=1000) if entries else "[]\n")
     for line in skipped:
         print(f"Пропущено: {line}")
     if removed:
         print(f"Удалены подписи несуществующих тестов ({len(removed)}): "
               + "; ".join(f"{entry.get('scenario')} {(entry.get('test') or {}).get('suite')} {(entry.get('test') or {}).get('name')}" for entry in removed))
+    stale = [entry for entry in entries if entry.get("stale")]
+    if stale:
+        print(f"Подписи тестов устарели, тело изменилось ({len(stale)}): "
+              + "; ".join(f"{entry.get('scenario')} {(entry.get('test') or {}).get('name')}" for entry in stale))
     summary(entries, spec, journal, out)
+    filled = fill_tests(Path(spec_dir) / "scenarios.yaml", approved_tests(entries, (spec["change"].get("repos") or [None])[0]))
+    if filled:
+        print(f"Тесты записаны в scenarios.yaml ({len(filled)}): {', '.join(filled)}")
+
+
+def current_bodies(pack, prefix):
+    """Хэши тел тестов, по которым собран пакет: {(сценарий, модуль, сьют, имя): body_hash}."""
+    bodies = {}
+    for item in (rounds.read_complete_json(Path(pack) / "claims.json") or {}).get("items", []):
+        if item["id"].startswith(prefix) and "pin" in item:
+            for test in item["pin"]["tests"]:
+                if test.get("body_hash"):
+                    bodies[(item["scenario"], *pin_pack.test_key(test).values())] = test["body_hash"]
+    return bodies
+
+
+def mark_stale(entries, bodies):
+    """Подпись, чей тест изменился после неё, остаётся для истории с `stale: true`; тело вернулось — подпись снова действует.
+    Тест, которого нет в пакете, не трогаем: сверить не с чем."""
+    marked = []
+    for entry in entries:
+        body = bodies.get((entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values()))
+        if body is None:
+            marked.append(entry)
+            continue
+        rest = {key: value for key, value in entry.items() if key != "stale"}
+        marked.append({**rest, "stale": True} if body != entry.get("body_hash") else rest)
+    return marked
+
+
+def approved_tests(entries, repo):
+    """Тесты сценариев из действующих подписей «про это»: {сценарий: [{repo, module, suite, name}]}."""
+    tests = {}
+    for entry in entries:
+        if entry.get("verdict") != "approved" or entry.get("stale"):
+            continue
+        where = entry.get("repo") or repo
+        tests.setdefault(entry["scenario"], []).append({**({"repo": where} if where else {}), **pin_pack.test_key(entry.get("test") or {})})
+    return tests
+
+
+def same_test(old, new):
+    if isinstance(old, dict):
+        return (old.get("suite"), old.get("name")) == (new["suite"], new["name"])
+    return str(old) == new["name"]
+
+
+def flow_line(test):
+    return yaml.safe_dump([test], default_flow_style=True, allow_unicode=True, sort_keys=False, width=10 ** 6).strip()[1:-1]
+
+
+def fill_tests(path, tests):
+    """Дописывает `tests:` сценариев, прежние записи остаются. Файл правится построчно: комментарии в scenarios.yaml —
+    разделы потоков, safe_dump их бы стёр. Возвращает id сценариев, где список изменился."""
+    if not path.exists() or not tests:
+        return []
+    lines = path.read_text().split("\n")
+    existing = {item.get("id"): item.get("tests") or [] for item in yaml.safe_load("\n".join(lines)) or []}
+    starts = [number for number, line in enumerate(lines) if ITEM_START.match(line)]
+    filled = []
+    for start, end in reversed(list(zip(starts, [*starts[1:], len(lines)]))):
+        scenario_id = ITEM_START.match(lines[start]).group(1)
+        merged = list(existing.get(scenario_id, []))
+        for test in tests.get(scenario_id, []):
+            if not any(same_test(old, test) for old in merged):
+                merged.append(test)
+        if len(merged) == len(existing.get(scenario_id, [])):
+            continue
+        key = next((number for number in range(start, end) if TESTS_KEY.match(lines[number])), None)
+        if key is None:
+            first = last = max(number for number in range(start, end) if lines[number].startswith("  ") or number == start) + 1
+        else:
+            first, last = key, key + 1
+            while last < end and NESTED.match(lines[last]):
+                last += 1
+        lines[first:last] = ["  tests:", *[f"    - {flow_line(test)}" for test in merged]]
+        filled.append(scenario_id)
+    if filled:
+        path.write_text("\n".join(lines))
+    return list(reversed(filled))
 
 
 def prune(entries, journal):
@@ -107,23 +196,27 @@ def prune(entries, journal):
 
 
 def check(report, claims, pins_path):
-    """У сценария high с тестом — подпись на каждый тест с хэшем текущего тела. Без pins.yaml проверки нет: фаза Pin не началась."""
+    """Подпись теста с хэшем другого тела — ошибка, пока approve не пометил её `stale`; у сценария high без подписи
+    теста — предупреждение. Без pins.yaml проверки нет: фаза Pin не началась."""
     if not pins_path.exists():
         return
     pins = {(entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values()): entry
             for entry in yaml.safe_load(pins_path.read_text()) or []}
     for claim in claims:
-        if claim.get("risk") != "high":
-            continue
         for test in (claim.get("pin") or {}).get("tests", []):
-            where = f"claims.json:{claim.get('id')}"
+            where, named = f"claims.json:{claim.get('id')}", f"{test.get('suite')} «{test.get('name')}»"
             entry = pins.get((claim.get("scenario", claim.get("id")), *pin_pack.test_key(test).values()))
             if entry is None:
-                report.warn(where, f"нет подписи «тест про это» в {PINS_FILE} для {test.get('suite')} «{test.get('name')}»")
-            elif entry.get("body_hash") != test.get("body_hash"):
-                report.warn(where, f"тело {test.get('suite')} «{test.get('name')}» изменилось после подписи")
-            elif entry.get("verdict") == "rejected":
-                report.warn(where, f"владелец отклонил {test.get('suite')} «{test.get('name')}»: {entry.get('note', '')}")
+                if claim.get("risk") == "high":
+                    report.warn(where, f"нет подписи «тест про это» в {PINS_FILE} для {named}")
+            elif not test.get("body_hash"):
+                report.warn(where, f"тело {named} не найдено в worktree, подпись не сверить")
+            elif entry.get("body_hash") != test["body_hash"] and entry.get("stale"):
+                report.warn(where, f"тело {named} изменилось после подписи, подпись устарела")
+            elif entry.get("body_hash") != test["body_hash"]:
+                report.error(where, f"тело {named} изменилось после подписи, а подпись не помечена stale: запусти mandate approve")
+            elif entry.get("verdict") == "rejected" and claim.get("risk") == "high":
+                report.warn(where, f"владелец отклонил {named}: {entry.get('note', '')}")
 
 
 def main(argv=None, prog=None):

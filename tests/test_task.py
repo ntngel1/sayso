@@ -9,7 +9,7 @@ import unittest
 
 import yaml
 
-from mandate import approvals, page, pin_pack, questions, rounds, task_pack, timing, validate
+from mandate import approvals, page, pin_pack, pins, questions, rounds, task_pack, timing, validate
 from test_pin import JOURNAL, SPEC_FILE, PinFixture
 
 DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "что отвечать",
@@ -1057,6 +1057,36 @@ class TaskApproveTests(TaskFixture):
                          [("S-1-2", "S-1-2 возврат без права отклонён"), ("S-1-1", "S-1-1 админ возвращает продажу"), ("S-1-1", "S-1-2 возврат без права отклонён")])
         self.assertIn("Удалены подписи несуществующих тестов (1): S-1-9 s n", output)
         self.assertIn("Выбрано не реализованное (1): D-1-1 (реализовано a, выбрано b)", output)
+
+    def test_approve_marks_pin_of_changed_body_stale_and_fills_scenario_tests_without_changing_hashes(self):
+        before = {item["id"]: approvals.item_hash("scenario", item) for item in approvals.load_draft(self.spec)["scenario"]}
+
+        _, pinned, output = self.approve_task({"pin:S-1-1": {"v": "ok", "choice": "ok"}})
+        self.approve_task({"pin:S-1-1": {"v": "ok", "choice": "ok"}})
+
+        self.assertEqual([(entry["scenario"], entry.get("stale")) for entry in pinned], [("S-1-2", True), ("S-1-1", None), ("S-1-1", None)])
+        self.assertIn("Подписи тестов устарели, тело изменилось (1): S-1-2 S-1-2 возврат без права отклонён", output)
+        text = (self.spec / "scenarios.yaml").read_text()
+        scenarios = {item["id"]: item for item in yaml.safe_load(text)}
+        self.assertEqual(scenarios["S-1-1"]["tests"], [
+            {"repo": "online", "module": "ok-admin", "suite": "controllers.RefundSpec", "name": "S-1-1 админ возвращает продажу"},
+            {"repo": "online", "module": "ok-admin", "suite": "controllers.RefundSpec", "name": "S-1-2 возврат без права отклонён"}])
+        self.assertNotIn("tests", scenarios["S-1-2"])
+        self.assertTrue(text.startswith("# Возврат из админки\n"))
+        self.assertEqual({item_id: approvals.item_hash("scenario", item) for item_id, item in scenarios.items()}, before)
+
+    def test_filled_tests_keep_existing_entries_and_replace_inline_empty_list(self):
+        path = self.spec / "scenarios.yaml"
+        path.write_text(path.read_text().replace("  source: jira\n", "  source: jira\n  tests: []\n", 1)
+                        .replace("  negative_of: S-1-1\n", "  negative_of: S-1-1\n  tests:\n    - {repo: online, name: старый тест}\n"))
+        test = {"module": "m", "suite": "s", "name": "n"}
+
+        filled = pins.fill_tests(path, {"S-1-1": [test], "S-1-2": [test, {"name": "старый тест", "suite": None}]})
+
+        self.assertEqual(filled, ["S-1-1", "S-1-2"])
+        scenarios = {item["id"]: item for item in yaml.safe_load(path.read_text())}
+        self.assertEqual((scenarios["S-1-1"]["tests"], scenarios["S-1-2"]["tests"]), ([test], [{"repo": "online", "name": "старый тест"}, test]))
+        self.assertEqual(pins.fill_tests(path, {"S-1-1": [test]}), [])
 
     def test_verdict_on_read_only_item_is_neither_resigned_nor_reported(self):
         signed, _, output = self.approve_task({"S-1-2": {"v": "bad", "choice": "bad", "note": "не так"}})

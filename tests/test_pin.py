@@ -247,14 +247,21 @@ class PinCheckTests(PinFixture):
 
         self.assertEqual(self.warnings(), ["claims.json:S-1-1: нет подписи «тест про это» в pins.yaml для controllers.RefundSpec «S-1-1 админ возвращает продажу»"])
 
-    def test_signature_of_old_test_body_is_a_warning(self):
+    def test_signature_of_old_test_body_is_an_error_until_marked_stale(self):
         self.approve({"S-1-1": {"v": "ok", "choice": "ok"}})
         self.write(SPEC_FILE, SCALA.replace("mustBe 200", "mustBe 201"))
         self.git("commit", "-qam", "change test")
         self.head = self.git("rev-parse", "HEAD").strip()
         self.build_pack()
+        named = "controllers.RefundSpec «S-1-1 админ возвращает продажу»"
 
-        self.assertEqual(self.warnings(), ["claims.json:S-1-1: тело controllers.RefundSpec «S-1-1 админ возвращает продажу» изменилось после подписи"])
+        self.assertEqual(validate.validate(self.root, self.pack, "HEAD", self.head).errors,
+                         [f"claims.json:S-1-1: тело {named} изменилось после подписи, а подпись не помечена stale: запусти mandate approve"])
+
+        pinned = yaml.safe_load((self.spec / "pins.yaml").read_text())
+        (self.spec / "pins.yaml").write_text(yaml.safe_dump([{**entry, "stale": True} for entry in pinned], allow_unicode=True))
+
+        self.assertEqual(self.warnings(), [f"claims.json:S-1-1: тело {named} изменилось после подписи, подпись устарела"])
 
     def test_signed_high_scenario_passes(self):
         self.approve({"S-1-1": {"v": "ok", "choice": "ok"}})
