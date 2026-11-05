@@ -412,6 +412,12 @@ class ServeTests(unittest.TestCase):
         self.assertEqual(self.call("GET", "/p/pr1/api/state", headers={"X-Review-Pack": ""})[0], 403)
         self.assertEqual(self.call("GET", "/api/packs", headers={"Host": "evil.test"})[0], 403)
 
+    def test_allowed_extra_host_is_accepted(self):
+        phone = {"Host": "172.20.10.3:8765"}
+        self.assertEqual(self.call("GET", "/api/packs", headers=phone)[0], 403)
+        self.server.RequestHandlerClass = serve.make_handler(self.registry, self.port, serve.extra_hosts("127.0.0.1", ["172.20.10.3"], 8765))
+        self.assertEqual(self.call("GET", "/api/packs", headers=phone)[0], 200)
+
     def test_serves_pack_page_and_saves_verdicts(self):
         self.assertEqual(self.call("GET", "/p/pr1")[::2], (302, "/p/pr1/"))
         self.assertEqual(self.call("GET", "/p/pr1/")[:2], (200, b"<p>page</p>"))

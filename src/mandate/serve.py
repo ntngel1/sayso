@@ -75,8 +75,8 @@ def pack_summary(name, inputs):
     }
 
 
-def make_handler(registry, port):
-    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+def make_handler(registry, port, extra_hosts=()):
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", *extra_hosts}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -201,10 +201,19 @@ def server_alive(port):
         return False
 
 
+def extra_hosts(bind_host, allow_hosts, port):
+    hosts = [host if ":" in host else f"{host}:{port}" for host in allow_hosts]
+    if bind_host not in ("127.0.0.1", "0.0.0.0"):
+        hosts.append(f"{bind_host}:{port}")
+    return list(dict.fromkeys(hosts))
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Общий локальный сервер проверок review-pack: оценки в файл и пачки замечаний агенту")
     parser.add_argument("--inputs", required=True, help="каталог пакета с page.html")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--host", default="127.0.0.1", help="адрес, на котором слушать; 0.0.0.0 — все интерфейсы")
+    parser.add_argument("--allow-host", action="append", default=[], help="ещё один допустимый Host (host или host:port), например адрес Mac в сети телефона; можно несколько раз")
     parser.add_argument("--forget", action="store_true", help="убрать пакет из списка проверок")
     parser.add_argument("--registry", default=str(DEFAULT_REGISTRY), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -221,11 +230,14 @@ def main(argv=None, prog=None):
         print(f"Сервер уже работает, проверка добавлена: {url}")
         return 0
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(args.registry, args.port))
+        hosts = extra_hosts(args.host, args.allow_host, args.port)
+        server = ThreadingHTTPServer((args.host, args.port), make_handler(args.registry, args.port, hosts))
     except OSError as error:
         print(f"Порт {args.port} занят чем-то другим ({error}); укажи --port")
         return 1
     print(f"Проверка: {url}\nВсе проверки: http://127.0.0.1:{args.port}/", flush=True)
+    for host in hosts:
+        print(f"С другого устройства: http://{host}/p/{name}/", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
