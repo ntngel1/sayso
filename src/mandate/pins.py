@@ -51,7 +51,8 @@ def build(pack, spec, journal, by, previous=(), now=None, prefix=""):
         for test in tests:
             key = pin_pack.test_key(test)
             entry = {"scenario": scenario_id, "test": key, "body_hash": test["body_hash"], "by": by, "at": at,
-                     "verdict": "approved" if verdict["v"] == "ok" else "rejected", **({"note": note} if note else {})}
+                     "verdict": "approved" if verdict["v"] == "ok" else "rejected", **({"note": note} if note else {}),
+                     **({"chosen_via": "evidence"} if verdict.get("choice") == "evidence" else {})}
             old = previous.get((scenario_id, *key.values()))
             if old and {**old, "at": at} == entry:
                 entry["at"] = old["at"]
@@ -73,6 +74,9 @@ def merge(previous, entries, journal):
 def summary(entries, spec, journal, out):
     approved = sum(1 for entry in entries if entry["verdict"] == "approved")
     print(f"Подписей тестов: {len(entries)}, из них «про это»: {approved}, «не про это»: {len(entries) - approved}; файл {out}")
+    scenarios = {entry["scenario"] for entry in entries}
+    by_evidence = {entry["scenario"] for entry in entries if entry.get("chosen_via") == "evidence"}
+    print(f"Сценариев с подписью тестов: по доказательствам {len(by_evidence)}, глазами {len(scenarios - by_evidence)}")
     risks = {item["id"]: item.get("risk") for item in spec["scenario"]}
     signed = {entry["scenario"] for entry in entries}
     unsigned = [record["scenario"] for record in pin_pack.merge_journal(journal) if risks.get(record["scenario"]) == "high" and record["scenario"] not in signed]

@@ -340,6 +340,9 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .l-tag { display: inline-block; font-size: 10.5px; font-weight: 600; letter-spacing: .03em; padding: 0 5px; margin-right: 6px; border-radius: 4px; background: var(--hover); color: var(--accent); vertical-align: 1px; }
 .l-st { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
 .pin-of { font-size: 12.5px; color: var(--muted); }
+.proof { font-size: 13px; opacity: 1 !important; }
+.proof.enough { color: var(--accent); }
+.evidence-all { margin-left: 12px; }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -665,6 +668,9 @@ function rowStatus(e) {
   if (sourceOf(e).locked) return { text: 'заблок.', cls: 'muted', title: sourceOf(e).pin_reason ? `заблок. · ${reasonText(sourceOf(e).pin_reason)}` : '' };
   if (verdicts[e.id]?.v === 'ask' && waitingRound(e.id)) return { text: 'вопрос задан', cls: 'muted' };
   if (reviewed(e.id)) return { text: '✓', cls: 'done' };
+  const proof = sourceOf(e).evidence_of;
+  if (proof && !proof.enough) return { text: proof.found === false ? 'тест не найден' : !proof.red ? 'нет красного прогона' : proof.mutation === 'survived' ? 'мутация выжила' : 'нет мутации', cls: 'todo',
+    title: sourceOf(e).pin_reason ? reasonText(sourceOf(e).pin_reason) : '' };
   if (sourceOf(e).pin_reason) return { text: reasonText(sourceOf(e).pin_reason), cls: 'todo' };
   if (sourceOf(e).resign_at) return { text: `текст изменён после подписи ${dayMonth(sourceOf(e).resign_at)}`, cls: 'todo' };
   if (sourceOf(e).stale || sourceOf(e).section === 'resign') return { text: 'изменён', cls: 'todo' };
@@ -681,12 +687,26 @@ function listHtml(visible) {
     return `${head}<button type="button" class="${['l-row', status.cls, test && 'test', e.id === currentId && 'current'].filter(Boolean).join(' ')}" data-item="${esc(e.id)}" title="${esc(e.id)}"><span class="l-id">${esc(shortId(e.id))}</span><span class="l-text">${test}${esc(sourceOf(e).summary || titleOf(e))}</span><span class="l-st" title="${esc(status.title || status.text)}">${esc(status.text)}</span></button>`;
   }).join('') || '<p class="empty">В этом фильтре пусто.</p>';
 }
+const byEvidence = () => entries.filter(e => pinMode(e) && inQueue(e) && sourceOf(e).evidence_of?.enough && !reviewed(e.id));
+function acceptByEvidence() {
+  byEvidence().forEach(e => { verdicts[e.id] = { note: '', clarify: false, v: 'ok', choice: 'evidence', choiceText: 'по доказательствам' }; });
+  saveVerdicts();
+  refreshQueue();
+}
+const MUTATION_WORDS = { killed: 'поймана', survived: 'выжила', none: 'нет результата' };
+function evidenceHtml(e) {
+  const proof = sourceOf(e).evidence_of;
+  if (!proof) return '';
+  const red = (e.claim.pin.reds || []).find(r => r.how)?.how;
+  return `<p class="c-desc proof ${proof.enough ? 'enough' : ''}">красный прогон: ${esc(red || 'нет')} · мутация: ${esc(MUTATION_WORDS[proof.mutation] || proof.mutation)}${proof.enough ? ' · достаточно для подписи' : ''}</p>`;
+}
 function taskFilters() {
   const count = view => view === 'queue' ? entries.filter(inQueue).length : entries.filter(e => listed(e, view)).length;
   const lock = LOCK.tests_locked ? `<span class="hint">тесты — после ${lockReason()}${LOCK.open_reworks?.length ? ': ' + esc(LOCK.open_reworks.join(', ')) : ''}</span>` : '';
   $('filters').innerHTML = VIEWS.filter(([view]) => view !== 'check' || entries.some(e => e.phase === 'check'))
     .map(([view, name]) => `<button type="button" data-view="${view}" aria-pressed="${!filter.phase && filter.view === view}">${name} ${count(view)}</button>`).join('')
-    + lock + '<button type="button" class="linkish push" data-palette>поиск <span class="k">⌘K</span></button>';
+    + lock + (byEvidence().length && !filter.phase ? `<button type="button" class="c-send evidence-all" data-evidence>Принять по доказательствам · ${byEvidence().length}</button>` : '')
+    + '<button type="button" class="linkish push" data-palette>поиск <span class="k">⌘K</span></button>';
 }
 function taskBar() {
   const screens = [['decided', 'Итог', DECIDED.count || 0], ['product', 'Продукту', productOpen().length, !PRODUCT.length], ['taskq', 'Вопросы по задаче', taskKeys().length]];
@@ -1386,6 +1406,7 @@ function codeDetail(e, visible) {
   $('detail').innerHTML = `<div class="c-side-body">
       <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${!DATA.task && flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
       ${titleBlockHtml(e)}
+      ${pinMode(e) ? evidenceHtml(e) : ''}
       ${pinMode(e) && sourceOf(e).scenario_signed_at ? `<p class="c-desc pin-of">Сценарий подписан ${esc(dayMonth(sourceOf(e).scenario_signed_at))}; это подпись теста к нему</p>` : ''}
       ${relatedHtml(e)}
       ${smallEdit(e) ? `${paragraphHtml(paragraphs(e).filter(p => p.label === 'Подпись'))}${editHtml(e)}` : sourceOf(e).summary ? summaryBodyHtml(e) : fullTextHtml(e) + signedTextHtml(e)}
@@ -1571,6 +1592,7 @@ document.addEventListener('click', e => {
   if (hit('[data-dclose]')) { closeDispatch(); return; }
   if ((el = hit('[data-phase]'))) { setPhase(el.dataset.phase); return; }
   if ((el = hit('[data-view]'))) { setView(el.dataset.view); return; }
+  if (hit('[data-evidence]')) { acceptByEvidence(); return; }
   if ((el = hit('[data-act-choose]'))) { chooseFor(el.dataset.actChoose, el.dataset.actChoice, el.dataset.actSource); return; }
   if ((el = hit('[data-ungroup]'))) { ungroup(el.dataset.ungroup); return; }
   if (hit('[data-task-ask]')) { if (askTask(taskDraft)) { taskDraft = ''; setPhase('taskq'); } else $('task-question')?.focus(); return; }

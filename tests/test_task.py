@@ -804,6 +804,64 @@ console.log(JSON.stringify([relatedHtml(e), relatedHtml({{ claim: {{}} }}), rela
         self.assertEqual((empty, scenarios_only), ("", ""))
 
 
+class EvidenceTests(TaskFixture):
+
+    def mutations(self, other="killed"):
+        results = self.root / "results" / "run-1"
+        results.mkdir(parents=True, exist_ok=True)
+        rounds.write_json(results / "mutations.json", {"head": "x", "items": [
+            {"id": "m1", "file": "ok_admin/app/Refund.scala", "old": "Ok", "new": "Forbidden", "status": "killed"},
+            {"id": "m2", "file": "ok_admin/app/Other.scala", "old": "a", "new": "b", "status": other}]})
+        return str(self.root / "results")
+
+    def test_red_run_and_killed_mutations_from_results_make_enough_evidence(self):
+        items = self.build_task("--mutations", self.mutations())
+
+        self.assertEqual(items["pin:S-1-1"]["evidence_of"], {"red": True, "mutation": "killed", "found": True, "enough": True})
+        self.assertEqual(items["pin:S-1-2"]["evidence_of"], {"red": True, "mutation": "none", "found": True, "enough": True})
+        self.assertEqual(self.build_task("--mutations", self.mutations("survived"))["pin:S-1-1"]["evidence_of"],
+                         {"red": True, "mutation": "survived", "found": True, "enough": False})
+        self.write_journal([JOURNAL[0], {**JOURNAL[1], "tests": [{**JOURNAL[1]["tests"][0], "name": "S-1-1 нет такого"}]}])
+        self.assertEqual(self.build_task("--mutations", self.mutations())["pin:S-1-1"]["evidence_of"]["enough"], False)
+        self.assertEqual(self.build_task()["pin:S-1-1"]["evidence_of"]["mutation"], "none")
+
+    def test_evidence_verdict_is_signed_with_chosen_via_evidence(self):
+        self.sign(self.closed_forks())
+        self.build_task("--mutations", self.mutations())
+        rounds.write_json(self.pack / "verdicts.json", {"pin:S-1-1": {"v": "ok", "choice": "evidence"}, "pin:S-1-2": {"v": "ok", "choice": "ok"}})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        pinned = yaml.safe_load((self.spec / "pins.yaml").read_text())
+        self.assertEqual({(entry["scenario"], entry.get("chosen_via")) for entry in pinned}, {("S-1-1", "evidence"), ("S-1-2", None)})
+        self.assertIn("Сценариев с подписью тестов: по доказательствам 1, глазами 1", out.getvalue())
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_accept_by_evidence_signs_only_queued_tests_with_enough_evidence(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        source = template[template.index("const byEvidence"):template.index("function taskFilters")]
+        status = template[template.index("function rowStatus"):template.index("function listHtml")]
+        script = f"""const esc = s => String(s ?? ''), verdicts = {{}}, saveVerdicts = () => {{}}, refreshQueue = () => {{}};
+const sourceOf = e => e.claim || {{}}, pinMode = e => e.id.startsWith("pin:"), inQueue = e => !!e.claim.queue, reviewed = id => !!verdicts[id];
+const unreadAnswer = () => false, waitingRound = () => null, dayMonth = d => d, groupMembers = () => [];
+const pin = (id, proof, queue = true) => ({{ id, claim: {{ queue, evidence_of: proof, pin_reason: {{ kind: "first" }}, pin: {{ reds: [{{ how: "assert" }}] }} }} }});
+const entries = [pin("pin:S-1", {{ red: true, mutation: "killed", enough: true }}), pin("pin:S-2", {{ red: true, mutation: "none", enough: false }}),
+  pin("pin:S-3", {{ red: false, mutation: "none", enough: false }}), pin("pin:S-4", {{ red: true, mutation: "killed", enough: true }}, false)];
+{source}
+{status}
+const line = evidenceHtml(entries[0]), statuses = entries.map(e => rowStatus(e).text);
+acceptByEvidence();
+console.log(JSON.stringify([line, statuses, verdicts]));"""
+
+        line, statuses, verdicts = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertIn("красный прогон: assert · мутация: поймана · достаточно для подписи", line)
+        self.assertEqual(statuses[:3], ["первый раз", "нет мутации", "нет красного прогона"])
+        self.assertEqual(list(verdicts), ["pin:S-1"])
+        self.assertEqual(verdicts["pin:S-1"]["choice"], "evidence")
+
+
 class ResignDiffTests(TaskFixture):
 
     def scenario(self, scenario_id):

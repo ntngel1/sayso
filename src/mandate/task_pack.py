@@ -8,7 +8,7 @@ import sys
 
 import yaml
 
-from mandate import adapters, approvals, config, draft_pack, pin_pack, pins, questions, rounds
+from mandate import adapters, approvals, config, draft_pack, mutations_plan, pin_pack, pins, questions, rounds
 
 SECTIONS = ("forks", "tests", "resign", "verify", "optional", "signed")
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -204,7 +204,34 @@ def pin_status(claim, pinned):
     return {"section": "tests" if queued else "optional", "queue": queued, **stale}
 
 
-def pin_items(spec, journal, locate, flow_by_scenario, pinned, signed=None):
+def mutation_results(paths):
+    """Статусы мутаций из mutations.json (файлы или каталоги с ними, через запятую); по одной правке берётся самый свежий файл."""
+    files = []
+    for path in (Path(part.strip()) for part in paths.split(",") if part.strip()):
+        files += sorted(path.rglob("mutations.json")) if path.is_dir() else [path]
+    results = {}
+    for path in sorted(files, key=lambda path: path.stat().st_mtime):
+        data = json.loads(path.read_text())
+        for item in data.get("items", []) if isinstance(data, dict) else data:
+            results[(item.get("file"), item.get("old"), item.get("new"))] = item.get("status")
+    return results
+
+
+def pin_evidence(record, risk, results, tests):
+    """Доказательства теста: красный прогон из журнала и судьба его мутаций; хватает — подпись по доказательствам.
+    Тело каждого теста должно найтись в worktree: подписывать нечего, если его нет."""
+    statuses = []
+    for mutation in record["mutations"]:
+        rewritten = mutations_plan.rewrite_constant(mutation)
+        statuses.append(results.get((mutation.get("file"), mutation.get("old"), mutation.get("new")))
+                        or results.get((rewritten.get("file"), rewritten.get("old"), rewritten.get("new"))))
+    mutation = "survived" if "survived" in statuses else "killed" if "killed" in statuses else "none"
+    red = any(red.get("how") for red in record["reds"])
+    found = bool(tests) and all(test["found"] for test in tests)
+    return {"red": red, "mutation": mutation, "found": found, "enough": found and red and (mutation == "killed" or risk != "high")}
+
+
+def pin_items(spec, journal, locate, flow_by_scenario, pinned, signed=None, results=None):
     """`signed` — подписи approvals.yaml: дата подписи сценария показывается на карточке его теста."""
     scenarios = {item["id"]: item for item in spec["scenario"]}
     items = []
@@ -217,7 +244,7 @@ def pin_items(spec, journal, locate, flow_by_scenario, pinned, signed=None):
                                    {key: record[key] for key in ("reds", "green", "commits", "mutations")})
         claim = {**claim, "id": approvals.PIN_PREFIX + scenario["id"], "scenario": scenario["id"], "phase": "tests", "mode": "pin",
                  **({"scenario_signed_at": signed[scenario["id"]]["at"]} if (signed or {}).get(scenario["id"], {}).get("at") else {})}
-        items.append({**claim, **pin_status(claim, pinned)})
+        items.append({**claim, **pin_status(claim, pinned), "evidence_of": pin_evidence(record, scenario.get("risk"), results or {}, tests)})
     return items
 
 
@@ -363,7 +390,7 @@ def product_items(spec, signed, records):
     return items
 
 
-def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, experiment=None, history=None, verify=None):
+def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, experiment=None, history=None, verify=None, mutations=None):
     """`history(kind, id, hash)` — подписанный текст пункта из истории спеки для карточки переподписи."""
     files = draft_pack.convert(spec, head)
     flow_by_scenario = {claim["id"]: claim["flow"] for claim in files["claims.json"]["items"]}
@@ -377,7 +404,7 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
             text = history(kind, item["id"], signed[item["id"]]["hash"]) if history and item["section"] == "resign" else None
             if text:
                 item["signed_edit"] = edit_summary(kind, text, raw[item["id"]])
-    tests = pin_items(spec, journal, locate, flow_by_scenario, pinned, signed)
+    tests = pin_items(spec, journal, locate, flow_by_scenario, pinned, signed, mutations)
     if lock and lock["tests_locked"]:
         tests = [{**item, "queue": False, "locked": True} if not item.get("readonly") else item for item in tests]
     if slots:
@@ -415,6 +442,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--head", required=True, help="коммит worktree, по которому собран пакет")
     parser.add_argument("--title", required=True, help="название страницы")
     parser.add_argument("--subtitle", default="", help="подзаголовок")
+    parser.add_argument("--mutations", help="результаты мутаций: mutations.json или каталоги с ними через запятую — доказательства для подписи тестов")
     parser.add_argument("--verify", help="каталог пакета Verify с compare.yaml: остаток сверки — во вкладку «Проверка»")
     parser.add_argument("--slots", help="эксперимент: slots.yaml — dimensions и значения слотов по сценариям для шапки pin-карточки")
     parser.add_argument("--experiment", help="эксперимент читаемости slots:N — тесты по потокам, первые N high-тестов очереди — вариант B")
@@ -445,7 +473,8 @@ def main(argv=None, prog=None):
                              lambda test: adapter.test_source(root, *(str(test.get(key) or "") for key in pin_pack.TEST_KEYS)), head, signed, pinned, lock,
                              load_slots(args.slots) if args.slots else None, experiment,
                              lambda kind, item_id, signed_hash: signed_version(root, spec_dir, kind, item_id, signed_hash),
-                             verify_items(args.verify, spec) if args.verify and (Path(args.verify) / "compare.yaml").exists() else None)
+                             verify_items(args.verify, spec) if args.verify and (Path(args.verify) / "compare.yaml").exists() else None,
+                             mutation_results(args.mutations) if args.mutations else None)
     out = Path(args.out)
     for name, data in files.items():
         rounds.write_json(out / name, data)
@@ -471,6 +500,10 @@ def main(argv=None, prog=None):
     print(f"Спека: подписано {sum(1 for item in spec_items if item.get('readonly'))} из {len(spec_items)}; "
           f"тесты: сценариев {len(tests)}, подписано {sum(1 for item in tests if item.get('readonly'))}, не high без подписи {sections['optional']}, "
           f"тестов не найдено {len(missing)}")
+    pins_queued = [item for item in items if item.get("phase") == "tests" and not item.get("readonly") and item["section"] == "tests"]
+    if pins_queued:
+        enough = sum(1 for item in pins_queued if item["evidence_of"]["enough"])
+        print(f"Тесты к подписи: по доказательствам {enough}, глазами {len(pins_queued) - enough}")
     if grouped:
         print(f"Группа среднего и низкого риска одной карточкой: {len(grouped)} {'сценарий' if len(grouped) == 1 else 'сценариев'}")
     if products:
