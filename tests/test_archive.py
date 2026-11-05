@@ -1,0 +1,206 @@
+import contextlib
+import io
+import unittest
+
+import yaml
+
+from mandate import archive, validate
+from test_task import TaskFixture
+
+EXTRA = """- id: S-1-3
+  title: Старый возврат не ломаем
+  given: продажа оплачена
+  when: покупатель отменяет
+  then: ответ 200
+  kind: guard
+  risk: medium
+  source: jira
+- id: S-1-4
+  title: Возврат вторым способом
+  given: выбран способ b
+  when: админ вызывает возврат
+  then: ответ 202
+  kind: new
+  risk: medium
+  source: jira
+  requires: {decision: D-1-1, option: b}
+- id: S-1-5
+  title: Лишний сценарий
+  given: что-то
+  when: что-то
+  then: что-то
+  kind: new
+  risk: low
+  source: agent-proposal
+- id: S-1-6
+  title: Раздел Kinoplan отвечает
+  given: токен Kinoplan
+  when: Backend запрашивает список
+  then: ответ 200
+  kind: changed
+  risk: medium
+  source: owner
+  amendment: AM-1-1
+  supersedes: S-0-1
+"""
+ASSUMPTION = [{"id": "A-1-1", "title": "Касса меняет статус", "assumption": "касса меняет Status при сборке", "system": "касса",
+               "status": "confirmed", "severity": "high"}]
+CANDIDATE_LIST = {"dimensions": [{"name": "права", "values": ["нет права", "есть право"], "origin": "both"}],
+                  "cells": [{"cell": "любой × нет права", "scenarios": ["S-1-2"]}],
+                  "candidate_na": [{"cell": "допродажа", "reason": "не поддерживаются"}]}
+CANDIDATE_MAP = {"capability": "kinoplan", "dimensions": {"request": ["list", "card"], "auth": ["token_ok"]},
+                 "cells": [{"request": "*", "auth": "token_ok", "scenario": "S-1-6"},
+                           {"request": ["list", "card"], "scenario": "n/a", "reason": "проверить"}]}
+
+
+class ArchiveFixture(TaskFixture):
+
+    def setUp(self):
+        super().setUp()
+        scenarios = (self.spec / "scenarios.yaml").read_text().replace(
+            "  source: jira\n", "  source: jira\n  tests:\n    - {repo: online, module: ok-admin, suite: controllers.RefundSpec, name: S-1-1 админ возвращает продажу}\n", 1)
+        (self.spec / "scenarios.yaml").write_text(scenarios + EXTRA)
+        (self.spec / "assumptions.yaml").write_text(yaml.safe_dump(ASSUMPTION, allow_unicode=True))
+        self.capabilities = self.root / "spec"
+
+    def sign_all(self):
+        self.sign([*self.closed_forks(), *[self.signature(item_id, verdict="approved") for item_id in ("S-1-1", "S-1-2", "S-1-6", "A-1-1")],
+                   self.signature("S-1-5", verdict="rejected", note="не нужен")])
+
+    def run_archive(self, *flags):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = archive.main(["--spec", str(self.spec), "--capability", "refunds", "--amendment-capability", "AM-1-1=kinoplan", *flags])
+        self.output = out.getvalue()
+        return code
+
+    def read(self, capability, name):
+        return yaml.safe_load((self.capabilities / capability / name).read_text())
+
+    def candidates(self):
+        paths = []
+        for name, data in (("a.yaml", CANDIDATE_LIST), ("b.yaml", CANDIDATE_MAP)):
+            (self.root / name).write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
+            paths += ["--matrix-candidate", str(self.root / name)]
+        return paths
+
+
+class ArchiveTests(ArchiveFixture):
+
+    def test_signed_items_go_into_new_capabilities_with_folded_signatures_and_change_is_removed(self):
+        self.sign_all()
+
+        code = self.run_archive(*self.candidates())
+
+        scenarios = self.read("refunds", "scenarios.yaml")
+        self.assertEqual(code, 0)
+        self.assertEqual([item["id"] for item in scenarios], ["S-1-1", "S-1-2"])
+        self.assertEqual((scenarios[0]["since"], scenarios[0]["signed"]["by"], scenarios[0]["tests"][0]["suite"]), ("KO-1", "anna", "controllers.RefundSpec"))
+        self.assertEqual([item["id"] for item in self.read("kinoplan", "scenarios.yaml")], ["S-1-6"])
+        decision = self.read("refunds", "decisions.yaml")[0]
+        self.assertEqual((decision["id"], decision["chosen"], decision["chosen_via"], sorted(decision["signed"])), ("D-1-1", "a", "manual", ["at", "by", "hash"]))
+        self.assertEqual(self.read("refunds", "assumptions.yaml")[0]["signed"]["verdict"], "approved")
+        for line in ("S-1-3 — guard: после мержа не нужен", "S-1-4 — выпал: D-1-1 = a", "S-1-5 — отклонён владельцем"):
+            self.assertIn(f"Не архивируется: {line}", self.output)
+        self.assertFalse(self.spec.exists())
+
+    def test_matrix_candidates_of_both_formats_merge_by_dimension_and_get_mandatory_dimensions(self):
+        self.sign_all()
+
+        self.run_archive(*self.candidates())
+
+        refunds, kinoplan = self.read("refunds", "matrix.yaml"), self.read("kinoplan", "matrix.yaml")
+        self.assertEqual([dimension["name"] for dimension in refunds["dimensions"]],
+                         ["права", *[name for name, _ in archive.MANDATORY_DIMENSIONS]])
+        self.assertEqual(refunds["cells"], [{"cell": "любой × нет права", "scenarios": ["S-1-2"]}, {"cell": "допродажа", "na": "не поддерживаются"}])
+        self.assertEqual(kinoplan["dimensions"][0], {"name": "request", "values": ["list", "card"]})
+        self.assertEqual(kinoplan["cells"], [{"cell": "request=* × auth=token_ok", "scenarios": ["S-1-6"]}, {"cell": "request=list/card", "na": "проверить"}])
+
+    def test_existing_capability_keeps_its_items_replaces_same_ids_and_marks_superseded(self):
+        self.sign_all()
+        (self.capabilities / "kinoplan").mkdir()
+        (self.capabilities / "kinoplan" / "scenarios.yaml").write_text(yaml.safe_dump([
+            {"id": "S-0-1", "title": "Список из cashbox-admin", "tests": [{"suite": "OldSpec", "name": "S-0-1 список"}]}], allow_unicode=True))
+        (self.capabilities / "refunds").mkdir()
+        (self.capabilities / "refunds" / "scenarios.yaml").write_text(yaml.safe_dump([{"id": "S-0-9", "title": "Старое"}, {"id": "S-1-1", "title": "прежний"}],
+                                                                                    allow_unicode=True))
+        (self.capabilities / "refunds" / "matrix.yaml").write_text(yaml.safe_dump({"dimensions": [{"name": "права", "values": ["гость"]}],
+                                                                                   "cells": [{"cell": "старая", "na": "так было"}]}, allow_unicode=True))
+
+        self.run_archive(*self.candidates())
+
+        kinoplan, refunds = self.read("kinoplan", "scenarios.yaml"), self.read("refunds", "scenarios.yaml")
+        self.assertEqual([(item["id"], item.get("superseded_by")) for item in kinoplan], [("S-0-1", "S-1-6"), ("S-1-6", None)])
+        self.assertIn("Предупреждение: S-0-1: замещён S-1-6, а тесты у него остались: 1", self.output)
+        self.assertEqual([(item["id"], item["title"]) for item in refunds], [("S-0-9", "Старое"), ("S-1-1", "Админ возвращает продажу"), ("S-1-2", "Возврат без права отклонён")])
+        matrix = self.read("refunds", "matrix.yaml")
+        self.assertEqual((matrix["dimensions"][0], [cell["cell"] for cell in matrix["cells"]]),
+                         ({"name": "права", "values": ["гость", "нет права", "есть право"]}, ["старая", "любой × нет права", "допродажа"]))
+
+    def test_dry_run_prints_the_plan_and_writes_nothing(self):
+        self.sign_all()
+
+        code = self.run_archive("--dry-run")
+
+        self.assertEqual(code, 0)
+        self.assertIn("refunds (новая): сценариев 2, решений 2, допущений 1", self.output)
+        self.assertIn("kinoplan (новая): сценариев 1, решений 0, допущений 0", self.output)
+        self.assertIn("Ничего не записано (--dry-run)", self.output)
+        self.assertFalse((self.capabilities / "refunds").exists())
+        self.assertTrue(self.spec.exists())
+
+    def test_unsigned_items_and_open_forks_block_archive_as_decision_debt(self):
+        self.sign([self.closed_forks()[1], self.signature("S-1-1", verdict="approved")])
+
+        code = self.run_archive()
+
+        self.assertEqual(code, 1)
+        for line in ("D-1-1: открытая развилка", "S-1-2: сценарий без действующей подписи", "S-1-4: сценарий без действующей подписи (ждёт D-1-1)",
+                     "A-1-1: допущение без действующей подписи"):
+            self.assertIn(line, self.output)
+        self.assertIn("долг решений (6)", self.output)
+        self.assertFalse((self.capabilities / "refunds").exists())
+        self.assertTrue(self.spec.exists())
+
+    def test_keep_leaves_the_change_folder(self):
+        self.sign_all()
+
+        self.run_archive("--keep")
+
+        self.assertTrue(self.spec.exists())
+        self.assertTrue((self.capabilities / "refunds" / "scenarios.yaml").exists())
+
+
+class SupersedeTests(unittest.TestCase):
+
+    def test_item_replaced_by_one_routed_to_another_capability_gets_superseded_by(self):
+        empty = {"scenario": [], "assumption": []}
+        written = {"refunds": {**empty, "decision": [{"id": "D-8"}]}, "kinoplan": {**empty, "decision": [{"id": "D-51", "supersedes": "D-8"}]}}
+        targets = {name: {**empty, "decision": list(files["decision"])} for name, files in written.items()}
+        warnings = []
+
+        archive.apply_supersedes(written, targets, warnings)
+
+        self.assertEqual((written["refunds"]["decision"], warnings), ([{"id": "D-8", "superseded_by": "D-51"}], []))
+
+
+class CapabilityValidateTests(ArchiveFixture):
+
+    def test_scenario_without_tests_or_with_missing_test_is_an_error(self):
+        self.sign_all()
+        self.run_archive()
+        path = self.capabilities / "refunds" / "scenarios.yaml"
+        scenarios = yaml.safe_load(path.read_text())
+        scenarios.append({**scenarios[0], "id": "S-1-7", "tests": [{"module": "ok-admin", "suite": "controllers.RefundSpec", "name": "S-1-7 нет такого"}]})
+        path.write_text(yaml.safe_dump(scenarios, allow_unicode=True))
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = validate.main(["capability", "--spec", str(self.capabilities / "refunds"), "--repo", str(self.root)])
+
+        self.assertEqual(code, 1)
+        self.assertIn("scenarios.yaml:S-1-2: нет ни одного теста", out.getvalue())
+        self.assertIn("scenarios.yaml:S-1-7: тест controllers.RefundSpec «S-1-7 нет такого» не найден в worktree", out.getvalue())
+        self.assertNotIn("S-1-1:", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

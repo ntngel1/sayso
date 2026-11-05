@@ -5,7 +5,9 @@ import re
 import subprocess
 import sys
 
-from mandate import adapters, approvals, config, pins
+import yaml
+
+from mandate import adapters, approvals, config, pins, task_pack
 
 DEFAULT_TEST_PATH = re.compile(r"(^|/)tests?/")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
@@ -328,6 +330,35 @@ def extra_trees(report, repos):
     return trees
 
 
+SCENARIO_TEST = re.compile(r"\bS-\d+-R?\d+\b")
+
+
+def check_capability(spec_dir, locate):
+    """Действующий сценарий capability защищён тестом: у каждого есть тест, тест с `S-…` в имени найден адаптером
+    в worktree. Тест без id сценария в имени (прежний `{repo, name}`) не ищется. У замещённого тестов быть не должно."""
+    report = Report()
+    path = Path(spec_dir) / "scenarios.yaml"
+    for scenario in (yaml.safe_load(path.read_text()) or []) if path.exists() else []:
+        where, tests = f"scenarios.yaml:{scenario.get('id')}", scenario.get("tests") or []
+        if scenario.get("superseded_by"):
+            if tests:
+                report.warn(where, f"замещён {scenario['superseded_by']}, а тесты остались ({len(tests)})")
+            continue
+        if not tests:
+            report.error(where, "нет ни одного теста")
+        for test in tests:
+            name = test.get("name") if isinstance(test, dict) else test
+            if not SCENARIO_TEST.search(str(name)):
+                continue
+            if not isinstance(test, dict) or not test.get("suite"):
+                report.error(where, f"тест без сьюта, адаптеру его не найти: {test}")
+            elif locate(test) is None:
+                report.error(where, f"тест {test.get('suite')} «{name}» не найден в worktree")
+    if not path.exists():
+        report.error("scenarios.yaml", "файла нет")
+    return report
+
+
 def stale_items(root, inputs, since, to="HEAD"):
     changed = set(git(root, "diff", "--name-only", since, to).split())
     stale = []
@@ -344,6 +375,27 @@ def test_path(settings):
     return adapters.load(settings["test_index"]).TEST_PATH if settings["test_index"] else DEFAULT_TEST_PATH
 
 
+def capability_main(args):
+    root = config.repo_root(args.repo)
+    try:
+        adapter = adapters.load(config.load(args.config, root)["test_index"])
+    except (ValueError, FileNotFoundError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    extras = {prefix: config.repo_root(path) for prefix, _, path in
+              (part.strip().partition("=") for part in args.repo_extra.split(",") if part.strip())}
+
+    def locate(test):
+        found = task_pack.locate_test(adapter, root, extras, test)
+        if found is None and test.get("repo") in extras:
+            found = adapter.test_source(extras[test["repo"]], *(str(test.get(key) or "") for key in ("module", "suite", "name")))
+        return found
+
+    report = check_capability(args.spec, locate)
+    print(report.text())
+    return 1 if report.errors else 0
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Проверка пакета review-pack перед сборкой страницы")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -357,7 +409,14 @@ def main(argv=None, prog=None):
     stale.add_argument("--inputs", required=True)
     stale.add_argument("--since", help="коммит, по которому собран пакет; по умолчанию head из pack.json")
     stale.add_argument("--to", default="HEAD")
+    capability = commands.add_parser("capability", help="сценарии spec/<capability>/: у каждого есть тест, и он найден в worktree")
+    capability.add_argument("--spec", required=True, help="каталог spec/<capability>")
+    capability.add_argument("--repo", default=".", help="worktree с тестами")
+    capability.add_argument("--repo-extra", default="", help="соседние worktree для тестов: префикс=путь через запятую, как у task-pack")
+    config.add_argument(capability)
     args = parser.parse_args(argv)
+    if args.command == "capability":
+        return capability_main(args)
     root = config.repo_root()
 
     if args.command == "check":

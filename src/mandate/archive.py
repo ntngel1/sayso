@@ -1,0 +1,210 @@
+import argparse
+from pathlib import Path
+import shutil
+import sys
+
+import yaml
+
+from mandate import approvals, task_pack
+
+KINDS = ("scenario", "decision", "assumption")
+MANDATORY_DIMENSIONS = [
+    ("класс ответа внешней системы", ["явный отказ", "недоступна", "неизвестный ответ"]),
+    ("сбой инфраструктуры после необратимого шага", ["Mongo", "Redis", "сервис пользователей", "блокировка"]),
+    ("пустые данные", ["нет email", "нет RRN", "нет дедлайна", "нет сеанса"]),
+    ("порядок проверок", ["403 раньше 404", "404 раньше 403"]),
+]
+DECISION_FIELDS = ("chosen", "chosen_via", "own", "note", "provisional", "question")
+
+
+def read_list(path):
+    return (yaml.safe_load(path.read_text()) or []) if path.exists() else []
+
+
+def dump(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False, width=1000))
+
+
+def stamp(entry):
+    return {"by": entry.get("by"), "at": entry.get("at"), "hash": entry.get("hash")}
+
+
+def decision_signed(decision, entry):
+    """Подпись развилки сворачивается внутрь пункта: approvals.yaml удаляется вместе с папкой изменения."""
+    folded = {key: entry[key] for key in DECISION_FIELDS if key in entry}
+    if "verdict" in entry and "chosen" not in entry:
+        folded["verdict"] = entry["verdict"]
+    return {**decision, **folded, "signed": stamp(entry)}
+
+
+def plan(spec_dir, capability, amendments):
+    """Что куда уходит: {capability: {kind: [пункты]}}, отброшенное с причиной и долг решений.
+    Без долга архивировать можно; guard после мержа исчезает, сценарии выпавших ветвей и отклонённые не архивируются."""
+    draft = approvals.load_draft(spec_dir)
+    signed = {entry.get("id"): entry for entry in read_list(Path(spec_dir) / "approvals.yaml")}
+    since = draft["change"].get("task") or Path(spec_dir).name
+    states = task_pack.branch_states(draft, signed, task_pack.exclusive_pairs(draft["scenario"]))
+    targets, dropped, debt = {}, [], []
+
+    def valid(kind, item):
+        entry = signed.get(item["id"])
+        return entry if entry and entry.get("hash") == approvals.item_hash(kind, item) else None
+
+    def add(item, kind, archived):
+        targets.setdefault(amendments.get(item.get("amendment"), capability), {name: [] for name in KINDS})[kind].append(archived)
+
+    for scenario in draft["scenario"]:
+        entry, state = valid("scenario", scenario), states.get(scenario["id"], ("", ""))
+        if scenario.get("kind") == "guard":
+            dropped.append((scenario["id"], "guard: после мержа не нужен"))
+        elif state[0] == "dropped":
+            dropped.append((scenario["id"], state[1]))
+        elif entry is None:
+            debt.append(f"{scenario['id']}: сценарий без действующей подписи" + (f" ({state[1]})" if state[1] else ""))
+        elif entry.get("verdict") == "rejected":
+            dropped.append((scenario["id"], "отклонён владельцем"))
+        else:
+            add(scenario, "scenario", {**scenario, "since": since, "signed": stamp(entry)})
+    for decision in draft["decision"]:
+        entry = valid("decision", decision)
+        if entry:
+            add(decision, "decision", {**decision_signed(decision, entry), "since": since})
+        elif decision.get("superseded_by"):
+            add(decision, "decision", {**decision, "since": since})
+        else:
+            debt.append(f"{decision['id']}: открытая развилка")
+    for assumption in draft["assumption"]:
+        entry = valid("assumption", assumption)
+        if entry:
+            add(assumption, "assumption", {**assumption, "since": since, "signed": {**stamp(entry), "verdict": entry.get("verdict")}})
+        else:
+            debt.append(f"{assumption['id']}: допущение без действующей подписи")
+    return targets, dropped, debt
+
+
+def merge_items(existing, new):
+    """Пункты с теми же id заменяются, порядок — прежний, новые в конце."""
+    by_id = {item["id"]: item for item in [*existing, *new]}
+    return [by_id[item_id] for item_id in dict.fromkeys([*[item["id"] for item in existing], *[item["id"] for item in new]])]
+
+
+def apply_supersedes(written, targets, warnings):
+    """У замещённого через `supersedes` появляется `superseded_by`, в какой бы capability он ни лежал: поправка
+    может увести новый пункт в другую. Живой тест у замещённого сценария противоречит новому — предупреждение."""
+    for kind in KINDS:
+        places = {item["id"]: (files[kind], number) for files in written.values() for number, item in enumerate(files[kind])}
+        for item in (item for new in targets.values() for item in new[kind] if item.get("supersedes")):
+            old_id = item["supersedes"]
+            if old_id not in places:
+                warnings.append(f"{item['id']}: замещаемого {old_id} нет ни в capability, ни в изменении")
+                continue
+            items, number = places[old_id]
+            items[number] = {**items[number], "superseded_by": item["id"]}
+            if kind == "scenario" and items[number].get("tests"):
+                warnings.append(f"{old_id}: замещён {item['id']}, а тесты у него остались: {len(items[number]['tests'])}")
+
+
+def cell_name(cell):
+    parts = []
+    for key, value in cell.items():
+        if key not in ("scenario", "reason"):
+            parts.append(f"{key}={'/'.join(map(str, value)) if isinstance(value, list) else value}")
+    return " × ".join(parts)
+
+
+def normalize_matrix(data):
+    """Черновики пишут матрицу по-разному: измерения списком или словарём, ячейки строкой или набором измерений.
+    Итог один: `dimensions: [{name, values}]`, `cells: [{cell, scenarios | na, note?}]`."""
+    raw = data.get("dimensions") or []
+    pairs = raw.items() if isinstance(raw, dict) else [(item.get("name"), item.get("values")) for item in raw]
+    dimensions = [{"name": name, "values": list(values or [])} for name, values in pairs]
+    cells = []
+    for cell in data.get("cells") or []:
+        if "cell" in cell:
+            name, na, scenarios, note = cell["cell"], cell.get("na"), cell.get("scenarios"), cell.get("note")
+        else:
+            name, scenario = cell_name(cell), cell.get("scenario")
+            na = (cell.get("reason") or "n/a") if scenario == "n/a" else None
+            scenarios = None if na else scenario if isinstance(scenario, list) else [scenario]
+            note = None if na else cell.get("reason")
+        cells.append({"cell": name, **({"na": na} if na else {"scenarios": list(scenarios or [])}), **({"note": note} if note else {})})
+    cells += [{"cell": row["cell"], "na": row.get("reason") or "n/a"} for row in data.get("candidate_na") or []]
+    return {"dimensions": dimensions, "cells": cells}
+
+
+def merge_matrix(existing, *others):
+    """Измерения сливаются по имени (значения без повторов), ячейки — по названию; обязательные измерения дописываются."""
+    dimensions, cells = {}, {}
+    for matrix in (existing, *others):
+        for dimension in matrix.get("dimensions") or []:
+            values = dimensions.setdefault(dimension["name"], [])
+            values += [value for value in dimension.get("values") or [] if value not in values]
+        for cell in matrix.get("cells") or []:
+            cells[cell["cell"]] = cell
+    for name, values in MANDATORY_DIMENSIONS:
+        dimensions.setdefault(name, list(values))
+    return {"dimensions": [{"name": name, "values": values} for name, values in dimensions.items()], "cells": list(cells.values())}
+
+
+def matrix_candidates(paths, capability):
+    by_capability = {}
+    for path in paths:
+        data = yaml.safe_load(Path(path).read_text()) or {}
+        by_capability.setdefault(data.get("capability") or capability, []).append(normalize_matrix(data))
+    return by_capability
+
+
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description="Архивация изменения: подписанное вливается в spec/<capability>/, папка изменения удаляется")
+    parser.add_argument("--spec", required=True, help="каталог изменения spec/changes/KO-<n>")
+    parser.add_argument("--capability", required=True, help="capability по умолчанию: spec/<capability>/")
+    parser.add_argument("--amendment-capability", action="append", default=[], help="AM-…=capability: пункты поправки — в свою capability; можно несколько раз")
+    parser.add_argument("--matrix-candidate", action="append", default=[], help="matrix-candidate.yaml черновика; можно несколько раз")
+    parser.add_argument("--dry-run", action="store_true", help="напечатать, что куда уйдёт, ничего не записывая")
+    parser.add_argument("--keep", action="store_true", help="не удалять папку изменения")
+    args = parser.parse_args(argv)
+    spec_dir = Path(args.spec).resolve()
+    if spec_dir.parent.name != "changes":
+        print(f"{spec_dir}: ожидается spec/changes/<задача>", file=sys.stderr)
+        return 1
+    root = spec_dir.parent.parent
+    amendments = dict(part.split("=", 1) for part in args.amendment_capability)
+    targets, dropped, debt = plan(spec_dir, args.capability, amendments)
+    if debt:
+        print(f"Архивировать нельзя, долг решений ({len(debt)}):")
+        for line in debt:
+            print(f"  {line}")
+        return 1
+    candidates = matrix_candidates(args.matrix_candidate, args.capability)
+    warnings, written = [], {}
+    for capability in dict.fromkeys([*targets, *candidates]):
+        folder, new = root / capability, targets.get(capability, {name: [] for name in KINDS})
+        files = {kind: merge_items(read_list(folder / approvals.DRAFT_FILES[kind]), new[kind]) for kind in KINDS}
+        matrix_path = folder / "matrix.yaml"
+        existing = (yaml.safe_load(matrix_path.read_text()) or {}) if matrix_path.exists() else {}
+        files["matrix"] = merge_matrix(existing, *candidates.get(capability, []))
+        written[capability] = files
+        print(f"{capability}{'' if folder.exists() else ' (новая)'}: сценариев {len(new['scenario'])}, решений {len(new['decision'])}, "
+              f"допущений {len(new['assumption'])}; в capability после слияния {len(files['scenario'])}/{len(files['decision'])}/{len(files['assumption'])}; "
+              f"матрица: измерений {len(files['matrix']['dimensions'])}, ячеек {len(files['matrix']['cells'])}")
+    apply_supersedes(written, targets, warnings)
+    for item_id, reason in dropped:
+        print(f"Не архивируется: {item_id} — {reason}")
+    for line in warnings:
+        print(f"Предупреждение: {line}")
+    if args.dry_run:
+        print("Ничего не записано (--dry-run)")
+        return 0
+    for capability, files in written.items():
+        for kind in KINDS:
+            dump(root / capability / approvals.DRAFT_FILES[kind], files[kind])
+        dump(root / capability / "matrix.yaml", files["matrix"])
+    if not args.keep:
+        shutil.rmtree(spec_dir)
+        print(f"Папка изменения удалена: {spec_dir}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
