@@ -337,6 +337,10 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .l-st { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .l-row.todo .l-st { color: var(--accent); }
 .l-row.answer .l-st { color: var(--bad); font-weight: 600; }
+.l-row.off, .l-row.off .l-id, .l-row.off .l-st { color: var(--faint); }
+.l-row.off .l-st.linkish { color: var(--accent); }
+.rule { display: flex; flex-direction: column; gap: 8px; }
+.rule .c-send { align-self: flex-start; min-height: 40px; }
 .l-tag { display: inline-block; font-size: 10.5px; font-weight: 600; letter-spacing: .03em; padding: 0 5px; margin-right: 6px; border-radius: 4px; background: var(--hover); color: var(--accent); vertical-align: 1px; }
 .l-st { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
 .pin-of { font-size: 12.5px; color: var(--muted); }
@@ -666,9 +670,10 @@ const shortId = id => id.replace(/^(?:pin:)?((?:verify:)?[SDA])-\d+-/, '$1-');
 function rowStatus(e) {
   if (e.kind === 'group') { const left = groupMembers().filter(m => !reviewed(m.id)).length; return left ? { text: `группа · ${left}`, cls: 'todo' } : { text: '✓', cls: 'done' }; }
   const state = stateOf(e);
-  return { text: state.reason, cls: ROW_CLASS[state.status] || 'done', title: state.detail || '' };
+  const decision = state.status === 'waits_decision' && entryById[sourceOf(e).requires?.decision] ? sourceOf(e).requires.decision : null;
+  return { text: state.reason, cls: ROW_CLASS[state.status] || 'done', title: state.detail || '', ref: decision };
 }
-const ROW_CLASS = { answered: 'answer', unsigned: 'todo', stale: 'todo', waits_decision: 'muted', dropped: 'muted', awaiting_answer: 'muted' };
+const ROW_CLASS = { answered: 'answer', unsigned: 'todo', stale: 'todo', waits_decision: 'off', dropped: 'off', awaiting_answer: 'muted' };
 function listHtml(visible) {
   let flow = null;
   return visible.map(e => {
@@ -676,7 +681,7 @@ function listHtml(visible) {
     flow = f;
     const status = rowStatus(e);
     const test = pinMode(e) ? '<span class="l-tag">тест</span>' : '';
-    return `${head}<button type="button" class="${['l-row', status.cls, test && 'test', e.id === currentId && 'current'].filter(Boolean).join(' ')}" data-item="${esc(e.id)}" title="${esc(e.id)}"><span class="l-id">${esc(shortId(e.id))}</span><span class="l-text">${test}${esc(sourceOf(e).summary || titleOf(e))}</span><span class="l-st" title="${esc(status.title || status.text)}">${esc(status.text)}</span></button>`;
+    return `${head}<button type="button" class="${['l-row', status.cls, test && 'test', e.id === currentId && 'current'].filter(Boolean).join(' ')}" data-item="${esc(e.id)}" title="${esc(e.id)}"><span class="l-id">${esc(shortId(e.id))}</span><span class="l-text">${test}${esc(sourceOf(e).summary || titleOf(e))}</span><span class="l-st${status.ref ? ' linkish' : ''}"${status.ref ? ` data-ref="${esc(status.ref)}"` : ''} title="${esc(status.title || status.text)}">${esc(status.text)}</span></button>`;
   }).join('') || '<p class="empty">В этом фильтре пусто.</p>';
 }
 const byEvidence = () => entries.filter(e => pinMode(e) && inQueue(e) && sourceOf(e).evidence_of?.enough && !reviewed(e.id));
@@ -1364,6 +1369,41 @@ function groupDetail(e) {
       <p class="c-desc">Подписано ${members.length - left.length} из ${members.length}</p>
       <div class="c-options">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${esc(o.title)} · ${toSign().length}`)}</div></div>`;
 }
+const ruleScenarios = e => (e.decision?.rule_scenarios || []).map(id => entryById[id]).filter(Boolean);
+const ruleToSign = e => ruleScenarios(e).filter(s => !vOf(s.id) && ['unsigned', 'stale'].includes(stateOf(s).status));
+function ruleHtml(e) {
+  const scenarios = e.decision?.is_rule ? ruleScenarios(e) : [];
+  if (!scenarios.length) return '';
+  const chosen = e.readonly || chosenOption(e.id) !== undefined, left = ruleToSign(e).length;
+  const rows = scenarios.map(s => {
+    const status = rowStatus(s), c = sourceOf(s);
+    return `<tr data-ref="${esc(s.id)}"><td><button type="button" class="linkish" data-ref="${esc(s.id)}"><span class="id">${esc(shortId(s.id))}</span>${esc(c.summary || titleOf(s))}</button></td>
+      <td class="n">${esc(RISK[c.risk] || c.risk || '')}</td><td class="n ${status.cls === 'todo' ? 'open' : ''}">${esc(status.text || 'без подписи')}</td></tr>`;
+  }).join('');
+  const action = !chosen ? '<p class="hint">Выбери вариант правила, и следствия подпишутся одной кнопкой</p>'
+    : left ? `<button type="button" class="c-send" data-rule-sign="${esc(e.id)}">Подписать следствия · ${left}</button>` : '';
+  return `<div class="rule"><p class="c-desc"><b>Следствия правила · ${scenarios.length}</b></p><div class="g-wrap"><table class="g-table"><thead><tr><th>Сценарий</th><th>Риск</th><th>Состояние</th></tr></thead><tbody>${rows}</tbody></table></div>${action}</div>`;
+}
+function signRule(id) {
+  const rule = entryById[id];
+  if (!rule || (!rule.readonly && chosenOption(id) === undefined)) return;
+  ruleToSign(rule).forEach(s => {
+    const history = verdicts[s.id]?.history;
+    verdicts[s.id] = { note: '', clarify: false, v: 'ok', choice: 'rule', choiceText: `подписано правилом ${shortId(id)}`, via: 'rule', ...(history ? { history } : {}) };
+  });
+  saveVerdicts();
+  refreshQueue();
+}
+function branchHtml(e) {
+  const c = e.claim;
+  if (!c) return '';
+  const state = stateOf(e), lines = [];
+  if (['waits_decision', 'dropped'].includes(state.status) && !c.locked) lines.push(`<span class="lbl alarm">Вне очереди:</span> ${withRefs(state.reason, [c.requires?.decision, ...(c.exclusive_with || [])], esc)}`);
+  if (c.rule && entryById[c.rule]) lines.push(`<span class="lbl">Следствие правила</span> ${idLink(c.rule)}`);
+  if (c.requires?.decision) lines.push(`<span class="lbl">Только при выборе</span> ${entryById[c.requires.decision] ? idLink(c.requires.decision) : esc(c.requires.decision)} = ${esc(c.requires.option)}`);
+  if (c.exclusive_with?.length) lines.push(`<span class="lbl">Взаимоисключающий с</span> ${c.exclusive_with.map(id => entryById[id] ? idLink(id) : esc(id)).join(', ')}`);
+  return lines.map(line => `<p class="para">${line}</p>`).join('');
+}
 function codeDetail(e, visible) {
   if (e.kind === 'group') { groupDetail(e); return; }
   if (e.kind === 'guards') {
@@ -1388,12 +1428,14 @@ function codeDetail(e, visible) {
       ${titleBlockHtml(e)}
       ${pinMode(e) ? evidenceHtml(e) : ''}
       ${pinMode(e) && sourceOf(e).scenario_signed_at ? `<p class="c-desc pin-of">Сценарий подписан ${esc(dayMonth(sourceOf(e).scenario_signed_at))}; это подпись теста к нему</p>` : ''}
+      ${branchHtml(e)}
       ${relatedHtml(e)}
       ${smallEdit(e) ? `${paragraphHtml(paragraphs(e).filter(p => p.label === 'Подпись'))}${editHtml(e)}` : sourceOf(e).summary ? summaryBodyHtml(e) : fullTextHtml(e) + signedTextHtml(e)}
       ${threadHtml(e)}
       ${rechoiceHtml(e, 'c-desc')}
       ${resignHtml(e, 'c-desc')}
       <div class="c-options" role="group" aria-label="Ответ">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${optionLabel(o)}`)}</div>
+      ${ruleHtml(e)}
       ${noteHtml(e)}
       ${smallEdit(e) ? `<details class="gwt-more"><summary>полный текст</summary>${fullTextHtml(e, true)}</details>` : ''}
       ${pinMoreHtml(e)}
@@ -1575,6 +1617,7 @@ document.addEventListener('click', e => {
   if (hit('[data-evidence]')) { acceptByEvidence(); return; }
   if ((el = hit('[data-act-choose]'))) { chooseFor(el.dataset.actChoose, el.dataset.actChoice, el.dataset.actSource); return; }
   if ((el = hit('[data-ungroup]'))) { ungroup(el.dataset.ungroup); return; }
+  if ((el = hit('[data-rule-sign]'))) { signRule(el.dataset.ruleSign); return; }
   if (hit('[data-task-ask]')) { if (askTask(taskDraft)) { taskDraft = ''; setPhase('taskq'); } else $('task-question')?.focus(); return; }
   if ((el = hit('[data-task-reask]'))) {
     const key = el.dataset.taskReask, box = document.querySelector(`[data-task-followup="${key}"]`);
