@@ -519,19 +519,34 @@ def locate_test(adapter, root, extras, test):
     return adapter.test_source(root, module, suite, name)
 
 
-def resolved_list(value, separator=","):
-    """Пути через запятую — абсолютными; у `префикс=путь` — только путь."""
-    parts = []
-    for part in (part.strip() for part in (value or "").split(separator) if part.strip()):
-        prefix, equals, path = part.rpartition("=")
-        parts.append(f"{prefix}{equals}{Path(path).resolve()}")
-    return ",".join(parts)
+EXTRA_SHA = re.compile(r"^(.*)@([0-9a-fA-F]{7,40})$")
+
+
+def repo_extras(value):
+    """`префикс=путь[@sha]` через запятую → {префикс: (путь, sha или None)}; sha — коммит, по которому спека
+    описывает соседа (база до изменения), без него ссылки проверяются по HEAD его worktree."""
+    extras = {}
+    for part in (part.strip() for part in (value or "").split(",") if part.strip()):
+        prefix, _, rest = part.partition("=")
+        pinned = EXTRA_SHA.match(rest)
+        extras[prefix] = (pinned.group(1), pinned.group(2)) if pinned else (rest, None)
+    return extras
+
+
+def extra_text(path, sha):
+    return f"{path}@{sha}" if sha else str(path)
+
+
+def resolved_list(value):
+    """Пути через запятую — абсолютными."""
+    return ",".join(str(Path(part.strip()).resolve()) for part in (value or "").split(",") if part.strip())
 
 
 def saved_args(args, head):
     """Аргументы сборки для `mandate rebuild`: пути абсолютные, чтобы пересборка не зависела от каталога запуска."""
     return {"spec": str(Path(args.spec).resolve()), "journal": str(Path(args.journal).resolve()), "repo": str(Path(args.repo).resolve()),
-            "repo_extra": resolved_list(args.repo_extra), "mutations": resolved_list(args.mutations),
+            "repo_extra": ",".join(f"{prefix}={extra_text(Path(path).resolve(), sha)}" for prefix, (path, sha) in repo_extras(args.repo_extra).items()),
+            "mutations": resolved_list(args.mutations),
             "verify": str(Path(args.verify).resolve()) if args.verify else "", "rework_done": args.rework_done,
             "title": args.title, "subtitle": args.subtitle, "out": str(Path(args.out).resolve()),
             "config": str(Path(args.config).resolve()) if args.config else "", "head": head}
@@ -546,7 +561,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--head", required=True, help="коммит worktree, по которому собран пакет")
     parser.add_argument("--title", required=True, help="название страницы")
     parser.add_argument("--subtitle", default="", help="подзаголовок")
-    parser.add_argument("--repo-extra", default="", help="соседние worktree для тестов: префикс=путь через запятую; префикс — первый сегмент module до «/»")
+    parser.add_argument("--repo-extra", default="", help="соседние worktree: префикс=путь[@sha] через запятую; префикс — первый сегмент module до «/» и ссылок на код; @sha — коммит, по которому проверяются ссылки")
     parser.add_argument("--mutations", help="результаты мутаций: mutations.json или каталоги с ними через запятую — доказательства для подписи тестов")
     parser.add_argument("--verify", help="каталог пакета Verify с compare.yaml: остаток сверки — во вкладку «Проверка»")
     parser.add_argument("--slots", help="эксперимент: slots.yaml — dimensions и значения слотов по сценариям для шапки pin-карточки")
@@ -567,10 +582,8 @@ def main(argv=None, prog=None):
     signed = {entry.get("id"): entry for entry in read_yaml(spec_dir / "approvals.yaml")}
     pinned = {(entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values()): entry for entry in read_yaml(spec_dir / pins.PINS_FILE)}
     lock = test_lock(spec, signed, {item.strip() for item in args.rework_done.split(",") if item.strip()})
-    extras = {}
-    for part in (part.strip() for part in args.repo_extra.split(",") if part.strip()):
-        prefix, _, path = part.partition("=")
-        extras[prefix] = config.repo_root(path)
+    neighbours = repo_extras(args.repo_extra)
+    extras = {prefix: config.repo_root(path) for prefix, (path, _) in neighbours.items()}
     experiment = None
     if args.experiment:
         kind, _, count = args.experiment.partition(":")
@@ -590,7 +603,7 @@ def main(argv=None, prog=None):
     products = product_items(spec, signed, {record["id"]: record for record in read_yaml(spec_dir / approvals.PRODUCT_FILE)})
     rounds.write_json(out / approvals.PRODUCT_PACK, {"head": head, "items": products})
     rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve()),
-                                                  "repo_extra": {prefix: str(path) for prefix, path in extras.items()}, **lock})
+                                                  "repo_extra": {prefix: extra_text(path, neighbours[prefix][1]) for prefix, path in extras.items()}, **lock})
     (out / PACK_ARGS).write_text(yaml.safe_dump(saved_args(args, head), allow_unicode=True, sort_keys=False, width=1000))
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     grouped = [item for item in items if item.get("group")]

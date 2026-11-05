@@ -974,19 +974,38 @@ class OkAdminSpec extends BaseSpec {
         self.assertEqual([(entry["scenario"], entry["repo"], entry["chosen_via"]) for entry in pinned], [("S-1-1", "backend", "evidence")])
 
 
-    def test_validator_checks_refs_into_neighbour_worktree_and_only_warns_about_repo_without_one(self):
-        self.build_task("--repo-extra", f"backend={self.backend}")
+    def backend_git(self, *args):
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=self.backend, capture_output=True, text=True, check=True).stdout
+
+    def neighbour_report(self, extra):
+        self.build_task("--repo-extra", extra)
         claims = json.loads((self.pack / "claims.json").read_text())
         next(claim for claim in claims["items"] if claim["id"] == "S-1-1")["code"] = [
-            "backend:gateway/test/OkAdminSpec.scala:4", "backend:gateway/Missing.scala", "nginx:conf/a.conf:1-3", "nginx:conf/b.conf"]
+            "backend:gateway/Old.scala:1", "backend:gateway/Missing.scala", "nginx:conf/a.conf:1-3", "nginx:conf/b.conf"]
         rounds.write_json(self.pack / "claims.json", claims)
+        return validate.validate(self.root, self.pack, "HEAD", self.head)
 
-        report = validate.validate(self.root, self.pack, "HEAD", self.head)
+    def test_neighbour_refs_are_checked_at_its_head_or_pinned_base_and_only_warn(self):
+        (self.backend / "gateway" / "Old.scala").write_text("object Old\n")
+        self.backend_git("add", "-A")
+        self.backend_git("commit", "-qm", "base")
+        base = self.backend_git("rev-parse", "HEAD").strip()
+        self.backend_git("rm", "-q", "gateway/Old.scala")
+        self.backend_git("commit", "-qm", "remove")
+        head = self.backend_git("rev-parse", "HEAD").strip()
 
-        self.assertEqual(self.task_meta()["repo_extra"], {"backend": str(self.backend.resolve())})
-        self.assertEqual(report.errors, ["claims.json:S-1-1: backend:gateway/Missing.scala нет в проверяемом коммите"])
+        at_head = self.neighbour_report(f"backend={self.backend}")
+        at_base = self.neighbour_report(f"backend={self.backend}@{base[:9]}")
+
+        self.assertEqual((at_head.errors, at_base.errors), ([], []))
+        self.assertIn(f"claims.json:S-1-1: нет в соседнем репозитории backend на {head[:9]}: ссылок 2, первая backend:gateway/Old.scala:1", at_head.warnings)
+        self.assertIn(f"claims.json:S-1-1: нет в соседнем репозитории backend на {base[:9]}: ссылок 1, первая backend:gateway/Missing.scala", at_base.warnings)
         self.assertIn("claims.json:S-1-1: ссылка на чужой репозиторий без worktree: nginx (ссылок 2); "
-                      "передай его в task-pack через --repo-extra nginx=<путь>", report.warnings)
+                      "передай его в task-pack через --repo-extra nginx=<путь>[@sha]", at_base.warnings)
+        pinned = f"{self.backend.resolve()}@{base[:9]}"
+        self.assertEqual(self.task_meta()["repo_extra"], {"backend": pinned})
+        self.assertEqual(yaml.safe_load((self.pack / "pack.yaml").read_text())["repo_extra"], f"backend={pinned}")
+        self.assertTrue(self.build_task("--repo-extra", f"backend={self.backend}@{base[:9]}")["pin:S-1-1"]["pin"]["tests"][0]["found"])
 
 
 class ResignDiffTests(TaskFixture):

@@ -75,15 +75,21 @@ class Report:
 
 class Tree:
     """`extras` — деревья соседних репозиториев по префиксу ссылки `префикс:путь`; ссылки с другим префиксом
-    копятся в `foreign` и в конце становятся одним предупреждением на префикс."""
+    копятся в `foreign`. У соседа (`prefix`) ненайденное копится в `missing`: чужой репозиторий — слабая проверка,
+    в конце по одному предупреждению на префикс."""
 
-    def __init__(self, root, head, extras=None, label=""):
-        self.root, self.head, self.lengths, self.extras, self.foreign, self.label = root, head, {}, extras or {}, {}, label
+    def __init__(self, root, head, extras=None, prefix=None):
+        self.root, self.head, self.lengths, self.extras, self.prefix = root, head, {}, extras or {}, prefix
+        self.foreign, self.missing = {}, []
 
     def report_foreign(self, report):
         for prefix, places in self.foreign.items():
             report.warn(places[0], f"ссылка на чужой репозиторий без worktree: {prefix} (ссылок {len(places)}); "
-                                   f"передай его в task-pack через --repo-extra {prefix}=<путь>")
+                                   f"передай его в task-pack через --repo-extra {prefix}=<путь>[@sha]")
+        for prefix, tree in self.extras.items():
+            if tree.missing:
+                where, ref = tree.missing[0]
+                report.warn(where, f"нет в соседнем репозитории {prefix} на {tree.head[:9]}: ссылок {len(tree.missing)}, первая {prefix}:{ref}")
 
     def length(self, path):
         if path not in self.lengths:
@@ -103,10 +109,13 @@ class Tree:
         match = CODE_REF.match(str(ref))
         path, first, last = match.group(1), match.group(2), match.group(3)
         length = self.length(path)
-        if length is None:
-            report.error(where, f"{self.label}{path} нет в проверяемом коммите")
-        elif first and int(last or first) > length:
-            report.error(where, f"{self.label}{ref}: в файле всего {length} строк")
+        broken = length is None or (first and int(last or first) > length)
+        if broken and self.prefix:
+            self.missing.append((where, ref))
+        elif length is None:
+            report.error(where, f"{path} нет в проверяемом коммите")
+        elif broken:
+            report.error(where, f"{ref}: в файле всего {length} строк")
         return path
 
 
@@ -320,13 +329,13 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
 
 
 def extra_trees(report, repos):
-    """Соседние worktree из task.json, каждый на своём HEAD: пакет задачи не помнит их коммит."""
+    """Соседние worktree из task.json: `путь@sha` — проверка в этом коммите (база соседа до изменения), иначе в его HEAD."""
     trees = {}
-    for prefix, path in repos.items():
+    for prefix, (path, sha) in task_pack.repo_extras(",".join(f"{prefix}={value}" for prefix, value in repos.items())).items():
         try:
-            trees[prefix] = Tree(path, git(path, "rev-parse", "HEAD").strip(), label=f"{prefix}:")
+            trees[prefix] = Tree(path, git(path, "rev-parse", f"{sha or 'HEAD'}^{{commit}}").strip(), prefix=prefix)
         except (subprocess.CalledProcessError, OSError):
-            report.warn("task.json", f"worktree {prefix}={path} недоступен, его ссылки не проверены")
+            report.warn("task.json", f"соседний репозиторий {prefix}={path}{'@' + sha if sha else ''} недоступен, его ссылки не проверены")
     return trees
 
 
@@ -382,8 +391,7 @@ def capability_main(args):
     except (ValueError, FileNotFoundError) as error:
         print(error, file=sys.stderr)
         return 1
-    extras = {prefix: config.repo_root(path) for prefix, _, path in
-              (part.strip().partition("=") for part in args.repo_extra.split(",") if part.strip())}
+    extras = {prefix: config.repo_root(path) for prefix, (path, _) in task_pack.repo_extras(args.repo_extra).items()}
 
     def locate(test):
         found = task_pack.locate_test(adapter, root, extras, test)
