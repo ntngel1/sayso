@@ -940,6 +940,21 @@ class OkAdminSpec extends BaseSpec {
         self.assertEqual([(entry["scenario"], entry["repo"], entry["chosen_via"]) for entry in pinned], [("S-1-1", "backend", "evidence")])
 
 
+    def test_validator_checks_refs_into_neighbour_worktree_and_only_warns_about_repo_without_one(self):
+        self.build_task("--repo-extra", f"backend={self.backend}")
+        claims = json.loads((self.pack / "claims.json").read_text())
+        next(claim for claim in claims["items"] if claim["id"] == "S-1-1")["code"] = [
+            "backend:gateway/test/OkAdminSpec.scala:4", "backend:gateway/Missing.scala", "nginx:conf/a.conf:1-3", "nginx:conf/b.conf"]
+        rounds.write_json(self.pack / "claims.json", claims)
+
+        report = validate.validate(self.root, self.pack, "HEAD", self.head)
+
+        self.assertEqual(self.task_meta()["repo_extra"], {"backend": str(self.backend.resolve())})
+        self.assertEqual(report.errors, ["claims.json:S-1-1: backend:gateway/Missing.scala нет в проверяемом коммите"])
+        self.assertIn("claims.json:S-1-1: ссылка на чужой репозиторий без worktree: nginx (ссылок 2); "
+                      "передай его в task-pack через --repo-extra nginx=<путь>", report.warnings)
+
+
 class ResignDiffTests(TaskFixture):
 
     def scenario(self, scenario_id):

@@ -9,6 +9,7 @@ from mandate import adapters, approvals, config, pins
 
 DEFAULT_TEST_PATH = re.compile(r"(^|/)tests?/")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
+REPO_PREFIX = re.compile(r"^([A-Za-z][\w.-]*):(?=\D)(.+)$")
 LEVELS = {"route-test", "unit-test", "live-smoke", "none", "assumption"}
 TESTED_LEVELS = {"route-test", "unit-test"}
 RISKS = {"high", "medium", "low"}
@@ -71,8 +72,16 @@ class Report:
 
 
 class Tree:
-    def __init__(self, root, head):
-        self.root, self.head, self.lengths = root, head, {}
+    """`extras` — деревья соседних репозиториев по префиксу ссылки `префикс:путь`; ссылки с другим префиксом
+    копятся в `foreign` и в конце становятся одним предупреждением на префикс."""
+
+    def __init__(self, root, head, extras=None, label=""):
+        self.root, self.head, self.lengths, self.extras, self.foreign, self.label = root, head, {}, extras or {}, {}, label
+
+    def report_foreign(self, report):
+        for prefix, places in self.foreign.items():
+            report.warn(places[0], f"ссылка на чужой репозиторий без worktree: {prefix} (ссылок {len(places)}); "
+                                   f"передай его в task-pack через --repo-extra {prefix}=<путь>")
 
     def length(self, path):
         if path not in self.lengths:
@@ -83,13 +92,19 @@ class Tree:
         return self.lengths[path]
 
     def check_ref(self, report, where, ref):
+        prefixed = REPO_PREFIX.match(str(ref))
+        if prefixed and prefixed.group(1) in self.extras:
+            return f"{prefixed.group(1)}:{self.extras[prefixed.group(1)].check_ref(report, where, prefixed.group(2))}"
+        if prefixed and self.length(CODE_REF.match(str(ref)).group(1)) is None:
+            self.foreign.setdefault(prefixed.group(1), []).append(where)
+            return str(ref)
         match = CODE_REF.match(str(ref))
         path, first, last = match.group(1), match.group(2), match.group(3)
         length = self.length(path)
         if length is None:
-            report.error(where, f"{path} нет в проверяемом коммите")
+            report.error(where, f"{self.label}{path} нет в проверяемом коммите")
         elif first and int(last or first) > length:
-            report.error(where, f"{ref}: в файле всего {length} строк")
+            report.error(where, f"{self.label}{ref}: в файле всего {length} строк")
         return path
 
 
@@ -158,7 +173,7 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
     pin = pin_meta(inputs) or approvals.task_meta(inputs)
     draft = draft or pin is not None
     head = git(root, "rev-parse", head).strip()
-    tree = Tree(root, head)
+    tree = Tree(root, head, extra_trees(report, (pin or {}).get("repo_extra") or {}))
 
     loaded = {}
     for name in PACK_FILES:
@@ -298,7 +313,19 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
 
     if pin:
         pins.check(report, [claim for claim in claims if "pin" in claim], Path(pin["spec"]) / pins.PINS_FILE)
+    tree.report_foreign(report)
     return report
+
+
+def extra_trees(report, repos):
+    """Соседние worktree из task.json, каждый на своём HEAD: пакет задачи не помнит их коммит."""
+    trees = {}
+    for prefix, path in repos.items():
+        try:
+            trees[prefix] = Tree(path, git(path, "rev-parse", "HEAD").strip(), label=f"{prefix}:")
+        except (subprocess.CalledProcessError, OSError):
+            report.warn("task.json", f"worktree {prefix}={path} недоступен, его ссылки не проверены")
+    return trees
 
 
 def stale_items(root, inputs, since, to="HEAD"):

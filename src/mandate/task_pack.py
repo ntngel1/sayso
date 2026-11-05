@@ -589,7 +589,8 @@ def main(argv=None, prog=None):
         rounds.write_json(out / name, data)
     products = product_items(spec, signed, {record["id"]: record for record in read_yaml(spec_dir / approvals.PRODUCT_FILE)})
     rounds.write_json(out / approvals.PRODUCT_PACK, {"head": head, "items": products})
-    rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve()), **lock})
+    rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve()),
+                                                  "repo_extra": {prefix: str(path) for prefix, path in extras.items()}, **lock})
     (out / PACK_ARGS).write_text(yaml.safe_dump(saved_args(args, head), allow_unicode=True, sort_keys=False, width=1000))
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     grouped = [item for item in items if item.get("group")]
