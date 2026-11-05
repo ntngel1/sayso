@@ -625,6 +625,31 @@ console.log(JSON.stringify([closed, verdicts["product:D-1"], productCardHtml(DAT
         self.assertEqual((state["status"], state["note"], state["resolution"], state["closed_at"]), ("open", "да, всегда", None, None))
         self.assertTrue(reopened)
 
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_product_notes_go_into_the_batch_until_sent_and_again_after_a_change(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const PRODUCT = ")
+        source = template[start:template.index("function productView", start)] + template[template.index("const productDrafts"):template.index("function productAsk")]
+        script = f"""const DATA = {{ product: [{{ id: "D-1", title: "Письмо", question: "нужно ли?", status: "closed", resolution: "confirmed" }},
+  {{ id: "D-2", title: "Бар", question: "устроит?", status: "open" }}, {{ id: "D-3", title: "Срок", question: "так?", status: "open" }},
+  {{ id: "D-4", title: "Карта", question: "диалог?", status: "asked" }}] }};
+const verdicts = {{ "product:D-1": {{ note: "проверь письмо" }}, "product:D-2": {{ note: "  " }}, "product:D-3": {{ note: "уже ушло", sent: 3, sent_note: "уже ушло" }},
+  "product:D-4": {{ note: "новый текст", sent: 3, sent_note: "старый текст" }} }};
+const esc = s => String(s ?? ''), richText = esc, saveVerdicts = () => {{}}, threadHtml = () => '';
+{source}
+const drafts = productDrafts().map(e => e.id), payload = productPayload(productDrafts()[0]);
+markProductSent("product:D-1", 7);
+console.log(JSON.stringify([drafts, payload, productDrafts().map(e => e.id), verdicts["product:D-1"]]));"""
+
+        drafts, payload, after, sent = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual(drafts, ["product:D-1", "product:D-4"])
+        self.assertEqual(payload, {"id": "product:D-1", "kind": "product", "title": "Письмо", "text": "нужно ли?", "note": "проверь письмо",
+                                   "status": "closed", "resolution": "confirmed"})
+        self.assertEqual((after, sent["sent"], sent["sent_note"]), (["product:D-4"], 7, "проверь письмо"))
+        request = {"items": [payload]}
+        self.assertEqual(rounds.check_response(request, {"items": [{"id": "product:D-1", "status": "answered", "text": "Письмо шлёт Kinoplan."}]}), [])
+
     def test_questions_prints_only_open_and_asked_ones(self):
         draft = approvals.load_draft(self.spec)
 

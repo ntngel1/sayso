@@ -150,7 +150,7 @@ p.resign { color: var(--accent); font-weight: 600; }
 .dlg-sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12.5px; color: var(--muted); flex-wrap: wrap; }
 .dlg-sec-name { font-size: 12px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
 .dlg-sec.fix .dlg-sec-name { color: var(--bad); }
-.dlg-sec.ask .dlg-sec-name { color: var(--accent); }
+.dlg-sec.ask .dlg-sec-name, .dlg-sec.product .dlg-sec-name { color: var(--accent); }
 .dlg-row { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 2px 10px; padding: 8px 0; border-top: 1px solid var(--line); }
 .dlg-row .mono { font-size: 12.5px; color: var(--muted); padding-top: 1px; }
 .dlg-row .t { font-weight: 500; }
@@ -399,7 +399,7 @@ const api = (method, path, body) => fetch(path, { method, headers: { 'X-Review-P
 const pushVerdicts = () => api('PUT', 'api/verdicts', verdicts).then(response => response.json()).then(async data => {
   const sent = Object.entries(data?.questions || {});
   if (!sent.length) return;
-  sent.forEach(([id, round]) => { if (verdicts[id]) { verdicts[id].sent = round; delete verdicts[id].ask_now; } });
+  sent.forEach(([id, round]) => { if (!verdicts[id]) return; delete verdicts[id].ask_now; if (id.startsWith('product:')) markProductSent(id, round); else verdicts[id].sent = round; });
   await syncRounds();
   refreshQueue();
 }).catch(() => {});
@@ -491,7 +491,7 @@ function needsReading(id) {
   const answer = answerOf(id);
   if (!answer) return false;
   const round = server.rounds.find(r => r.round === answer.round), asked = round?.request.items.find(i => i.id === id);
-  return round?.request.kind === 'question' || asked?.verdict === 'ask' || id.startsWith('task:') || OWNER_STATUSES.includes(answer.status);
+  return round?.request.kind === 'question' || asked?.verdict === 'ask' || asked?.kind === 'product' || id.startsWith('task:') || OWNER_STATUSES.includes(answer.status);
 }
 const unreadAnswer = id => !!answerKey(id) && !readAnswers.has(answerKey(id)) && needsReading(id);
 function markRead(id) {
@@ -793,6 +793,21 @@ function productView() {
     ${PRODUCT.map(productCardHtml).join('') || '<p class="empty">Предварительных подписей с вопросом нет.</p>'}</div>`;
   $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Вопросы из предварительных подписей. «Задал» — вопрос ушёл продукту; «выбор подтверждён» и «снять» закрывают его, и при mandate approve с подписи снимается пометка «предварительно». «Выбрать заново» открывает пункт — после нового выбора вопрос закрыт как «выбрано заново».</p></div>`;
 }
+const productDrafts = () => PRODUCT.filter(q => {
+  const state = productState(q), note = (state.note || '').trim();
+  return note && (!state.sent || state.sent_note !== note);
+}).map(q => ({ id: productKey(q.id), kind: 'product', title: q.title, text: q.question, product: q }));
+function productPayload(e) {
+  const state = productState(e.product);
+  return { id: e.id, kind: 'product', title: e.product.title, text: e.product.question, note: (state.note || '').trim(), status: state.status,
+    ...(state.resolution ? { resolution: state.resolution } : {}) };
+}
+function markProductSent(key, round) {
+  const v = verdicts[key];
+  if (!v) return;
+  v.sent = round;
+  v.sent_note = (v.note || '').trim();
+}
 function productAsk(id) {
   const q = PRODUCT.find(x => x.id === id);
   if (!q || !(productState(q).note || '').trim()) return false;
@@ -826,12 +841,12 @@ const counts = () => {
   return { done: counted.filter(e => reviewed(e.id)).length, total: counted.length, bad: n('bad'), ask: n('ask'), provisional: counted.filter(e => provisional(e.id)).length };
 };
 
-const draftItems = () => entries.filter(e => {
+const draftItems = () => [...entries.filter(e => {
   const v = verdicts[e.id];
   if (!v) return false;
   if (answerOf(e.id)) { const reply = replyOf(e.id); return reply?.v === 'reject' && !reply.sent; }
   return v.v === 'bad' && !v.sent && !waitingRound(e.id);
-});
+}), ...productDrafts()];
 function askNow(id) {
   const v = verdicts[id];
   if (v?.v !== 'ask' || v.sent || !(v.note || '').trim()) return false;
@@ -857,6 +872,7 @@ const plural = (n, one, few, many) => { const m10 = n % 10, m100 = n % 100; retu
 let attachConfirmed = true;
 
 function draftKind(e) {
+  if (e.kind === 'product') return { kind: 'product', what: (productState(e.product).note || '').trim() };
   const reply = replyOf(e.id);
   if (reply) return { kind: 'fix', what: `Ответ из пачки ${reply.round} не принят${reply.note ? ': ' + reply.note : ''}` };
   const v = verdicts[e.id];
@@ -895,6 +911,7 @@ function renderDispatch() {
     <div class="dlg-body">
       ${section('fix', 'Переделать', 'агент исправит и покажет diff')}
       ${section('ask', 'Ответить', 'агент объяснит, код не меняет')}
+      ${section('product', 'Продукту', 'заметки к вопросам продукту')}
       ${confirmed.length ? `<label class="dlg-attach"><input type="checkbox" id="attach-confirmed" ${attachConfirmed ? 'checked' : ''}>
         <span><span class="t">Приложить подтверждённое — ${confirmed.length} ${plural(confirmed.length, 'пункт', 'пункта', 'пунктов')}</span>
         <span class="w">${confirmedDecisions ? `Из них ${confirmedDecisions} ${decisionsWord(confirmedDecisions)}. ` : ''}Агент будет знать, что их трогать не нужно.</span></span></label>` : ''}
@@ -911,6 +928,7 @@ async function sendBatch() {
   const confirmed = attachConfirmed ? confirmedItems() : [];
   if ((!items.length && !confirmed.length) || roundInProgress()) return;
   const payload = items.map(e => {
+    if (e.kind === 'product') return productPayload(e);
     const v = verdicts[e.id], reply = replyOf(e.id);
     const base = { id: e.id, kind: e.kind, title: titleOf(e), text: e.text, code: e.code };
     return reply ? { ...base, followup_of: reply.round, note: reply.note || '' } : { ...base, verdict: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '' };
@@ -920,7 +938,10 @@ async function sendBatch() {
   try { response = await api('POST', 'api/rounds', { head: DATA.head, items: payload, confirmed: confirmedPayload }); } catch (err) { response = null; }
   if (!response?.ok) { closeDispatch(); alertBar('Не отправить: сервер не ответил или прошлая пачка ещё без ответа'); return; }
   const { round } = await response.json();
-  items.forEach(e => { const reply = replyOf(e.id); if (reply) reply.sent = round; else verdicts[e.id].sent = round; });
+  items.forEach(e => {
+    if (e.kind === 'product') { markProductSent(e.id, round); return; }
+    const reply = replyOf(e.id); if (reply) reply.sent = round; else verdicts[e.id].sent = round;
+  });
   confirmed.forEach(e => { verdicts[e.id].sent = round; });
   saveVerdicts();
   closeDispatch();
@@ -1576,7 +1597,7 @@ document.addEventListener('input', e => {
   if (replyId && replyOf(replyId)) { replyOf(replyId).note = e.target.value; saveVerdicts(); return; }
   if (e.target.id === 'task-question') { taskDraft = e.target.value; return; }
   const productNote = e.target.dataset?.productNote;
-  if (productNote) { setProduct(productNote, { note: e.target.value }); return; }
+  if (productNote) { setProduct(productNote, { note: e.target.value }); if (DATA.task) taskBar(); return; }
   const id = e.target.dataset?.note;
   if (!id || !verdicts[id]) return;
   verdicts[id].note = e.target.value;
