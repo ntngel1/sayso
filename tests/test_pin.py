@@ -182,7 +182,7 @@ class PinPackTests(PinFixture):
         subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "Pin",
                         "--out", str(out)], cwd=self.root, capture_output=True, text=True, check=True)
 
-        data = json.loads(out.read_text().split("const DATA = ", 1)[1].split(";\n", 1)[0])
+        data = json.loads((out.parent / "data.json").read_text())
         self.assertTrue(data["pin"])
         self.assertEqual([item["id"] for item in data["items"]], ["S-1-1", "S-1-2"])
         self.assertEqual(data["items"][0]["excerpts"][0]["focus"], [11, 11])

@@ -1,4 +1,5 @@
 import argparse
+from datetime import datetime, timezone
 import html
 import json
 from pathlib import Path
@@ -254,12 +255,12 @@ def main(argv=None, prog=None):
         "taskLock": {key: task_meta.get(key) for key in ("tests_locked", "open_forks", "open_reworks")} if task else None,
     }
     templates = Path(__file__).parent / "templates"
-    payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     page = ((templates / "page_template.html").read_text()
             .replace("__TITLE__", html.escape(args.title))
-            .replace("/*__STATE__*/", (templates / "page_state.js").read_text())
-            .replace("/*__DATA__*/null", payload))
+            .replace("/*__STATE__*/", (templates / "page_state.js").read_text()))
     Path(args.out).write_text(page)
+    data["built_at"] = datetime.now(timezone.utc).isoformat()
+    (Path(args.out).parent / "data.json").write_text(json.dumps(data, ensure_ascii=False))
     branch = args.branch or (git(root, "rev-parse", "--abbrev-ref", "HEAD").strip() if git(root, "rev-parse", "HEAD").strip() == head else "")
     reviewable = len(items) + sum(1 for decision in decisions if decision.get("source") != "owner")
     if task:
@@ -267,7 +268,7 @@ def main(argv=None, prog=None):
     summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": branch, "total": reviewable, "draft": args.draft, "pin": pin,
                **({"task": True} if task else {})}
     (Path(args.out).parent / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
-    print(f"Страница: {args.out} ({Path(args.out).stat().st_size // 1024} КБ, коммит {head[:9]})")
+    print(f"Страница: {args.out} ({(Path(args.out).parent / 'data.json').stat().st_size // 1024} КБ данных, коммит {head[:9]})")
     return 0
 
 

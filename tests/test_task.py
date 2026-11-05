@@ -162,7 +162,7 @@ class TaskPackTests(TaskFixture):
         subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
                         "--out", str(out)], cwd=self.root, capture_output=True, text=True, check=True)
 
-        data = json.loads(out.read_text().split("const DATA = ", 1)[1].split(";\n", 1)[0])
+        data = json.loads((out.parent / "data.json").read_text())
         items = {item["id"]: item for item in data["items"]}
         self.assertTrue(data["task"])
         self.assertEqual(items["pin:S-1-1"]["excerpts"][0]["focus"], [11, 11])
@@ -290,7 +290,7 @@ console.log(JSON.stringify([paragraphsHtml(e), pinMoreHtml(e)]));"""
         subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
                         "--out", str(out)], cwd=self.root, capture_output=True, text=True, check=True)
 
-        data = json.loads(out.read_text().split("const DATA = ", 1)[1].split(";\n", 1)[0])
+        data = json.loads((out.parent / "data.json").read_text())
         shown = {item["id"]: item["claim"]["verdict_hash"] for item in data["items"] if "claim" in item}
         self.assertEqual(shown["S-1-1"], items["S-1-1"]["hash"])
         self.assertEqual(shown["pin:S-1-1"], approvals.verdict_hash(items["pin:S-1-1"]))
@@ -1079,7 +1079,7 @@ class CauseExcerptTests(TaskFixture):
         subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
                         "--out", str(out)], cwd=self.root, capture_output=True, text=True, check=True)
 
-        data = json.loads(out.read_text().split("const DATA = ", 1)[1].split(";\n", 1)[0])
+        data = json.loads((out.parent / "data.json").read_text())
         decisions = {decision["id"]: decision for decision in data["decisions"]}
         self.assertEqual([excerpt["ref"] for excerpt in decisions["D-1-1"]["excerpts"]], [f"{SPEC_FILE}:7"])
         self.assertEqual(decisions["D-1-2"]["excerpts"], [])
@@ -1259,7 +1259,7 @@ class RebuildTests(TaskFixture):
 
         decisions = {item["id"]: item for item in json.loads((self.pack / "decisions.json").read_text())["items"]}
         self.assertEqual((code, decisions["D-1-1"].get("readonly")), (0, True))
-        self.assertIn("Возврат", (self.pack / "page.html").read_text())
+        self.assertIn("Возврат", (self.pack / "data.json").read_text())
 
     def test_rebuild_without_saved_arguments_explains_what_to_do(self):
         self.pack.mkdir()

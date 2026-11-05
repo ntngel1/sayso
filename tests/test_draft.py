@@ -318,7 +318,7 @@ class DraftValidateTests(DraftFixture):
         subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "Черновик",
                         "--out", str(out), "--draft"], cwd=self.root, capture_output=True, text=True, check=True)
 
-        self.assertIn('"draft": true', out.read_text())
+        self.assertTrue(json.loads((out.parent / "data.json").read_text())["draft"])
         self.assertTrue(json.loads((self.pack / "pack.json").read_text())["draft"])
 
     def test_implemented_outside_implementation_or_unknown_option_is_a_warning(self):

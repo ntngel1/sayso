@@ -138,6 +138,7 @@ p.resign { color: var(--accent); font-weight: 600; }
 .lock-note { color: var(--muted); font-size: 13.5px; }
 
 .no-server { max-width: 640px; margin: 15vh auto 0; padding-inline: max(20px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 12px; }
+.no-data { margin: 15vh 16px 0; text-align: center; color: var(--muted); }
 .no-server h1 { font-size: 22px; font-weight: 600; }
 .no-server p { margin: 0; color: var(--muted); }
 
@@ -418,7 +419,10 @@ details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/scala.min.js"></script>
 <script>
 /*__STATE__*/
-const DATA = /*__DATA__*/null;
+function app(DATA, carry) {
+const life = carry.life;
+const listen = (type, handler) => document.addEventListener(type, handler, { signal: life.signal });
+const every = (handler, ms) => { const timer = setInterval(handler, ms); life.signal.addEventListener('abort', () => clearInterval(timer)); };
 const REPO = DATA.browseUrl;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1016,12 +1020,13 @@ async function connect() {
   server.pack = state.pack || null;
   await syncOthers();
   regroup();
-  if (!entryById[currentId] || (DATA.task && !inQueue(entryById[currentId]))) currentId = firstOpen();
+  const kept = carry.state && restore(carry.state);
+  if (!kept && (!entryById[currentId] || (DATA.task && !inQueue(entryById[currentId])))) currentId = firstOpen();
   renderQueueShell();
   refreshQueue();
-  scrollCurrentIntoView();
-  setInterval(async () => { if (server.rounds.some(r => !r.response) && await syncRounds()) refreshQueue(); }, 4000);
-  setInterval(async () => { if (await syncOthers()) refreshQueue(); }, 10000);
+  if (kept) restoreView(carry.state); else scrollCurrentIntoView();
+  every(async () => { if (server.rounds.some(r => !r.response) && await syncRounds()) refreshQueue(); }, 4000);
+  every(async () => { if (await syncOthers()) refreshQueue(); }, 10000);
 }
 
 const staleVerdict = (id, v) => {
@@ -1067,6 +1072,7 @@ function renderQueueShell() {
 }
 
 function refreshQueue() {
+  if (life.signal.aborted) return;
   const typing = document.activeElement?.id === 'task-question' ? document.activeElement.selectionStart : null;
   renderQueue();
   if (typing !== null) { const box = $('task-question'); box?.focus(); box?.setSelectionRange(typing, typing); }
@@ -1636,7 +1642,7 @@ function pickPalette(n) {
 }
 
 /* ---------- события ---------- */
-document.addEventListener('click', e => {
+listen('click', e => {
   const t = e.target;
   const hit = sel => t.closest(sel);
   let el;
@@ -1674,7 +1680,7 @@ document.addEventListener('click', e => {
   if ((el = hit('[data-item]'))) { selectEntry(el.dataset.item); return; }
   if (hit('[data-clear]')) { clearFilters(); refreshQueue(); }
 });
-document.addEventListener('change', e => {
+listen('change', e => {
   if (e.target.id === 'sitting') {
     const size = Math.floor(Number(e.target.value));
     if (size >= 1) { sitting.size = size; store.set('sitting', size); }
@@ -1686,7 +1692,7 @@ document.addEventListener('change', e => {
   const id = e.target.dataset?.clarify;
   if (id && verdicts[id]) { verdicts[id].clarify = e.target.checked; saveVerdicts(); refreshQueue(); }
 });
-document.addEventListener('input', e => {
+listen('input', e => {
   if (e.target.id === 'p-q') { paletteIndex = 0; renderPalette(); return; }
   const replyId = e.target.dataset?.noteReply;
   if (replyId && replyOf(replyId)) { replyOf(replyId).note = e.target.value; saveVerdicts(); return; }
@@ -1698,7 +1704,7 @@ document.addEventListener('input', e => {
   verdicts[id].note = e.target.value;
   saveVerdicts();
 });
-document.addEventListener('keydown', e => {
+listen('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.code === 'KeyK') { e.preventDefault(); $('palette').hidden ? openPalette() : closePalette(); return; }
   if (!$('dispatch').hidden) {
     if (e.key === 'Escape') { e.preventDefault(); closeDispatch(); }
@@ -1735,5 +1741,73 @@ document.addEventListener('keydown', e => {
     if (option) { e.preventDefault(); choose(option.key); }
   }
 });
+function snapshot() {
+  const focused = document.activeElement;
+  return { currentId, filter: { ...filter }, codeTab, codeShown, sittingOpen: sitting.open, seen: [...seenInQueue], taskDraft,
+    scroll: { window: window.scrollY, nav: $('nav')?.scrollTop || 0, detail: $('detail')?.scrollTop || 0, pane: $('code-pane')?.scrollTop || 0 },
+    focus: focused?.id ? { id: focused.id, start: focused.selectionStart ?? null, end: focused.selectionEnd ?? null } : null };
+}
+function restore(state) {
+  if (!entryById[state.currentId] && !state.filter.phase) return false;
+  Object.assign(filter, state.filter);
+  currentId = state.currentId;
+  codeTab = state.codeTab;
+  codeShown = state.codeShown;
+  sitting.open = state.sittingOpen;
+  taskDraft = state.taskDraft;
+  state.seen.forEach(id => seenInQueue.add(id));
+  return true;
+}
+function restoreView(state) {
+  $('view-queue').firstElementChild.classList.toggle('show-code', codeShown);
+  window.scrollTo(0, state.scroll.window);
+  [['nav', 'nav'], ['detail', 'detail'], ['code-pane', 'pane']].forEach(([id, key]) => { if ($(id)) $(id).scrollTop = state.scroll[key]; });
+  const box = state.focus && $(state.focus.id);
+  if (!box) return;
+  box.focus({ preventScroll: true });
+  if (state.focus.start !== null) box.setSelectionRange?.(state.focus.start, state.focus.end);
+}
+async function flush() {
+  clearTimeout(server.saveTimer);
+  await pushVerdicts();
+}
+
 connect();
+return { flush, snapshot, stop: () => life.abort() };
+}
+
+const DATA_CHECK_MS = 15000;
+const boot = { running: null, builtAt: null, tag: null, busy: false };
+async function loadData() {
+  const response = await fetch('data.json', { cache: 'no-cache' });
+  if (!response.ok) throw new Error(String(response.status));
+  const tag = response.headers.get('ETag');
+  if (tag && tag === boot.tag) return null;
+  boot.tag = tag;
+  return response.json();
+}
+async function refreshData() {
+  if (document.visibilityState !== 'visible' || !boot.running || boot.busy) return;
+  boot.busy = true;
+  try {
+    const data = await loadData();
+    if (!data || data.built_at === boot.builtAt) return;
+    await boot.running.flush();
+    const state = boot.running.snapshot();
+    boot.running.stop();
+    boot.builtAt = data.built_at;
+    boot.running = app(data, { life: new AbortController(), state });
+  } catch (err) {
+  } finally {
+    boot.busy = false;
+  }
+}
+(async () => {
+  let data = null;
+  try { data = await loadData(); } catch (err) { data = null; }
+  if (!data) { document.getElementById('view-queue').innerHTML = '<p class="no-data">Открой страницу через mandate serve</p>'; return; }
+  boot.builtAt = data.built_at;
+  boot.running = app(data, { life: new AbortController() });
+  setInterval(refreshData, DATA_CHECK_MS);
+})();
 </script>
