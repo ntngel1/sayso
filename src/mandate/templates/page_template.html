@@ -640,7 +640,7 @@ function optionsOf(e) {
   if (e.kind === 'group') return [{ key: 'groupsign', v: 'ok', title: 'Подтверждаю все отмеченные' }];
   const state = stateOf(e);
   if (CLOSED.includes(state.status)) return [];
-  if (answerOf(e.id) && !state.resign) return [
+  if (answerOf(e.id) && !state.resign && state.status !== 'stale') return [
     { key: 'accept', v: 'ok', title: 'Принять ответ' },
     { key: 'reject', v: 'bad', title: 'Не так — ещё раз' },
     ...(canRechoose(e) ? decisionChoices(e).filter(o => o.key !== 'ask') : [])

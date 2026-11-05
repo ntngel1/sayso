@@ -47,6 +47,9 @@ function itemState(item, verdict, rounds, context = {}) {
   if (queueState === 'waits_decision') return result('waits_decision', source.queue_reason || `ждёт ${stateShortId(source.requires?.decision)}`);
   if (source.locked) return result('waits_decision', 'заблок.', { detail: source.pin_reason ? `заблок. · ${PIN_REASON(source.pin_reason)}` : '' });
   if (item.readonly && !context.rechoosing) return result('signed_readonly', source.docs ? 'документ' : '✓', { detail: source.signed || '' });
+  if (!v.v && (v.history?.at(-1)?.stale || source.stale || source.section === 'resign' || source.queue_state === 'stale'))
+    return result('stale', source.resign_at ? `текст изменён после подписи ${stateDayMonth(source.resign_at)}` : 'изменён',
+      source.pin_reason ? { detail: PIN_REASON(source.pin_reason) } : {});
   const reply = replyIn(answer, v), waiting = waitingIn(item.id, rounds);
   const mode = item.mode || source.mode;
   if (answer && !reply) return result('answered', 'ответ');
@@ -55,12 +58,7 @@ function itemState(item, verdict, rounds, context = {}) {
   if (mode === 'draft' && v.choice === 'group' && !item.guard && !source.group) return result('unsigned', 'групповая подпись снята', { resign: true });
   if (reply) return reply.v === 'reject' && !reply.sent ? result('unsent', 'не так — уйдёт в пачку') : result('sent', '✓');
   if (waiting) return result('awaiting_answer', v.v === 'ask' ? 'вопрос задан' : `пачка ${waiting} у агента`);
-  if (!v.v) {
-    if (v.history?.at(-1)?.stale || source.stale || source.section === 'resign' || source.queue_state === 'stale')
-      return result('stale', source.resign_at ? `текст изменён после подписи ${stateDayMonth(source.resign_at)}` : 'изменён',
-        source.pin_reason ? { detail: PIN_REASON(source.pin_reason) } : {});
-    return result('unsigned', unsignedReason(item, source), source.pin_reason ? { detail: PIN_REASON(source.pin_reason) } : {});
-  }
+  if (!v.v) return result('unsigned', unsignedReason(item, source), source.pin_reason ? { detail: PIN_REASON(source.pin_reason) } : {});
   return v.sent ? result('sent', '✓') : result('unsent', '✓ · не отправлено');
 }
 
