@@ -337,6 +337,9 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .l-st { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .l-row.todo .l-st { color: var(--accent); }
 .l-row.answer .l-st { color: var(--bad); font-weight: 600; }
+.l-tag { display: inline-block; font-size: 10.5px; font-weight: 600; letter-spacing: .03em; padding: 0 5px; margin-right: 6px; border-radius: 4px; background: var(--hover); color: var(--accent); vertical-align: 1px; }
+.l-st { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.pin-of { font-size: 12.5px; color: var(--muted); }
 details.patch-more { margin-top: 4px; }
 details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .c-foot { border-top: 1px solid var(--line); padding: 10px 24px calc(10px + env(safe-area-inset-bottom, 0px)); font-size: 12px; color: var(--muted); display: flex; gap: 14px; flex-wrap: wrap; }
@@ -654,13 +657,16 @@ const stepId = (ids, current, delta, ok) => {
   for (let n = ids.indexOf(current) + delta; n >= 0 && n < ids.length; n += delta) if (ok(ids[n])) return ids[n];
   return null;
 };
-const shortId = id => id.replace(/^((?:pin:|verify:)?[SDA])-\d+-/, '$1-');
+const shortId = id => id.replace(/^(?:pin:)?((?:verify:)?[SDA])-\d+-/, '$1-');
 function rowStatus(e) {
   if (e.kind === 'group') { const left = groupMembers().filter(m => !reviewed(m.id)).length; return left ? { text: `группа · ${left}`, cls: 'todo' } : { text: '✓', cls: 'done' }; }
   if (unreadAnswer(e.id)) return { text: 'ответ', cls: 'answer' };
-  if (sourceOf(e).locked) return { text: 'заблок.', cls: 'muted' };
+  const reasonText = reason => reason.kind === 'rejected' ? 'прежняя подпись: не про это' : reason.kind === 'changed' ? `тесты изменились после подписи ${dayMonth(reason.at)}` : 'первый раз';
+  if (sourceOf(e).locked) return { text: 'заблок.', cls: 'muted', title: sourceOf(e).pin_reason ? `заблок. · ${reasonText(sourceOf(e).pin_reason)}` : '' };
   if (verdicts[e.id]?.v === 'ask' && waitingRound(e.id)) return { text: 'вопрос задан', cls: 'muted' };
   if (reviewed(e.id)) return { text: '✓', cls: 'done' };
+  if (sourceOf(e).pin_reason) return { text: reasonText(sourceOf(e).pin_reason), cls: 'todo' };
+  if (sourceOf(e).resign_at) return { text: `текст изменён после подписи ${dayMonth(sourceOf(e).resign_at)}`, cls: 'todo' };
   if (sourceOf(e).stale || sourceOf(e).section === 'resign') return { text: 'изменён', cls: 'todo' };
   if (e.kind === 'decision' && e.decision.options) return { text: 'ждёт выбора', cls: 'todo' };
   return { text: '', cls: 'todo' };
@@ -671,7 +677,8 @@ function listHtml(visible) {
     const f = queueFlowOf(e), head = f !== flow ? `<div class="l-flow">${esc(flowName(f))}</div>` : '';
     flow = f;
     const status = rowStatus(e);
-    return `${head}<button type="button" class="l-row ${status.cls} ${e.id === currentId ? 'current' : ''}" data-item="${esc(e.id)}" title="${esc(e.id)}"><span class="l-id">${esc(shortId(e.id))}</span><span class="l-text">${esc(sourceOf(e).summary || titleOf(e))}</span><span class="l-st">${esc(status.text)}</span></button>`;
+    const test = pinMode(e) ? '<span class="l-tag">тест</span>' : '';
+    return `${head}<button type="button" class="${['l-row', status.cls, test && 'test', e.id === currentId && 'current'].filter(Boolean).join(' ')}" data-item="${esc(e.id)}" title="${esc(e.id)}"><span class="l-id">${esc(shortId(e.id))}</span><span class="l-text">${test}${esc(sourceOf(e).summary || titleOf(e))}</span><span class="l-st" title="${esc(status.title || status.text)}">${esc(status.text)}</span></button>`;
   }).join('') || '<p class="empty">В этом фильтре пусто.</p>';
 }
 function taskFilters() {
@@ -1379,6 +1386,7 @@ function codeDetail(e, visible) {
   $('detail').innerHTML = `<div class="c-side-body">
       <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${!DATA.task && flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
       ${titleBlockHtml(e)}
+      ${pinMode(e) && sourceOf(e).scenario_signed_at ? `<p class="c-desc pin-of">Сценарий подписан ${esc(dayMonth(sourceOf(e).scenario_signed_at))}; это подпись теста к нему</p>` : ''}
       ${relatedHtml(e)}
       ${smallEdit(e) ? `${paragraphHtml(paragraphs(e).filter(p => p.label === 'Подпись'))}${editHtml(e)}` : sourceOf(e).summary ? summaryBodyHtml(e) : fullTextHtml(e) + signedTextHtml(e)}
       ${threadHtml(e)}

@@ -131,6 +131,20 @@ class TaskPackTests(TaskFixture):
 
         self.assertEqual((item["queue"], item["stale"]), (True, "тесты изменились после подписи: было «тест про это», anna 2026-11-01T10:00"))
 
+    def test_pin_and_resign_items_carry_why_they_are_queued(self):
+        self.sign([*self.closed_forks(), self.signature("S-1-1", verdict="approved"), {**self.signature("S-1-2", verdict="approved"), "hash": "000000000000"}])
+        items = self.build_task()
+        first = items["pin:S-1-1"]
+        tests = first["pin"]["tests"]
+        (self.spec / "pins.yaml").write_text(yaml.safe_dump([{"scenario": "S-1-1", "test": pin_pack.test_key(tests[0]), "body_hash": "000000000000",
+                                                              "by": "anna", "at": "2026-11-03T10:00", "verdict": "approved"}], allow_unicode=True))
+
+        changed = self.build_task()
+
+        self.assertEqual((first["pin_reason"], first["scenario_signed_at"]), ({"kind": "first"}, "2026-11-01T10:00"))
+        self.assertEqual(changed["pin:S-1-1"]["pin_reason"], {"kind": "changed", "at": "2026-11-03T10:00"})
+        self.assertEqual(changed["S-1-2"]["resign_at"], "2026-11-01T10:00")
+
     def test_rebuild_keeps_owner_verdicts(self):
         self.build_task()
         verdicts = {"D-1-1": {"v": "ok", "choice": "opt0"}, "pin:S-1-1": {"v": "ok", "choice": "ok"}}
@@ -470,33 +484,38 @@ const filter = {{ view: "queue", phase: null }}, verdicts = {{}}, currentId = "S
 const signed = new Set(["S-6169-1", "S-6169-3"]), unread = new Set(["S-6169-5"]);
 const reviewed = id => signed.has(id), unreadAnswer = id => unread.has(id), waitingRound = () => null, answerOf = () => null;
 const inGroup = () => false, groupMembers = () => [], inQueue = e => !signed.has(e.id) && e.phase !== "tests";
+const pinMode = e => e.id.startsWith("pin:"), dayMonth = date => date ? date.slice(8, 10) + "." + date.slice(5, 7) : "";
 {nav}
 {head}
 const entries = [
   {{ id: "S-6169-1", phase: "spec", claim: {{ queue_flow: "f1", summary: "Админ возвращает" }} }},
   {{ id: "D-6169-8", kind: "decision", phase: "forks", decision: {{ queue_flow: "f1", options: [{{}}], title: "Доверять?" }}, title: "Доверять?" }},
-  {{ id: "S-6169-28", phase: "spec", claim: {{ queue_flow: "f2", stale: "было", section: "resign" }}, title: "Чужой кинотеатр" }},
+  {{ id: "S-6169-28", phase: "spec", claim: {{ queue_flow: "f2", stale: "было", section: "resign", resign_at: "2026-11-04T11:11" }}, title: "Чужой кинотеатр" }},
   {{ id: "S-6169-3", phase: "spec", claim: {{ queue_flow: "f2" }}, title: "Без права" }},
   {{ id: "S-6169-5", phase: "spec", claim: {{ queue_flow: "" }}, title: "С ответом" }},
-  {{ id: "pin:S-6169-1", phase: "tests", claim: {{ queue_flow: "f1", locked: true }}, title: "Тест" }}];
+  {{ id: "pin:S-6169-1", phase: "tests", claim: {{ queue_flow: "f1", locked: true, pin_reason: {{ kind: "first" }} }}, title: "Тест" }}];
+const pins = [{{ kind: "first" }}, {{ kind: "changed", at: "2026-11-05T09:00" }}, {{ kind: "rejected", at: "2026-11-04T17:58" }}]
+  .map((reason, n) => ({{ id: "pin:S-6169-2" + n, phase: "tests", claim: {{ queue_flow: "f1", pin_reason: reason }}, title: "Тест " + n }}));
 entries.filter(inQueue).forEach(e => seenInQueue.add(e.id)); seenInQueue.add("S-6169-1");
 const queue = entries.filter(e => listed(e)).map(e => e.id);
 const all = entries.filter(e => listed(e, "all")).length, tests = entries.filter(e => listed(e, "tests")).map(e => e.id);
 const step = [stepId(queue, "S-6169-1", 1, id => !reviewed(id)), stepId(queue, "S-6169-28", 1, id => !reviewed(id)), stepId(queue, "S-6169-5", 1, id => !reviewed(id))];
 const withSummary = {{ title: "Короткий заголовок", claim: {{ summary: "Одно живое предложение." }} }};
-console.log(JSON.stringify([listHtml(entries.filter(e => listed(e))), queue, all, tests, step, rowStatus(entries[5]).text, flowName(""),
+console.log(JSON.stringify([listHtml(entries.filter(e => listed(e))), queue, all, tests, step, rowStatus(entries[5]).text + " | " + rowStatus(entries[5]).title, pins.map(e => rowStatus(e).text), listHtml(pins.slice(0, 1)), flowName(""),
   titleBlockHtml(withSummary), summaryBodyHtml(withSummary), titleBlockHtml({{ title: "Заголовок", claim: {{}} }})]));"""
 
-        html, queue, all_count, tests, steps, locked, general, title, body, plain = json.loads(
+        html, queue, all_count, tests, steps, locked, reasons, pin_row, general, title, body, plain = json.loads(
             subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 
         self.assertEqual(queue, ["S-6169-1", "D-6169-8", "S-6169-28", "S-6169-5"])
-        self.assertEqual((all_count, tests, locked), (6, ["pin:S-6169-1"], "заблок."))
+        self.assertEqual((all_count, tests, locked), (6, ["pin:S-6169-1"], "заблок. | заблок. · первый раз"))
         self.assertEqual(steps, ["D-6169-8", "S-6169-5", None])
         self.assertEqual([part.split("</div>")[0] for part in html.split('<div class="l-flow">')[1:]], ["Возврат", "Отмена", "Общее"])
-        self.assertIn('class="l-row done current" data-item="S-6169-1" title="S-6169-1"><span class="l-id">S-1</span><span class="l-text">Админ возвращает</span><span class="l-st">✓</span>', html)
-        self.assertIn('<span class="l-text">Доверять?</span><span class="l-st">ждёт выбора</span>', html)
-        self.assertIn('<span class="l-st">изменён</span>', html)
+        self.assertIn('class="l-row done current" data-item="S-6169-1" title="S-6169-1"><span class="l-id">S-1</span><span class="l-text">Админ возвращает</span><span class="l-st" title="✓">✓</span>', html)
+        self.assertIn('<span class="l-text">Доверять?</span><span class="l-st" title="ждёт выбора">ждёт выбора</span>', html)
+        self.assertIn('>текст изменён после подписи 04.11</span>', html)
+        self.assertEqual(reasons, ["первый раз", "тесты изменились после подписи 05.11", "прежняя подпись: не про это"])
+        self.assertIn('<span class="l-id">S-20</span><span class="l-text"><span class="l-tag">тест</span>Тест 0</span>', pin_row)
         self.assertIn('class="l-row answer', html)
         self.assertEqual(general, "Общее")
         self.assertEqual(title, '<p class="c-summary">Одно живое предложение.</p><p class="c-title-small">Короткий заголовок</p>')

@@ -177,7 +177,7 @@ def mark_spec(item, entry):
     if entry is None:
         return {**item, "phase": "forks", "section": "forks", "queue": True, "mode": "draft"}
     if entry.get("hash") != item["hash"]:
-        return {**item, "phase": "spec", "section": "resign", "queue": True, "mode": "draft", "stale": draft_pack.signed_as(entry)}
+        return {**item, "phase": "spec", "section": "resign", "queue": True, "mode": "draft", "stale": draft_pack.signed_as(entry), "resign_at": entry.get("at")}
     return {**item, "phase": "spec", "section": "signed", "queue": False, "mode": "draft", "readonly": True, "signed": signed_text(entry)}
 
 
@@ -193,17 +193,19 @@ def pin_status(claim, pinned):
     previous = next((entry for entry in entries if entry), None)
     rejected = next((entry for entry in entries if entry and entry.get("verdict") == "rejected"), None)
     if rejected:
-        stale = {"stale": f"прежняя подпись: не про это · тесты изменились ({rejected.get('by')} {rejected.get('at')})"}
+        stale = {"stale": f"прежняя подпись: не про это · тесты изменились ({rejected.get('by')} {rejected.get('at')})",
+                 "pin_reason": {"kind": "rejected", "at": rejected.get("at")}}
     elif previous:
         stale = {"stale": f"тесты изменились после подписи: было «{PIN_VERDICTS.get(previous.get('verdict'), previous.get('verdict'))}», "
-                          f"{previous.get('by')} {previous.get('at')}"}
+                          f"{previous.get('by')} {previous.get('at')}", "pin_reason": {"kind": "changed", "at": previous.get("at")}}
     else:
-        stale = {}
+        stale = {"pin_reason": {"kind": "first"}}
     queued = claim.get("risk") == "high" or rejected is not None
     return {"section": "tests" if queued else "optional", "queue": queued, **stale}
 
 
-def pin_items(spec, journal, locate, flow_by_scenario, pinned):
+def pin_items(spec, journal, locate, flow_by_scenario, pinned, signed=None):
+    """`signed` — подписи approvals.yaml: дата подписи сценария показывается на карточке его теста."""
     scenarios = {item["id"]: item for item in spec["scenario"]}
     items = []
     for record in pin_pack.merge_journal(journal):
@@ -213,7 +215,8 @@ def pin_items(spec, journal, locate, flow_by_scenario, pinned):
         tests = [pin_pack.pinned_test(test, locate(test)) for test in record["tests"]]
         claim = pin_pack.pin_claim(scenario, flow_by_scenario[scenario["id"]], tests,
                                    {key: record[key] for key in ("reds", "green", "commits", "mutations")})
-        claim = {**claim, "id": approvals.PIN_PREFIX + scenario["id"], "scenario": scenario["id"], "phase": "tests", "mode": "pin"}
+        claim = {**claim, "id": approvals.PIN_PREFIX + scenario["id"], "scenario": scenario["id"], "phase": "tests", "mode": "pin",
+                 **({"scenario_signed_at": signed[scenario["id"]]["at"]} if (signed or {}).get(scenario["id"], {}).get("at") else {})}
         items.append({**claim, **pin_status(claim, pinned)})
     return items
 
@@ -374,7 +377,7 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
             text = history(kind, item["id"], signed[item["id"]]["hash"]) if history and item["section"] == "resign" else None
             if text:
                 item["signed_edit"] = edit_summary(kind, text, raw[item["id"]])
-    tests = pin_items(spec, journal, locate, flow_by_scenario, pinned)
+    tests = pin_items(spec, journal, locate, flow_by_scenario, pinned, signed)
     if lock and lock["tests_locked"]:
         tests = [{**item, "queue": False, "locked": True} if not item.get("readonly") else item for item in tests]
     if slots:
