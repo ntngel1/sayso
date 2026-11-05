@@ -862,6 +862,30 @@ console.log(JSON.stringify([line, statuses, verdicts]));"""
         self.assertEqual(verdicts["pin:S-1"]["choice"], "evidence")
 
 
+class SendButtonTests(unittest.TestCase):
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_send_button_counts_every_unsent_verdict_and_drops_to_nothing_after_sending(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const draftItems")
+        source = template[start:template.index("\n}\n", template.index("function batchHtml")) + 3]
+        script = f"""const entries = [{{ id: "S-1" }}, {{ id: "pin:S-2" }}, {{ id: "D-3" }}, {{ id: "S-4", readonly: true }}, {{ id: "S-5" }}];
+const verdicts = {{ "S-1": {{ v: "ok", choice: "ok" }}, "pin:S-2": {{ v: "ok", choice: "evidence" }}, "D-3": {{ v: "bad", choice: "opt1", note: "не так" }},
+  "S-4": {{ v: "ok", choice: "ok" }}, "S-5": {{ v: "ok", choice: "group", sent: 2 }} }};
+const server = {{ rounds: [] }}, answerOf = () => null, replyOf = () => null, waitingRound = () => null, productDrafts = () => [], pushVerdicts = () => {{}};
+const vOf = id => verdicts[id]?.v;
+{source}
+const before = [unsentCount(), draftItems().map(e => e.id), confirmedItems().map(e => e.id), batchHtml()];
+[...draftItems(), ...confirmedItems()].forEach(e => {{ verdicts[e.id].sent = 3; }});
+console.log(JSON.stringify([...before, unsentCount(), batchHtml()]));"""
+
+        count, drafts, confirmed, button, after, empty = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual((count, drafts, confirmed), (3, ["D-3"], ["S-1", "pin:S-2"]))
+        self.assertIn('Отправить агенту · <span class="cnt">3</span>', button)
+        self.assertEqual((after, empty), (0, '<span class="c-wait">Нечего отправлять</span>'))
+
+
 class ResignDiffTests(TaskFixture):
 
     def scenario(self, scenario_id):

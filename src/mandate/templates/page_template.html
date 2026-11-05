@@ -872,7 +872,7 @@ const draftItems = () => [...entries.filter(e => {
   const v = verdicts[e.id];
   if (!v) return false;
   if (answerOf(e.id)) { const reply = replyOf(e.id); return reply?.v === 'reject' && !reply.sent; }
-  return v.v === 'bad' && !v.sent && !waitingRound(e.id);
+  return (v.v === 'bad' || (v.v === 'ask' && (v.note || '').trim())) && !v.sent && !waitingRound(e.id);
 }), ...productDrafts()];
 function askNow(id) {
   const v = verdicts[id];
@@ -885,18 +885,18 @@ function askNow(id) {
 const roundInProgress = () => server.rounds.find(r => !r.response && r.request.kind !== 'question');
 
 const pickedOption = choice => /^(alt|opt)/.test(choice || '');
-const confirmedItems = () => entries.filter(e => vOf(e.id) === 'ok' && !verdicts[e.id].sent && !answerOf(e.id) && !waitingRound(e.id));
+const confirmedItems = () => entries.filter(e => !e.readonly && vOf(e.id) === 'ok' && !verdicts[e.id].sent && !answerOf(e.id) && !waitingRound(e.id));
+const unsentCount = () => draftItems().length + confirmedItems().length;
 
 function batchHtml() {
   const busy = roundInProgress();
   if (busy) return `<span class="c-wait">Пачка ${busy.round} у агента…</span>`;
-  const n = draftItems().length;
-  if (!n && !confirmedItems().length) return `<span class="c-wait">Нечего отправлять</span>`;
-  return `<button type="button" class="c-send" data-dispatch>Отправить агенту <span class="cnt">${n}</span></button>`;
+  const n = unsentCount();
+  if (!n) return `<span class="c-wait">Нечего отправлять</span>`;
+  return `<button type="button" class="c-send" data-dispatch>Отправить агенту · <span class="cnt">${n}</span></button>`;
 }
 
 const plural = (n, one, few, many) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many; };
-let attachConfirmed = true;
 
 function draftKind(e) {
   if (e.kind === 'product') return { kind: 'product', what: (productState(e.product).note || '').trim() };
@@ -919,40 +919,29 @@ const closeDispatch = () => { $('dispatch').hidden = true; };
 function renderDispatch() {
   const draft = draftItems().map(e => ({ e, ...draftKind(e) }));
   const confirmed = confirmedItems();
-  const confirmedDecisions = confirmed.filter(e => e.kind === 'decision').length;
-  const decisionsWord = confirmed.some(e => e.decision?.options)
-    ? n => `${plural(n, 'решение', 'решения', 'решений')}, где принята рекомендация`
-    : n => `${plural(n, 'решение агента', 'решения агента', 'решений агента')}, которые ты оставил как есть`;
   const queued = new Set([...draft.map(d => d.e.id), ...confirmed.map(e => e.id)]);
   const left = counted.filter(e => !reviewed(e.id) && !queued.has(e.id)).length;
-  const section = (kind, name, why) => {
-    const rows = draft.filter(d => d.kind === kind);
-    return rows.length ? `<div class="dlg-sec ${kind}"><div class="dlg-sec-head"><span class="dlg-sec-name">${name} · ${rows.length}</span><span>${why}</span></div>
-      ${rows.map(d => `<div class="dlg-row"><span class="mono">${esc(d.e.id)}</span><span class="t">${esc(titleOf(d.e))}</span><span></span><span class="w">${esc(d.what)}</span></div>`).join('')}</div>` : '';
-  };
-  const n = draft.length, m = attachConfirmed ? confirmed.length : 0;
-  const label = n ? `Отправить · ${n} ${plural(n, 'замечание', 'замечания', 'замечаний')}` : `Отправить подтверждённое · ${confirmed.length}`;
+  const KIND_WORD = { fix: 'переделать', ask: 'вопрос', product: 'продукту' };
+  const row = (e, what) => `<div class="dlg-row"><span class="mono">${esc(shortId(e.id))}</span><span class="t">${esc(titleOf(e))}</span><span></span><span class="w">${esc(what)}</span></div>`;
+  const section = (cls, name, why, rows) => rows.length ? `<div class="dlg-sec ${cls}"><div class="dlg-sec-head"><span class="dlg-sec-name">${name} · ${rows.length}</span><span>${why}</span></div>${rows.join('')}</div>` : '';
+  const total = draft.length + confirmed.length;
   $('dispatch').innerHTML = `<section class="dlg" role="dialog" aria-modal="true" aria-labelledby="dispatch-title">
     <header class="dlg-head"><h1 id="dispatch-title">Отправить агенту сейчас</h1>
-      <p>Агент разберёт то, что ты уже отметил. Неразобранное останется в очереди — его можно отправить следующей пачкой.</p></header>
+      <p>Замечания агент разберёт и ответит; подтверждения он примет к сведению, отвечать на них не будет.</p></header>
     <div class="dlg-body">
-      ${section('fix', 'Переделать', 'агент исправит и покажет diff')}
-      ${section('ask', 'Ответить', 'агент объяснит, код не меняет')}
-      ${section('product', 'Продукту', 'заметки к вопросам продукту')}
-      ${confirmed.length ? `<label class="dlg-attach"><input type="checkbox" id="attach-confirmed" ${attachConfirmed ? 'checked' : ''}>
-        <span><span class="t">Приложить подтверждённое — ${confirmed.length} ${plural(confirmed.length, 'пункт', 'пункта', 'пунктов')}</span>
-        <span class="w">${confirmedDecisions ? `Из них ${confirmedDecisions} ${decisionsWord(confirmedDecisions)}. ` : ''}Агент будет знать, что их трогать не нужно.</span></span></label>` : ''}
+      ${section('fix', 'Замечания', 'агент исправит или объяснит', draft.map(d => row(d.e, `${KIND_WORD[d.kind] || d.kind}: ${d.what}`)))}
+      ${section('ask', 'Подтверждения', 'подписи, выборы, тесты — агент их не трогает', confirmed.map(e => row(e, verdicts[e.id].choiceText || 'верно')))}
       <span class="dlg-left">Не разобрано ${left} — ${plural(left, 'останется', 'останутся', 'останутся')} в очереди.</span>
     </div>
     <footer class="dlg-foot"><span class="keys"><span class="k">Enter</span> отправить · <span class="k">Esc</span> вернуться</span>
       <button type="button" class="dlg-btn" data-dclose>Вернуться к проверке</button>
-      <button type="button" class="dlg-btn primary" data-dsend ${n || m ? '' : 'disabled'}>${label}</button></footer>
+      <button type="button" class="dlg-btn primary" data-dsend ${total ? '' : 'disabled'}>Отправить · ${total}</button></footer>
   </section>`;
 }
 
 async function sendBatch() {
   const items = draftItems();
-  const confirmed = attachConfirmed ? confirmedItems() : [];
+  const confirmed = confirmedItems();
   if ((!items.length && !confirmed.length) || roundInProgress()) return;
   const payload = items.map(e => {
     if (e.kind === 'product') return productPayload(e);
@@ -1615,7 +1604,6 @@ document.addEventListener('click', e => {
   if (hit('[data-clear]')) { clearFilters(); refreshQueue(); }
 });
 document.addEventListener('change', e => {
-  if (e.target.id === 'attach-confirmed') { attachConfirmed = e.target.checked; renderDispatch(); return; }
   const member = e.target.dataset?.groupCheck;
   if (member) { if (e.target.checked) groupUnchecked.delete(member); else groupUnchecked.add(member); refreshQueue(); return; }
   const id = e.target.dataset?.clarify;
