@@ -1,11 +1,12 @@
 import argparse
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 import yaml
 
-from mandate import approvals, task_pack
+from mandate import approvals, config, files, task_pack
 
 KINDS = ("scenario", "decision", "assumption")
 MANDATORY_DIMENSIONS = [
@@ -166,6 +167,24 @@ def matrix_candidates(paths, capability):
     return by_capability
 
 
+def task_files(args, spec_dir, targets, warnings):
+    """Все файлы задачи — в capability по умолчанию и в каждую capability поправок: какой пункт какой файл задел, не угадать."""
+    base = args.base or approvals.load_draft(spec_dir)["change"].get("base")
+    if not base:
+        warnings.append("нет base ни в change.yaml, ни в --base — files.yaml не пишется")
+        return {}
+    repo = Path(args.repo) if args.repo else config.repo_root()
+    tests = [test for new in targets.values() for scenario in new["scenario"] for test in scenario.get("tests") or []]
+    try:
+        paths = files.task_files(repo, base, config.load(args.config, repo), tests)
+    except (ValueError, FileNotFoundError, subprocess.CalledProcessError) as error:
+        warnings.append(f"файлы задачи не собраны, files.yaml не пишется: {error}")
+        return {}
+    names = list(dict.fromkeys([args.capability, *targets]))
+    print(f"files.yaml: файлов задачи {len(paths)} → {', '.join(names)}")
+    return {name: paths for name in names}
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Архивация изменения: подписанное вливается в spec/<capability>/, папка изменения удаляется")
     parser.add_argument("--spec", required=True, help="каталог изменения spec/changes/KO-<n>")
@@ -174,6 +193,9 @@ def main(argv=None, prog=None):
     parser.add_argument("--matrix-candidate", action="append", default=[], help="matrix-candidate.yaml черновика; можно несколько раз")
     parser.add_argument("--dry-run", action="store_true", help="напечатать, что куда уйдёт, ничего не записывая")
     parser.add_argument("--keep", action="store_true", help="не удалять папку изменения")
+    parser.add_argument("--repo", help="worktree задачи для files.yaml; по умолчанию текущий репозиторий")
+    parser.add_argument("--base", help="база задачи для files.yaml; по умолчанию base из change.yaml")
+    config.add_argument(parser)
     args = parser.parse_args(argv)
     spec_dir = Path(args.spec).resolve()
     if spec_dir.parent.name != "changes":
@@ -191,18 +213,19 @@ def main(argv=None, prog=None):
     warnings, written = [], {}
     for capability in dict.fromkeys([*targets, *candidates]):
         folder, new = root / capability, targets.get(capability, {name: [] for name in KINDS})
-        files = {kind: merge_items(read_list(folder / approvals.DRAFT_FILES[kind]), new[kind]) for kind in KINDS}
+        content = {kind: merge_items(read_list(folder / approvals.DRAFT_FILES[kind]), new[kind]) for kind in KINDS}
         matrix_path = folder / "matrix.yaml"
         existing = (yaml.safe_load(matrix_path.read_text()) or {}) if matrix_path.exists() else {}
-        files["matrix"] = merge_matrix(existing, *candidates.get(capability, []))
-        written[capability] = files
+        content["matrix"] = merge_matrix(existing, *candidates.get(capability, []))
+        written[capability] = content
         print(f"{capability}{'' if folder.exists() else ' (новая)'}: сценариев {len(new['scenario'])}, решений {len(new['decision'])}, "
-              f"допущений {len(new['assumption'])}; в capability после слияния {len(files['scenario'])}/{len(files['decision'])}/{len(files['assumption'])}; "
-              f"матрица: измерений {len(files['matrix']['dimensions'])}, ячеек {len(files['matrix']['cells'])}")
-    for capability, files in holders(root, targets, written).items():
-        written[capability] = files
+              f"допущений {len(new['assumption'])}; в capability после слияния {len(content['scenario'])}/{len(content['decision'])}/{len(content['assumption'])}; "
+              f"матрица: измерений {len(content['matrix']['dimensions'])}, ячеек {len(content['matrix']['cells'])}")
+    for capability, content in holders(root, targets, written).items():
+        written[capability] = content
         print(f"{capability}: только superseded_by у замещённых")
     apply_supersedes(written, targets, warnings)
+    owned = task_files(args, spec_dir, targets, warnings)
     for item_id, reason in dropped:
         print(f"Не архивируется: {item_id} — {reason}")
     for line in warnings:
@@ -210,11 +233,13 @@ def main(argv=None, prog=None):
     if args.dry_run:
         print("Ничего не записано (--dry-run)")
         return 0
-    for capability, files in written.items():
-        for kind in (kind for kind in KINDS if kind in files):
-            dump(root / capability / approvals.DRAFT_FILES[kind], files[kind])
-        if "matrix" in files:
-            dump(root / capability / "matrix.yaml", files["matrix"])
+    for capability, content in written.items():
+        for kind in (kind for kind in KINDS if kind in content):
+            dump(root / capability / approvals.DRAFT_FILES[kind], content[kind])
+        if "matrix" in content:
+            dump(root / capability / "matrix.yaml", content["matrix"])
+    for capability, paths in owned.items():
+        files.write(root / capability, [*(files.read(root / capability) or []), *paths])
     if not args.keep:
         shutil.rmtree(spec_dir)
         print(f"Папка изменения удалена: {spec_dir}")

@@ -135,6 +135,45 @@ class StatusTests(unittest.TestCase):
 
         self.assertEqual((facts["spec"], facts["pack"]["behind"], facts["pack"]["open_rounds"]), (str(self.spec), False, []))
 
+    def touch_capability_outside_touches(self):
+        (self.root / "spec/orders").mkdir(parents=True)
+        (self.root / "spec/orders/files.yaml").write_text("files: [a.txt]\n")
+        self.write("change.yaml", {"task": "KO-1", "base": self.git("rev-parse", "HEAD").strip(), "touches": [{"refunds": "возврат не меняется"}]})
+        (self.root / "a.txt").write_text("b\n")
+        self.commit()
+        self.sign()
+        self.write("pins.yaml", [PIN])
+
+    def test_pack_with_capability_file_outside_touches_asks_for_fork_before_owner_forks(self):
+        self.touch_capability_outside_touches()
+        pack = self.make_pack()
+
+        facts = self.status("--pack", str(pack))
+
+        self.assertEqual(facts["outside_touches"], ["orders"])
+        self.assertEqual(facts["next"], "задета capability orders вне touches: открой развилку или добавь в touches")
+        self.assertIn("Задеты capability вне touches: orders", status.report(facts))
+
+    def test_bad_base_does_not_fail_status_and_is_reported_instead_of_outside_touches(self):
+        self.touch_capability_outside_touches()
+        self.write("change.yaml", {"task": "KO-1", "base": "nope", "touches": [{"refunds": "возврат не меняется"}]})
+        pack = self.make_pack()
+
+        facts = self.status("--pack", str(pack))
+
+        self.assertNotIn("outside_touches", facts)
+        self.assertIn("nope", facts["outside_touches_error"])
+        self.assertEqual(facts["next"], "готово к `mandate archive`")
+        self.assertIn(f"Задетые capability не посчитаны: {facts['outside_touches_error']}", status.report(facts))
+
+    def test_spec_without_pack_has_no_outside_touches(self):
+        self.touch_capability_outside_touches()
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertNotIn("outside_touches", facts)
+        self.assertEqual(facts["next"], "готово к `mandate archive`")
+
     def test_validate_check_json_gives_errors_and_warnings(self):
         inputs = self.root / "empty"
         inputs.mkdir()

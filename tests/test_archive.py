@@ -190,6 +190,44 @@ class ArchiveTests(ArchiveFixture):
         self.assertTrue((self.capabilities / "refunds" / "scenarios.yaml").exists())
 
 
+class FilesTests(ArchiveFixture):
+
+    def change_task(self):
+        self.write("spec/changes/KO-1/change.yaml", f"task: KO-1\nbase: {self.head}\nrepos: [online]\n")
+        for path in ("ok_admin/app/Refund.scala", "docs/refunds.md", "local/notes.txt", "ok_admin/test/controllers/OtherSpec.scala"):
+            self.write(path, "1")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "change")
+        self.sign_all()
+
+    def test_archive_writes_task_files_and_signed_scenario_tests_into_every_capability_of_the_change(self):
+        self.change_task()
+
+        self.run_archive("--repo", str(self.root))
+
+        expected = ["ok_admin/app/Refund.scala", "ok_admin/test/controllers/RefundSpec.scala"]
+        self.assertEqual((self.read("refunds", "files.yaml"), self.read("kinoplan", "files.yaml")), ({"files": expected}, {"files": expected}))
+        self.assertIn("files.yaml: файлов задачи 2 → refunds, kinoplan", self.output)
+
+    def test_archive_merges_files_with_existing_list(self):
+        self.change_task()
+        self.write("spec/refunds/files.yaml", "files: [app/Old.scala, ok_admin/app/Refund.scala]\n")
+
+        self.run_archive("--repo", str(self.root))
+
+        self.assertEqual(self.read("refunds", "files.yaml")["files"],
+                         ["app/Old.scala", "ok_admin/app/Refund.scala", "ok_admin/test/controllers/RefundSpec.scala"])
+
+    def test_archive_without_base_warns_and_writes_no_files_yaml(self):
+        self.sign_all()
+
+        code = self.run_archive("--repo", str(self.root))
+
+        self.assertEqual(code, 0)
+        self.assertIn("Предупреждение: нет base ни в change.yaml, ни в --base — files.yaml не пишется", self.output)
+        self.assertFalse((self.capabilities / "refunds" / "files.yaml").exists())
+
+
 class SupersedeTests(unittest.TestCase):
 
     def test_item_replaced_by_one_routed_to_another_capability_gets_superseded_by(self):

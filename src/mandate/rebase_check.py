@@ -4,7 +4,7 @@ import re
 import subprocess
 import sys
 
-from mandate import approvals, config
+from mandate import approvals, config, files as capability_files
 
 PATH = re.compile(r"(?<![\w/])((?:[\w.-]+/)+[\w.-]*\w)", re.ASCII)
 SUBJECT_LIMIT = 80
@@ -51,6 +51,20 @@ def file_section(title, paths, files):
     return lines if paths else [*lines, "нет"]
 
 
+def capability_section(spec_root, change, files):
+    """Файлы capability из touches по их files.yaml — шире строк touches: capability помнит все файлы прошлых задач."""
+    lines, listed, known = ["## capability по files.yaml ∩ master после базы"], set(), capability_files.capabilities(spec_root)
+    for name in capability_files.touches_names(change):
+        lines.append(f"### {name}")
+        if name not in known:
+            lines.append("нет данных: files.yaml нет")
+            continue
+        hit = sorted(set(known[name]) & files.keys())
+        listed |= set(hit)
+        lines += [line for path in hit for line in (path, *[f"    {short(commit)}" for commit in files[path]])] or ["нет"]
+    return (lines if len(lines) > 1 else [*lines, "нет"]), listed
+
+
 def outside_section(commits, listed):
     lines = []
     for commit, paths in commits:
@@ -66,8 +80,9 @@ def report(root, change, old, new, branch=None):
     commits = master_commits(root, old, new)
     files = by_file(commits)
     touches = touched_paths(change) & files.keys()
-    lines = file_section("touches ∩ master после базы", touches, files)
-    listed = set(touches)
+    section, owned = capability_section(Path(root) / "spec", change, files)
+    lines = [*file_section("touches ∩ master после базы", touches, files), "", *section]
+    listed = touches | owned
     if branch:
         branch_files = set(git(root, "diff", "--name-only", f"{old}..{branch}").split()) & files.keys()
         lines += ["", *file_section("файлы ветки ∩ master после базы (конфликт или взаимодействие при ребейзе)", branch_files, files)]

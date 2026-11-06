@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from mandate import approvals, gate, pins, rebuild, rounds, serve, task_pack, validate
+from mandate import approvals, files, gate, pins, rebuild, rounds, serve, task_pack, validate
 
 MAX_IDS = 8
 
@@ -70,6 +70,18 @@ def pack_facts(pack, saved):
     return facts
 
 
+def outside_touches(change, saved):
+    """Сбой подсчёта не роняет status: Stop-хук пропустил бы пакет целиком вместе с проверкой «отстал»."""
+    if not saved.get("repo"):
+        return {}
+    if not change.get("base"):
+        return {"outside_touches_error": "в change.yaml нет base"}
+    try:
+        return {"outside_touches": [item["name"] for item in files.touched(saved["repo"], change, change["base"]) if not item["in_touches"]]}
+    except (OSError, ValueError, yaml.YAMLError, subprocess.CalledProcessError) as error:
+        return {"outside_touches_error": (getattr(error, "stderr", None) or str(error)).strip()}
+
+
 def phase(facts, signed, implementing):
     blocking = any(fork["blocking"] for fork in facts["forks"])
     if not signed:
@@ -93,6 +105,8 @@ def next_step(facts):
         return f"перепроверь пункты {ids_text(pack['stale_items'])} и пересобери: `mandate rebuild {pack['path']}`"
     if pack.get("open_rounds"):
         return f"разбери пачку: `mandate rounds pending --inputs {pack['path']} --by <сессия>`"
+    if facts.get("outside_touches"):
+        return f"задета capability {ids_text(facts['outside_touches'])} вне touches: открой развилку или добавь в touches"
     if blocking:
         return f"ждёт владельца: {ids_text(blocking)}"
     if facts["reworks"]:
@@ -119,6 +133,7 @@ def status(spec_dir, pack=None, saved=None):
              "provisional": provisional(draft, signed, spec_dir), "pins": pin_facts(draft, signed, states, pinned),
              **({"pack": pack_facts(pack, saved)} if pack else {}),
              "gate": {"verdict": result["verdict"], "total": result["total"], "debt": result["debt"]}}
+    facts.update(outside_touches(draft["change"], saved))
     implementing = (spec_dir / pins.PINS_FILE).exists() or bool(saved.get("journal") and Path(saved["journal"]).exists())
     return {**facts, "phase": phase(facts, signed, implementing), "next": next_step(facts)}
 
@@ -154,6 +169,10 @@ def report(facts):
             lines.append(f"Пачки без ответа: {', '.join(map(str, pack['open_rounds']))}")
         if pack["unread_answers"]:
             lines.append(f"Ответов, не открытых владельцем: {pack['unread_answers']}")
+    if facts.get("outside_touches"):
+        lines.append(f"Задеты capability вне touches: {', '.join(facts['outside_touches'])}")
+    if facts.get("outside_touches_error"):
+        lines.append(f"Задетые capability не посчитаны: {facts['outside_touches_error']}")
     lines.append(f"Долг: {facts['gate']['total']} ({facts['gate']['verdict']})")
     lines.append(f"Дальше: {facts['next']}")
     return "\n".join(lines)

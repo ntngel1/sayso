@@ -124,15 +124,28 @@ class RebaseCheckTests(unittest.TestCase):
         bar, other = f"{self.sha('master~1')} KO-2 | Add bar", f"{self.sha('master')} KO-3 | Touch other"
         self.assertEqual(text, "\n".join([
             "## touches ∩ master после базы", "app/Refund.scala", f"    {bar}", "conf/routes", f"    {bar}", "",
+            "## capability по files.yaml ∩ master после базы", "нет", "",
             "## файлы ветки ∩ master после базы (конфликт или взаимодействие при ребейзе)", "app/Other.kt", f"    {other}", "",
             "## master после базы вне спеки и ветки, по коммитам", bar, "    app/Bar.kt", ""]))
 
     def test_without_branch_all_other_master_files_are_listed_by_commit(self):
         text = rebase_check.report(self.root, {"touches": []}, self.base, "master")
 
-        self.assertTrue(text.startswith("## touches ∩ master после базы\nнет\n\n## master после базы вне спеки и ветки, по коммитам\n"))
+        self.assertTrue(text.startswith("## touches ∩ master после базы\nнет\n\n## capability по files.yaml ∩ master после базы\nнет\n\n"
+                                        "## master после базы вне спеки и ветки, по коммитам\n"))
         self.assertIn("    app/Other.kt\n", text)
         self.assertNotIn("файлы ветки", text)
+
+    def test_capability_files_changed_in_master_are_listed_and_capability_without_files_yaml_has_no_data(self):
+        (self.root / "spec/refunds").mkdir(parents=True)
+        (self.root / "spec/refunds/files.yaml").write_text("files: [app/Bar.kt, app/Gone.kt]\n")
+
+        text = rebase_check.report(self.root, {"touches": [{"refunds": "возврат не меняется"}, "orders: заказы"]}, self.base, "master")
+
+        bar = f"{self.sha('master~1')} KO-2 | Add bar"
+        self.assertIn("\n".join(["## capability по files.yaml ∩ master после базы", "### refunds", "app/Bar.kt", f"    {bar}",
+                                 "### orders", "нет данных: files.yaml нет", ""]), text)
+        self.assertNotIn("    app/Bar.kt", text.split("## master после базы")[1])
 
     def test_outside_section_is_cut_to_limit(self):
         commits = [(f"abc{n} commit {n}", [f"app/F{n}.kt"]) for n in range(50)]
