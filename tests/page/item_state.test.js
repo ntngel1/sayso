@@ -5,6 +5,7 @@ const { itemState, unsentIn } = require(path.join(__dirname, '../../src/sayso/te
 
 const scenario = (claim = {}, extra = {}) => ({ id: 'S-1-1', kind: 'claim', claim: { mode: 'draft', queue: true, ...claim }, ...extra });
 const decision = (fields = {}, extra = {}) => ({ id: 'D-1-1', kind: 'decision', decision: { mode: 'draft', queue: true, options: [{ id: 'a' }, { id: 'b' }], ...fields }, ...extra });
+const draftScenario = claim => ({ id: 'S-1-3', kind: 'claim', claim: { mode: 'draft', requires: { decision: 'D-1-1', option: 'a' }, exclusive_with: [], ...claim } });
 const round = (n, items, response) => ({ round: n, request: { items }, ...(response ? { response: { items: response } } : {}) });
 
 const cases = [
@@ -48,6 +49,15 @@ const cases = [
     { chosen: 'b' }, { status: 'unsigned', queue: true }],
   ['choosing another option drops a waiting scenario', scenario({ queue_state: 'waits_decision', requires: { decision: 'D-1-56', option: 'b' } }), null, [],
     { chosen: 'a' }, { status: 'dropped', reason: 'выбран другой вариант D-56', queue: false }],
+  ['draft scenario of an unchosen fork waits for it', draftScenario({ queue_state: 'waits_decision', queue_reason: 'ждёт D-1-1' }), null, [], {},
+    { status: 'waits_decision', reason: 'ждёт D-1-1' }],
+  ['draft scenario opens when its option is chosen before sending', draftScenario({ queue_state: 'waits_decision', queue_reason: 'ждёт D-1-1' }), null, [],
+    { chosen: 'a' }, { status: 'unsigned' }],
+  ['draft scenario drops when another option is chosen before sending', draftScenario({ queue_state: 'waits_decision', queue_reason: 'ждёт D-1-1' }), null, [],
+    { chosen: 'b' }, { status: 'dropped', reason: 'выбран другой вариант D-1' }],
+  ['draft scenario dropped by a signed option stays dropped without a new choice', draftScenario({ queue_state: 'dropped', queue_reason: 'выпал: D-1-1 = b' }), null, [], {},
+    { status: 'dropped', reason: 'выпал: D-1-1 = b' }],
+  ['draft scenario without requires keeps its verdict', draftScenario({ requires: null }), { v: 'ok', choice: 'ok' }, [], {}, { status: 'unsent' }],
   ['locked test waits for forks', scenario({ mode: 'pin', locked: true, pin_reason: { kind: 'first' } }), null, [], {},
     { status: 'waits_decision', reason: 'заблок.', detail: 'заблок. · первый раз' }],
   ['group verdict on a scenario that left the group asks for a signature', scenario(), { v: 'ok', choice: 'group' }, [], {},

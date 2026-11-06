@@ -130,7 +130,7 @@ def status(spec_dir, pack=None, saved=None):
     saved = saved or {}
     draft = gate.load_spec(spec_dir)
     signed = {entry.get("id"): entry for entry in gate.read_list(spec_dir / "approvals.yaml")}
-    states = task_pack.branch_states(draft, signed, task_pack.exclusive_pairs(draft["scenario"]))
+    states = approvals.branch_states(draft, signed, approvals.exclusive_pairs(draft["scenario"]))
     pinned = gate.read_list(spec_dir / pins.PINS_FILE)
     rework_done = {item.strip() for item in (saved.get("rework_done") or "").split(",") if item.strip()}
     lock = task_pack.test_lock(draft, signed, rework_done)

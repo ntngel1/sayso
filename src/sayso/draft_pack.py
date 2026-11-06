@@ -300,6 +300,17 @@ def convert(draft, head, signed=None):
             "decisions.json": {"head": head, "items": decision_items}, "assumptions.json": {"head": head, "items": assumption_items}}
 
 
+def mark_branches(draft, signed, claims):
+    """`requires` как в черновике, `exclusive_with` взаимно; состояние ветви — только у сценариев вне очереди."""
+    exclusive = approvals.exclusive_pairs(draft["scenario"])
+    states = approvals.branch_states(draft, signed, exclusive)
+    requires = {scenario["id"]: scenario.get("requires") for scenario in draft["scenario"]}
+    for claim in claims:
+        claim.update({"requires": requires[claim["id"]], "exclusive_with": exclusive.get(claim["id"], [])})
+        if claim["id"] in states:
+            claim["queue_state"], claim["queue_reason"] = states[claim["id"]]
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Черновик спеки в пакет консоли: сценарии — утверждения, развилки — решения")
     parser.add_argument("--draft", required=True, help="каталог черновика: change.yaml, scenarios.yaml, decisions.yaml, assumptions.yaml")
@@ -318,14 +329,13 @@ def main(argv=None, prog=None):
         print("Пакет не собран: исправь черновик (sayso validate draft) или запусти с --force, понимая, что подпишутся противоречия")
         return 1
     draft = approvals.load_draft(args.draft)
-    signed = None
-    if args.unsigned:
-        path = Path(args.draft) / "approvals.yaml"
-        signed = {entry.get("id"): entry for entry in (yaml.safe_load(path.read_text()) or [] if path.exists() else [])}
+    path = Path(args.draft) / "approvals.yaml"
+    signed = {entry.get("id"): entry for entry in (yaml.safe_load(path.read_text()) or [] if path.exists() else [])}
     draft["groups"] = section_groups(Path(args.draft) / "scenarios.yaml")
     draft["capability_scenarios"] = approvals.capability_scenarios(args.draft)
     out = Path(args.out)
-    files = convert(draft, args.head, signed)
+    files = convert(draft, args.head, signed if args.unsigned else None)
+    mark_branches(draft, signed, files["claims.json"]["items"])
     for name, data in files.items():
         rounds.write_json(out / name, data)
     change = draft["change"]

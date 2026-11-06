@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from sayso import approvals, config, files, task_pack
+from sayso import approvals, config, files
 
 KINDS = ("scenario", "decision", "assumption")
 MANDATORY_DIMENSIONS = [
@@ -46,7 +46,7 @@ def plan(spec_dir, capability, amendments):
     draft = approvals.load_draft(spec_dir)
     signed = {entry.get("id"): entry for entry in read_list(Path(spec_dir) / "approvals.yaml")}
     since = draft["change"].get("task") or Path(spec_dir).name
-    states = task_pack.branch_states(draft, signed, task_pack.exclusive_pairs(draft["scenario"]))
+    states = approvals.branch_states(draft, signed, approvals.exclusive_pairs(draft["scenario"]))
     targets, dropped, debt = {}, [], []
 
     def add(item, kind, archived):

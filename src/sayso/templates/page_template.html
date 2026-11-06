@@ -212,6 +212,7 @@ p.resign { color: var(--accent); font-weight: 600; }
 .c-dot { flex: none; width: 16px; height: 8px; border: 0; padding: 0; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .c-dot i { display: block; width: 6px; height: 6px; border-radius: 3px; background: var(--done); }
 .c-dot.hot i { background: var(--muted); }
+.c-dot.off i { background: transparent; box-shadow: inset 0 0 0 1px var(--faint); }
 .c-dot.current i { width: 14px; background: var(--accent); }
 .c-pane { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .c-tabs { display: flex; gap: 2px; padding: 0 12px; min-height: 36px; align-items: flex-end; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
@@ -1370,9 +1371,9 @@ function codeNav(visible) {
     return;
   }
   $('nav').innerHTML = visible.map(e => {
-    const v = markOf(e.id);
-    const cls = (e.id === currentId ? 'current' : v === 'answer' || v === 'resign' ? 'ans' : v ? 'done' : e.base === 0 || e.tier <= 1 ? 'hot' : '') + (unreadAnswer(e.id) ? ' unread' : '');
-    return `<button type="button" class="c-dot ${cls}" data-item="${esc(e.id)}" title="${esc(e.id)}: ${esc(titleOf(e))}${v === 'resign' ? ' · подпиши заново' : ''}" aria-label="${esc(e.id)}${v === 'resign' ? ', подпиши заново' : ''}"><i></i></button>`;
+    const v = markOf(e.id), state = stateOf(e), off = ROW_CLASS[state.status] === 'off' ? state.reason : '';
+    const cls = (e.id === currentId ? 'current' : v === 'answer' || v === 'resign' ? 'ans' : v ? 'done' : off ? 'off' : e.base === 0 || e.tier <= 1 ? 'hot' : '') + (unreadAnswer(e.id) ? ' unread' : '');
+    return `<button type="button" class="c-dot ${cls}" data-item="${esc(e.id)}" title="${esc(e.id)}: ${esc(titleOf(e))}${v === 'resign' ? ' · подпиши заново' : off ? ` · ${esc(off)}` : ''}" aria-label="${esc(e.id)}${v === 'resign' ? ', подпиши заново' : ''}"><i></i></button>`;
   }).join('');
 }
 

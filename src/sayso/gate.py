@@ -168,7 +168,7 @@ def load_waivers(path):
 def debt(spec_dir, compare=None, mutations=None, failed=()):
     draft = load_spec(spec_dir)
     signed = {entry.get("id"): entry for entry in read_list(spec_dir / "approvals.yaml")}
-    states = task_pack.branch_states(draft, signed, task_pack.exclusive_pairs(draft["scenario"]))
+    states = approvals.branch_states(draft, signed, approvals.exclusive_pairs(draft["scenario"]))
     return {"forks": forks(draft, signed), "unsigned": unsigned(draft, signed, states), "provisional": provisional(draft, signed),
             "hidden": hidden(compare) if compare else [], "survived": survived(mutations) if mutations else [],
             "assumptions_high": assumptions_high(draft, signed, failed),

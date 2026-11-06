@@ -292,6 +292,91 @@ class UnsignedPackTests(DraftFixture):
         self.assertEqual(fact, {"label": "Сценарии", "text": "S-1-1 «Админ возвращает продажу»", "refs": ["S-1-1"]})
 
 
+BRANCHES = """
+- id: S-1-3
+  title: Собранную продажу не вернуть
+  given: продажа собрана
+  when: админ вызывает возврат
+  then: ответ 409
+  kind: new
+  risk: high
+  source: jira
+  negative_of: S-1-1
+  decisions: [D-1-1]
+  requires: {decision: D-1-1, option: a}
+  exclusive_with: [S-1-4]
+
+- id: S-1-4
+  title: Собранную продажу вернуть через кассу
+  given: продажа собрана и касса доступна
+  when: админ вызывает возврат
+  then: ответ 200, касса получила возврат
+  kind: changed
+  risk: high
+  source: jira
+"""
+
+
+class BranchPackTests(DraftFixture):
+
+    def setUp(self):
+        super().setUp()
+        (self.draft / "scenarios.yaml").write_text(SCENARIOS + BRANCHES)
+        self.spec = approvals.load_draft(self.draft)
+
+    def sign(self, *entries):
+        (self.draft / "approvals.yaml").write_text(yaml.safe_dump(list(entries), allow_unicode=True))
+
+    def signature(self, kind, item_id, **signed):
+        item = next(item for item in self.spec[kind] if item["id"] == item_id)
+        return {"id": item_id, "hash": approvals.item_hash(kind, item), "by": "kirill", "at": "2026-11-04T11:11", **signed}
+
+    def claims(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.items(self.convert(), "claims.json")
+
+    def test_claim_carries_requires_and_symmetric_exclusive_with(self):
+        claims = self.claims()
+
+        self.assertEqual((claims["S-1-3"]["requires"], claims["S-1-3"]["exclusive_with"]), ({"decision": "D-1-1", "option": "a"}, ["S-1-4"]))
+        self.assertEqual((claims["S-1-4"]["requires"], claims["S-1-4"]["exclusive_with"]), (None, ["S-1-3"]))
+
+    def test_branch_fields_do_not_change_signature_hash(self):
+        scenario = next(item for item in self.spec["scenario"] if item["id"] == "S-1-3")
+        bare = {key: value for key, value in scenario.items() if key not in ("requires", "exclusive_with")}
+
+        self.assertEqual(self.claims()["S-1-3"]["hash"], approvals.item_hash("scenario", bare))
+
+    def test_scenario_of_unsigned_fork_waits_for_it(self):
+        claim = self.claims()["S-1-3"]
+
+        self.assertEqual((claim["queue_state"], claim["queue_reason"]), ("waits_decision", "ждёт D-1-1"))
+
+    def test_scenario_of_another_signed_option_is_dropped(self):
+        self.sign(self.signature("decision", "D-1-1", chosen="b", chosen_via="recommendation"))
+
+        claim = self.claims()["S-1-3"]
+
+        self.assertEqual((claim["queue_state"], claim["queue_reason"]), ("dropped", "выпал: D-1-1 = b"))
+
+    def test_scenario_of_signed_option_has_no_branch_state(self):
+        self.sign(self.signature("decision", "D-1-1", chosen="a", chosen_via="manual"))
+
+        self.assertNotIn("queue_state", self.claims()["S-1-3"])
+
+    def test_scenario_exclusive_with_signed_one_is_dropped(self):
+        self.sign(self.signature("decision", "D-1-1", chosen="a", chosen_via="manual"), self.signature("scenario", "S-1-4", verdict="approved"))
+
+        claim = self.claims()["S-1-3"]
+
+        self.assertEqual((claim["queue_state"], claim["queue_reason"]), ("dropped", "выпал: подписан S-1-4"))
+
+    def test_scenario_without_requires_gets_no_branch_state(self):
+        claims = self.claims()
+
+        self.assertEqual([key for key in ("queue_state", "queue_reason") if key in claims["S-1-1"]], [])
+
+
 CHANGED = """
 - id: S-1-3
   title: Возврат отвечает 202

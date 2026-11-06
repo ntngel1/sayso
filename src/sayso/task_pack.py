@@ -137,42 +137,10 @@ def mark_spec(item, entry):
     return {**item, "phase": "spec", "section": "signed", "queue": False, "mode": "draft", "readonly": True, "signed": signed_text(entry)}
 
 
-def exclusive_pairs(scenarios):
-    """`exclusive_with` симметричен: пара, названная одной стороной, действует для обеих."""
-    pairs = {scenario["id"]: list(scenario.get("exclusive_with") or []) for scenario in scenarios}
-    for scenario_id, others in list(pairs.items()):
-        for other in others:
-            if scenario_id not in pairs.setdefault(other, []):
-                pairs[other].append(scenario_id)
-    return pairs
-
-
-def branch_states(spec, signed, exclusive):
-    """Сценарии чужой ветви: развилка из `requires` подписана другим вариантом или подписан сценарий из `exclusive_with` —
-    выпал; развилка без действующей подписи — ждёт её. Остальных в ответе нет."""
-    decisions = {decision["id"]: decision for decision in spec["decision"]}
-    chosen = {decision_id: signed[decision_id].get("chosen") for decision_id, decision in decisions.items()
-              if signed.get(decision_id, {}).get("hash") == approvals.item_hash("decision", decision)}
-    approved = {scenario["id"] for scenario in spec["scenario"] if signed.get(scenario["id"], {}).get("verdict") == "approved"
-                and signed[scenario["id"]].get("hash") == approvals.item_hash("scenario", scenario)}
-    states = {}
-    for scenario in spec["scenario"]:
-        requires = scenario.get("requires") or {}
-        decision_id = requires.get("decision")
-        partner = next((other for other in exclusive.get(scenario["id"], []) if other in approved), None)
-        if decision_id in chosen and chosen[decision_id] != requires.get("option"):
-            states[scenario["id"]] = ("dropped", f"выпал: {decision_id} = {chosen[decision_id]}")
-        elif partner:
-            states[scenario["id"]] = ("dropped", f"выпал: подписан {partner}")
-        elif decision_id and decision_id not in chosen:
-            states[scenario["id"]] = ("waits_decision", f"ждёт {decision_id}")
-    return states
-
-
 def mark_branches(spec, signed, claims, decisions):
     """Поля ветвей и правил для страницы. Выпавший сценарий остаётся `readonly`, если был подписан: валидатор это ловит."""
-    exclusive = exclusive_pairs(spec["scenario"])
-    states = branch_states(spec, signed, exclusive)
+    exclusive = approvals.exclusive_pairs(spec["scenario"])
+    states = approvals.branch_states(spec, signed, exclusive)
     scenarios = {scenario["id"]: scenario for scenario in spec["scenario"]}
     for item in claims:
         scenario = scenarios.get(item["id"])
