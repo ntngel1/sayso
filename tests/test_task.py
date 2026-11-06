@@ -471,6 +471,47 @@ console.log(JSON.stringify(verdictChoices({{ claim: {{ verify: {{ choices: [{{ v
         self.assertEqual(result, [{"key": "ok", "v": "ok", "title": "Так и надо — в спеку"}, {"key": "bad", "v": "bad", "title": "Не так — переделать"}])
 
 
+class WeakeningGroupTests(TaskFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.weakening = self.root / "weakening.json"
+        rounds.write_json(self.weakening, {"head": self.head, "base": "x", "items": [
+            {"file": SPEC_FILE, "findings": [{"kind": "removed-test", "name": "Возврат / S-1-3 повтор"},
+                                             {"kind": "removed-assert", "line": 9, "text": "status shouldBe 409"}], "more": 2},
+            {"file": "ok_admin/test/controllers/OldSpec.scala", "findings": [{"kind": "removed-file"}]}]})
+
+    def test_weakened_files_are_items_of_their_own_group_in_the_tests_tab(self):
+        items = self.build_task("--weakening", str(self.weakening))
+        weak = {item_id: item for item_id, item in items.items() if "weakening" in item}
+        flows = json.loads((self.pack / "tour.json").read_text())["flows"]
+
+        self.assertEqual(sorted(weak), ["verify:w1", "verify:w2"])
+        first = weak["verify:w1"]
+        self.assertEqual((first["phase"], first["queue"], first["queue_flow"], first["code"]), ("tests", True, "weakening", [SPEC_FILE]))
+        self.assertEqual(first["weakening"]["lines"], ["удалён тест «Возврат / S-1-3 повтор»", "удалён ассерт, строка 9: status shouldBe 409",
+                                                       "и ещё удалённых ассертов: 2"])
+        self.assertEqual(first["verify"]["choices"][0], {"v": "ok", "title": "Верно — ослабление оправдано"})
+        self.assertEqual((weak["verify:w2"]["code"], weak["verify:w2"]["weakening"]["lines"]), ([], ["файл удалён"]))
+        self.assertEqual(flows[-1]["title"], "Что ослабло")
+        self.assertIn("Что ослабло: файлов 2", self.output)
+        self.assertEqual(validate.validate(self.root, self.pack, "HEAD", self.head).errors, [])
+
+    def test_verdict_on_weakening_goes_to_verify_verdicts_and_rebuild_keeps_the_file(self):
+        self.build_task("--weakening", str(self.weakening))
+        rounds.write_json(self.pack / "verdicts.json", {"verify:w1": {"v": "ok", "choice": "ok", "choiceText": "Верно — ослабление оправдано"}})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        written = yaml.safe_load((self.spec / approvals.VERIFY_FILE).read_text())
+        self.assertEqual([(entry["id"], entry["kind"], entry["verdict"]) for entry in written], [("w1", "weakening", "Верно — ослабление оправдано")])
+        self.assertNotIn("такого пункта в черновике нет", out.getvalue())
+        saved = yaml.safe_load((self.pack / "pack.yaml").read_text())
+        self.assertEqual(saved["weakening"], str(self.weakening.resolve()))
+        self.assertIn("--weakening", rebuild.task_args(saved, self.head))
+
+
 class FlowOrderTests(TaskFixture):
 
     def test_summary_is_passed_to_items_and_stays_out_of_the_hash(self):
@@ -871,6 +912,18 @@ class EvidenceTests(TaskFixture):
         self.write_journal([JOURNAL[0], {**JOURNAL[1], "tests": [{**JOURNAL[1]["tests"][0], "name": "S-1-1 нет такого"}]}])
         self.assertEqual(self.build_task("--mutations", self.mutations())["pin:S-1-1"]["evidence_of"]["enough"], False)
         self.assertEqual(self.build_task()["pin:S-1-1"]["evidence_of"]["mutation"], "none")
+
+    def test_pin_mutation_carries_status_class_and_why_from_results(self):
+        results = self.mutations("survived")
+        data = json.loads((Path(results) / "run-1/mutations.json").read_text())
+        data["items"][1].update({"class": "diagnostic", "why": "исход только в логе"})
+        rounds.write_json(Path(results) / "run-1/mutations.json", data)
+
+        mutations = {m["file"]: m for m in self.build_task("--mutations", results)["pin:S-1-1"]["pin"]["mutations"]}
+
+        self.assertEqual(mutations["ok_admin/app/Refund.scala"]["status"], "killed")
+        other = mutations["ok_admin/app/Other.scala"]
+        self.assertEqual((other["status"], other["class"], other["why"]), ("survived", "diagnostic", "исход только в логе"))
 
     def test_evidence_verdict_is_signed_with_chosen_via_evidence(self):
         self.sign(self.closed_forks())

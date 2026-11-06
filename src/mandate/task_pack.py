@@ -7,13 +7,14 @@ import sys
 
 import yaml
 
-from mandate import adapters, approvals, config, draft_pack, mutations_plan, pin_pack, pins, questions, rounds
+from mandate import adapters, approvals, config, draft_pack, mutations_plan, pin_pack, pins, questions, rounds, weakening
 
 SECTIONS = ("forks", "tests", "resign", "verify", "optional", "signed")
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
 PIN_VERDICTS = {"approved": "тест про это", "rejected": "не про это"}
 DRAFT_KINDS = ("scenario", "decision", "assumption")
 VERIFY_FLOW = {"id": "verify", "title": "Проверка: остаток сверки", "files": []}
+WEAKENING_FLOW = {"id": "weakening", "title": "Что ослабло", "files": []}
 SCENARIO_GAPS = {"contradicted": "код делает не то, что заказано", "partial": "сделано частично", "not_built": "не сделано"}
 VERIFY_KINDS = {
     "scenario": ("сверка · сценарий", [("ok", "Принять, как сделано"), ("bad", "Не так — переделать по спеке"), ("ask", "Вопрос")]),
@@ -21,7 +22,9 @@ VERIFY_KINDS = {
     "decision": ("решение карты", None),
     "assumption": ("допущение карты", [("ok", "Верно — в спеку"), ("bad", "Неверно — опишу"), ("ask", "Вопрос")]),
     "mutation": ("мутация выжила", [("ok", "Допустимо, тест не нужен"), ("bad", "Нужен тест"), ("ask", "Вопрос")]),
+    "weakening": ("тесты ослаблены", [("ok", "Верно — ослабление оправдано"), ("bad", "Ошибка"), ("ask", "Вопрос")]),
 }
+TRIAGE_FIELDS = ("status", "class", "why")
 HISTORY_DEPTH = 30
 PACK_ARGS = "pack.yaml"
 ITEM_ID = re.compile(r"\b[SDA]-\d+-R?\d+\b")
@@ -225,20 +228,19 @@ def mutation_items(paths):
     return results
 
 
-def mutation_results(paths):
-    return {key: item.get("status") for key, item in mutation_items(paths).items()}
+def mutation_result(results, mutation):
+    """Результат мутации журнала по file, old, new — в том числе после переписывания условия `mutations-plan`."""
+    rewritten = mutations_plan.rewrite_constant(mutation)
+    return (results.get((mutation.get("file"), mutation.get("old"), mutation.get("new")))
+            or results.get((rewritten.get("file"), rewritten.get("old"), rewritten.get("new"))) or {})
 
 
 def pin_evidence(record, risk, results, tests):
     """Доказательства теста: красный прогон из журнала и судьба его мутаций; хватает — подпись по доказательствам.
     Мутацию, которую исполнитель прогнал вручную (`verified: true`) и которой нет в результатах, считаем пойманной.
     Тело каждого теста должно найтись в worktree: подписывать нечего, если его нет."""
-    statuses = []
-    for mutation in record["mutations"]:
-        rewritten = mutations_plan.rewrite_constant(mutation)
-        statuses.append(results.get((mutation.get("file"), mutation.get("old"), mutation.get("new")))
-                        or results.get((rewritten.get("file"), rewritten.get("old"), rewritten.get("new")))
-                        or ("killed" if mutation.get("verified") else None))
+    statuses = [mutation_result(results, mutation).get("status") or ("killed" if mutation.get("verified") else None)
+                for mutation in record["mutations"]]
     mutation = "survived" if "survived" in statuses else "killed" if "killed" in statuses else "none"
     red = any(red.get("how") for red in record["reds"])
     found = bool(tests) and all(test["found"] for test in tests)
@@ -258,6 +260,8 @@ def pin_items(spec, journal, locate, flow_by_scenario, pinned, signed=None, resu
         scenario = scenarios.get(record["scenario"])
         if scenario is None:
             continue
+        record["mutations"] = [{**mutation, **{key: result[key] for key in TRIAGE_FIELDS if result.get(key)}}
+                               for mutation in record["mutations"] for result in [mutation_result(results or {}, mutation)]]
         tests = []
         for test in record["tests"]:
             prefix = str(test.get("module") or "").split("/")[0]
@@ -402,8 +406,22 @@ def verify_items(verify_dir, spec):
                            "title": f"Мутация выжила: {Path(mutation.get('file', '')).name}",
                            "claim": mutation.get("claim") or f"Правка в {mutation.get('file')} не ломает ни одного теста",
                            "risk": "high", "code": [mutation["file"]] if mutation.get("file") else [], "assumptions": [],
-                           "evidence": {"level": "none", "refs": []}})
+                           "evidence": {"level": "none", "refs": []},
+                           **({"triage": {key: mutation[key] for key in ("class", "why") if mutation.get(key)}} if mutation.get("class") else {})})
     return claims, decisions, assumptions
+
+
+def weakening_items(path):
+    """Файлы с ослабленными тестами — пункты вкладки «Тесты», группа «Что ослабло»; «верно» — ослабление оправдано."""
+    items = []
+    for number, entry in enumerate(weakening.load(path), 1):
+        lines = weakening.item_lines(entry)
+        removed = any(finding["kind"] == "removed-file" for finding in entry["findings"])
+        items.append({**verify_meta("weakening", f"w{number}", ""), "flow": WEAKENING_FLOW["id"], "phase": "tests",
+                      "title": f"Ослаблены тесты: {Path(entry['file']).name}", "claim": f"Тесты ослаблены в {entry['file']}",
+                      "risk": "medium", "code": [] if removed else [entry["file"]], "assumptions": [],
+                      "evidence": {"level": "none", "refs": []}, "weakening": {"file": entry["file"], "lines": lines}})
+    return items
 
 
 def product_items(spec, signed, records):
@@ -421,7 +439,8 @@ def product_items(spec, signed, records):
     return items
 
 
-def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, experiment=None, history=None, verify=None, mutations=None, extra_prefixes=()):
+def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, experiment=None, history=None, verify=None, mutations=None, extra_prefixes=(),
+            weakened=None):
     """`history(kind, id, hash)` — подписанный текст пункта из истории спеки для карточки переподписи."""
     files = draft_pack.convert(spec, head)
     flow_by_scenario = {claim["id"]: claim["flow"] for claim in files["claims.json"]["items"]}
@@ -447,6 +466,9 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
             files[name]["items"] += extra
         if any(verify):
             files["tour.json"]["flows"].append(dict(VERIFY_FLOW))
+    if weakened:
+        files["claims.json"]["items"] += weakened
+        files["tour.json"]["flows"].append(dict(WEAKENING_FLOW))
     mark_branches(spec, signed, files["claims.json"]["items"], files["decisions.json"]["items"])
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     queue_order(items, spec_order, {flow["id"]: number for number, flow in enumerate(files["tour.json"]["flows"])})
@@ -501,7 +523,7 @@ def saved_args(args, head):
     """Аргументы сборки для `mandate rebuild`: пути абсолютные, чтобы пересборка не зависела от каталога запуска."""
     return {"spec": str(Path(args.spec).resolve()), "journal": str(Path(args.journal).resolve()), "repo": str(Path(args.repo).resolve()),
             "repo_extra": ",".join(f"{prefix}={extra_text(Path(path).resolve(), sha)}" for prefix, (path, sha) in repo_extras(args.repo_extra).items()),
-            "mutations": resolved_list(args.mutations),
+            "mutations": resolved_list(args.mutations), "weakening": str(Path(args.weakening).resolve()) if args.weakening else "",
             "verify": str(Path(args.verify).resolve()) if args.verify else "", "rework_done": args.rework_done,
             "title": args.title, "subtitle": args.subtitle, "out": str(Path(args.out).resolve()),
             "config": str(Path(args.config).resolve()) if args.config else "", "head": head}
@@ -518,6 +540,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--subtitle", default="", help="подзаголовок")
     parser.add_argument("--repo-extra", default="", help="соседние worktree: префикс=путь[@sha] через запятую; префикс — первый сегмент module до «/» и ссылок на код; @sha — коммит, по которому проверяются ссылки")
     parser.add_argument("--mutations", help="результаты мутаций: mutations.json или каталоги с ними через запятую — доказательства для подписи тестов")
+    parser.add_argument("--weakening", help="weakening.json от mandate weakening: ослабленные тесты — группой «Что ослабло» во вкладку «Тесты»")
     parser.add_argument("--verify", help="каталог пакета Verify с compare.yaml: остаток сверки — во вкладку «Проверка»")
     parser.add_argument("--slots", help="эксперимент: slots.yaml — dimensions и значения слотов по сценариям для шапки pin-карточки")
     parser.add_argument("--experiment", help="эксперимент читаемости slots:N — тесты по потокам, первые N high-тестов очереди — вариант B")
@@ -552,7 +575,8 @@ def main(argv=None, prog=None):
                              load_slots(args.slots) if args.slots else None, experiment,
                              lambda kind, item_id, signed_hash: signed_version(root, spec_dir, kind, item_id, signed_hash),
                              verify_items(args.verify, spec) if args.verify and (Path(args.verify) / "compare.yaml").exists() else None,
-                             mutation_results(args.mutations) if args.mutations else None, tuple(extras))
+                             mutation_items(args.mutations) if args.mutations else None, tuple(extras),
+                             weakening_items(args.weakening) if args.weakening else None)
     out = Path(args.out)
     for name, data in files.items():
         rounds.write_json(out / name, data)
@@ -568,22 +592,25 @@ def main(argv=None, prog=None):
     (out / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
     for scenario_id in unknown:
         print(f"Пропущено: {scenario_id}: такого сценария в спеке нет")
-    missing = [f"{item['scenario']}: {test['suite']} «{test['name']}»" for item in items if item.get("phase") == "tests" for test in item["pin"]["tests"] if not test["found"]]
+    missing = [f"{item['scenario']}: {test['suite']} «{test['name']}»" for item in items if "pin" in item for test in item["pin"]["tests"] if not test["found"]]
     for line in missing:
         print(f"Тест не найден в worktree: {line}")
     sections = {section: sum(1 for item in items if item["section"] == section and not item.get("group") and (item.get("queue") or section == "optional"))
                 for section in SECTIONS}
     spec_items = [item for item in items if item["phase"] == "spec"]
-    tests = [item for item in items if item["phase"] == "tests"]
+    tests = [item for item in items if "pin" in item]
     print(f"Пакет {out}: к подписи {len(queued)} — развилки {sections['forks']}, тесты {sections['tests']}, переподписи {sections['resign']}, "
           f"проверка {sections['verify']}")
     print(f"Спека: подписано {sum(1 for item in spec_items if item.get('readonly'))} из {len(spec_items)}; "
           f"тесты: сценариев {len(tests)}, подписано {sum(1 for item in tests if item.get('readonly'))}, не high без подписи {sections['optional']}, "
           f"тестов не найдено {len(missing)}")
-    pins_queued = [item for item in items if item.get("phase") == "tests" and not item.get("readonly") and item["section"] == "tests"]
+    pins_queued = [item for item in items if "pin" in item and not item.get("readonly") and item["section"] == "tests"]
     if pins_queued:
         enough = sum(1 for item in pins_queued if item["evidence_of"]["enough"])
         print(f"Тесты к подписи: по доказательствам {enough}, глазами {len(pins_queued) - enough}")
+    weakened = [item for item in items if "weakening" in item]
+    if weakened:
+        print(f"Что ослабло: файлов {len(weakened)}")
     if grouped:
         print(f"Группа среднего и низкого риска одной карточкой: {len(grouped)} {'сценарий' if len(grouped) == 1 else 'сценариев'}")
     if products:

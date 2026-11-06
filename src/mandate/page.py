@@ -7,11 +7,12 @@ import re
 import subprocess
 import sys
 
-from mandate import approvals, config, rounds, validate
+from mandate import approvals, config, rounds, validate, weakening
 
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
 WEAK_EVIDENCE = {"none", "assumption"}
+WEAKENING_RANK = 10
 EXCERPT_BEFORE, EXCERPT_AFTER, EXCERPT_MAX = 6, 12, 40
 CAUSE_REF = re.compile(r"((?:[\w.-]+/)+[\w.-]+\.\w+)(?::(\d+))?(?:\s+([A-Za-z_]\w*))?")
 
@@ -141,7 +142,7 @@ def annotate_decisions(decisions, items, step_files, module_dirs=()):
     return decisions
 
 
-def build_items(claims, assumptions, mutations, step_files, module_dirs=(), draft=False):
+def build_items(claims, assumptions, mutations, step_files, module_dirs=(), draft=False, weakened=()):
     mutation_by_claim = {}
     unlinked = []
     for mutation in mutations:
@@ -165,6 +166,12 @@ def build_items(claims, assumptions, mutations, step_files, module_dirs=(), draf
         code = [mutation["file"]]
         items.append({"id": mutation["id"], "kind": "mutation", "title": None, "text": mutation["claim"], "rank": mutation_rank(mutation),
                       "flows": flows_by_code(code, step_files), "code": code, "mutation": mutation})
+    for number, entry in enumerate(weakened, 1):
+        lines = weakening.item_lines(entry)
+        code = [] if any(finding["kind"] == "removed-file" for finding in entry["findings"]) else [entry["file"]]
+        items.append({"id": f"w{number}", "kind": "weakening", "title": f"Ослаблены тесты: {Path(entry['file']).name}",
+                      "text": entry["file"], "rank": WEAKENING_RANK, "flows": flows_by_code(code, step_files), "code": code,
+                      "weakening": {"file": entry["file"], "lines": lines}})
     for item in items:
         item["modules"] = modules_by_code(item["code"], module_dirs)
     items.sort(key=lambda item: (item["rank"], item["kind"] != "assumption", item["id"]))
@@ -189,6 +196,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--browse-url", help="префикс ссылок на файлы в репозитории; по умолчанию browse_url из конфига")
     parser.add_argument("--out", required=True, help="куда записать HTML")
     parser.add_argument("--draft", action="store_true", help="пакет из черновика спеки: без diff и базы")
+    parser.add_argument("--weakening", help="weakening.json от mandate weakening: группа «Что ослабло» после мутаций")
     parser.add_argument("--force", action="store_true", help="собрать страницу, даже если проверка пакета нашла ошибки")
     config.add_argument(parser)
     args = parser.parse_args(argv)
@@ -226,7 +234,7 @@ def main(argv=None, prog=None):
         return validate.read_items(inputs / name)[1] or []
 
     items = build_items(items_of("claims.json"), items_of("assumptions.json"), items_of("mutations.json"), step_files,
-                        settings["module_dirs"], args.draft or pin or task)
+                        settings["module_dirs"], args.draft or pin or task, weakening.load(args.weakening) if args.weakening else ())
     decisions = annotate_decisions(items_of("decisions.json"), items, step_files, settings["module_dirs"])
     for source in [*(entry.get("claim") or entry.get("assumption") or {} for entry in items), *decisions]:
         if source.get("hash"):

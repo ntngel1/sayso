@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from mandate import approvals, files, gate, pins, rebuild, rounds, serve, task_pack, validate
+from mandate import approvals, files, gate, pins, rebuild, rounds, serve, task_pack, validate, weakening
 
 MAX_IDS = 8
 
@@ -67,6 +67,8 @@ def pack_facts(pack, saved):
              "unread_answers": serve.pack_summary(pack.name, pack)["answers"]}
     if saved.get("mutations"):
         facts["mutations"] = saved["mutations"]
+    if saved.get("weakening") and Path(saved["weakening"]).exists():
+        facts["weakening"] = len(weakening.load(saved["weakening"]))
     return facts
 
 
@@ -169,6 +171,8 @@ def report(facts):
             lines.append(f"Пачки без ответа: {', '.join(map(str, pack['open_rounds']))}")
         if pack["unread_answers"]:
             lines.append(f"Ответов, не открытых владельцем: {pack['unread_answers']}")
+        if pack.get("weakening"):
+            lines.append(f"Ослаблены тесты в файлах: {pack['weakening']}")
     if facts.get("outside_touches"):
         lines.append(f"Задеты capability вне touches: {', '.join(facts['outside_touches'])}")
     if facts.get("outside_touches_error"):

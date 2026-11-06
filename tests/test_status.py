@@ -135,6 +135,22 @@ class StatusTests(unittest.TestCase):
 
         self.assertEqual((facts["spec"], facts["pack"]["behind"], facts["pack"]["open_rounds"]), (str(self.spec), False, []))
 
+    def test_pack_reports_number_of_files_with_weakened_tests(self):
+        self.sign()
+        pack = self.make_pack()
+        weakening = self.root / "weakening.json"
+        weakening.write_text(json.dumps({"items": [{"file": "a/ASpec.scala", "findings": [{"kind": "removed-file"}]},
+                                                   {"file": "a/BSpec.scala", "findings": []}]}))
+        saved = yaml.safe_load((pack / "pack.yaml").read_text())
+        (pack / "pack.yaml").write_text(yaml.safe_dump({**saved, "weakening": str(weakening)}))
+
+        facts = self.status("--pack", str(pack))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            status.main(["--pack", str(pack)])
+
+        self.assertEqual(facts["pack"]["weakening"], 1)
+        self.assertIn("Ослаблены тесты в файлах: 1", out.getvalue())
+
     def touch_capability_outside_touches(self):
         (self.root / "spec/orders").mkdir(parents=True)
         (self.root / "spec/orders/files.yaml").write_text("files: [a.txt]\n")

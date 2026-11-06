@@ -271,8 +271,9 @@ def build_status(inputs):
 
 
 def watched_state(saved):
-    """Что пересобирает пакет: время изменения файлов спеки, журнала и результатов мутаций и HEAD репозитория."""
+    """Что пересобирает пакет: время изменения файлов спеки, журнала, результатов мутаций, ослаблений и HEAD репозитория."""
     paths = [path for path in Path(saved["spec"]).glob("*") if path.is_file()] + [Path(saved["journal"])]
+    paths += [Path(saved["weakening"])] if saved.get("weakening") else []
     for part in (Path(part) for part in (saved.get("mutations") or "").split(",") if part):
         paths += sorted(part.rglob("mutations.json")) if part.is_dir() else [part]
     head = subprocess.run(["git", "-C", saved["repo"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()

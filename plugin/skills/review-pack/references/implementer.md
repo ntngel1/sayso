@@ -46,6 +46,19 @@ worktree: на каждый сценарий сначала тест, потом
    ```
    Для `risk: high` — ещё `mutation`: минимальная ломающая правка, которую тест обязан поймать, в
    формате плана мутаций (`file`, `old`, `new`, `module`, `tests`); не применяй её, только опиши.
+   Мутация ломает наблюдаемый исход из `then` сценария — ответ, статус документа, вызов внешней
+   системы, алерт, — а не структуру кода; правка, которая ломает только внутренний вызов, не годится.
+   В записи — `from: then` и `claim`: цитата `then` одним предложением.
+   ```yaml
+     mutation:
+       from: then
+       claim: "ответ 403 с текстом «нет права на возврат»"
+       file: ok_admin/app/controllers/RefundController.scala
+       old: "if (!user.canRefund) Forbidden"
+       new: "if (false) Forbidden"
+       module: ok-admin
+       tests: [controllers.OnlineSaleRefundSpec]
+   ```
 
 Тест с `S-…` в имени не может быть `pending`, `succeed`, без ассерта или с ассертом не о `then`
 сценария. Исключение одно — открытая развилка (ниже).

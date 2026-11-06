@@ -111,6 +111,23 @@ class GateTests(unittest.TestCase):
 
         self.assertEqual([(item["id"], item["status"]) for item in result["debt"]["survived"]], [("m2", "survived"), ("m3", "broken")])
 
+    def test_survived_mutation_classed_equivalent_is_not_debt_but_real_and_unclassed_are(self):
+        runs = self.spec.parent / "runs/1"
+        runs.mkdir(parents=True)
+        (runs / "mutations.json").write_text(json.dumps({"items": [
+            {"id": "m1", "claim": "S-1-1", "file": "A.scala", "old": "a", "new": "b", "status": "survived", "class": "equivalent", "why": "тот же ответ"},
+            {"id": "m2", "claim": "S-1-1", "file": "A.scala", "old": "c", "new": "d", "status": "survived", "class": "real"},
+            {"id": "m3", "claim": "S-1-1", "file": "A.scala", "old": "e", "new": "f", "status": "survived"}]}, ensure_ascii=False))
+
+        _, result = self.run_gate("--mutations", str(runs.parent))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            gate.main(["--spec", str(self.spec), "--mutations", str(runs.parent)])
+
+        self.assertEqual(self.ids(result, "survived"), ["m2", "m3"])
+        self.assertEqual([(item["id"], item["class"]) for item in result["triaged"]], [("m1", "equivalent")])
+        self.assertIn("m2  survived, тест не защищает, S-1-1", out.getvalue())
+        self.assertIn("m1  survived, эквивалентная: тот же ответ, S-1-1", out.getvalue())
+
     def test_unconfirmed_high_assumption_is_debt_unless_owner_accepted_the_risk(self):
         self.draft["assumption"][0]["status"] = "unverified"
         _, unverified = self.run_gate()

@@ -9,6 +9,8 @@ COMMANDS = {
     "rounds": ("mandate.rounds", "пачки замечаний: ожидание, захват, проверка ответа"),
     "mutations": ("mandate.mutations", "мутационная проверка правил тестами"),
     "mutations-plan": ("mandate.mutations_plan", "план мутаций из журнала исполнителя"),
+    "triage": ("mandate.triage", "класс выжившей мутации: equivalent, diagnostic, runner или real"),
+    "weakening": ("mandate.weakening", "ослабленные тесты по diff: удалённые файлы и тесты, выключенные тесты, удалённые ассерты"),
     "draft-pack": ("mandate.draft_pack", "черновик спеки в пакет консоли для подписи"),
     "approve": ("mandate.approvals", "подписи владельца по оценкам консоли в approvals.yaml, у пакета задачи — и в pins.yaml"),
     "pin-pack": ("mandate.pin_pack", "журнал исполнителя в пакет консоли: тест про сценарий"),

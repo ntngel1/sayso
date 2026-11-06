@@ -6,7 +6,11 @@
   status из killed|survived|broken|no-tests; `incomplete: true` — тесты упали, но прогон оборван до итога;
   `reason` у broken — почему прогон не дал результата; `killers(log_text)` — имена упавших тестов;
 - `test_source(root, module, suite, name)` — `{"file", "line", "lines", "truncated"}`: файл и тело теста
-  в рабочем дереве (не больше 60 строк) или None.
+  в рабочем дереве (не больше 60 строк) или None;
+- `test_names(text)` — имена тестов в тексте тестового файла, включая выключенные;
+- `disabled_tests(text)` — `[{"name", "line"}]`: тесты, выключенные или пропускаемые по замыслу (у scalatest —
+  `ignore`, `pending`, `cancel(`, `assume(`);
+- `ASSERT_LINE` — регулярное выражение строки с ассертом; объявление теста под него не подходит.
 """
 import importlib
 

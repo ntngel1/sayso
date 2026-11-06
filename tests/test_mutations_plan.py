@@ -39,6 +39,14 @@ class MutationsPlanTests(unittest.TestCase):
         self.assertEqual(plan[0]["tests"], ["controllers.CancelSpec", "controllers.RefundSpec"])
         self.assertEqual(invalid, [])
 
+    def test_from_of_journal_mutation_is_carried_into_the_plan(self):
+        journal = [entry("S-1", ["abc"]), entry("S-2", ["abc"], old="status == Paid")]
+        journal[0]["mutation"]["from"] = "then"
+
+        plan, _ = mutations_plan.build(journal)
+
+        self.assertEqual([mutation.get("from") for mutation in plan], ["then", None])
+
     def test_commits_filter_keeps_entries_sharing_a_commit_by_prefix(self):
         journal = [entry("S-1", ["abc1234"], old="a"), entry("S-2", ["def5678ff"], old="b"),
                    {"scenario": "S-3", "commits": ["abc1234"]}]

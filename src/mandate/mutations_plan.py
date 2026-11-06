@@ -40,6 +40,8 @@ def merge(entries):
         target = merged.setdefault(key, {**{field: mutation[field] for field in FIELDS if field != "tests"},
                                          "claims": [], "tests": [],
                                          **({"rewritten": mutation["rewritten"]} if "rewritten" in mutation else {})})
+        if mutation.get("from") and "from" not in target:
+            target["from"] = mutation["from"]
         scenario = str(entry.get("scenario"))
         if scenario not in target["claims"]:
             target["claims"].append(scenario)

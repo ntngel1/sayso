@@ -465,18 +465,22 @@ const GROUPS = DATA.task ? TASK_GROUPS : [
   { name: 'Проверить', why: 'риск без проверки' },
   { name: 'Посмотреть', why: 'есть тест или риск средний' },
   { name: 'Подтверждено', why: 'проверено или решил ты' },
+  { name: 'Что ослабло', why: 'тесты удалены, выключены или потеряли ассерты' },
   { name: 'Что не ломаем', why: 'текущее поведение, подпись группой' }
 ];
 const GUARD_GROUP = DATA.task ? -1 : GROUPS.length - 1;
+const WEAK_GROUP = GROUPS.length - 2;
 const GUARD_ID = 'guards';
 const tierOf = rank => rank === 0 ? 0 : rank <= 3 ? 1 : rank <= 6 ? 2 : 3;
 const sourceOf = e => e.claim || e.decision || e.assumption || {};
 const modeOf = e => sourceOf(e).mode || (DATA.pin ? 'pin' : DATA.draft ? 'draft' : 'review');
 const draftMode = e => !!e && modeOf(e) === 'draft';
 const pinMode = e => !!e && modeOf(e) === 'pin';
-const KIND = { claim: DATA.draft || DATA.pin || DATA.task ? 'сценарий' : 'утверждение', assumption: 'допущение', mutation: 'мутация', decision: 'решение', guards: 'текущее поведение' };
+const KIND = { claim: DATA.draft || DATA.pin || DATA.task ? 'сценарий' : 'утверждение', assumption: 'допущение', mutation: 'мутация', weakening: 'ослабление тестов', decision: 'решение', guards: 'текущее поведение' };
 const EVIDENCE = { 'route-test': 'Покрыто route-тестом', 'unit-test': 'Покрыто unit-тестом', 'live-smoke': 'Проверено вживую', none: 'Без проверки', assumption: 'Держится на допущении' };
 const STATUS = { confirmed: 'Подтверждено данными', contradicted: 'Опровергнуто данными', unverified: 'Не проверено' };
+const MCLASS = { equivalent: 'эквивалентная', diagnostic: 'диагностическая', runner: 'сбой прогона', real: 'тест не защищает' };
+const triageText = m => (MCLASS[m.class] || m.class) + (m.why ? ': ' + m.why : '');
 const MSTATUS = { killed: 'Мутацию поймали тесты', survived: 'Мутация выжила', broken: 'Мутация не скомпилировалась', 'no-tests': 'Тесты мутации не запустились' };
 const SOURCE = { agent: 'решил агент', docs: 'записано в docs, автор неясен', owner: 'решил ты' };
 const VLABEL = { ok: '✓', bad: 'ошибка', ask: 'вопрос', answer: 'ответ', wait: 'в пачке', resign: 'подпиши заново' };
@@ -490,7 +494,7 @@ const decisionEntries = [...DATA.decisions]
   .map(d => ({ id: d.id, kind: 'decision', text: d.decision, decision: d, title: d.title || null, base: d.source === 'owner' ? 4 : 0, tier: d.source === 'owner' ? 3 : 1,
     flows: d.flows || [], modules: d.modules || [], code: d.code || [], excerpts: d.excerpts || [] }));
 const isGuard = e => !DATA.task && draftMode(e) && !!e.claim?.guard;
-DATA.items.forEach(i => { i.tier = tierOf(i.rank); i.base = isGuard(i) ? GUARD_GROUP - 1 : i.tier + 1; i.mode = modeOf(i); i.guard = isGuard(i); });
+DATA.items.forEach(i => { i.tier = tierOf(i.rank); i.base = isGuard(i) ? GUARD_GROUP - 1 : i.kind === 'weakening' ? WEAK_GROUP - 1 : i.tier + 1; i.mode = modeOf(i); i.guard = isGuard(i); });
 const guards = DATA.items.filter(isGuard);
 const guardBlock = guards.length ? { id: GUARD_ID, kind: 'guards', title: 'Что не ломаем', text: 'Существующее поведение, которое задача обязана сохранить',
   tier: 3, base: GUARD_GROUP - 1, flows: [...new Set(guards.flatMap(g => g.flows))], modules: [...new Set(guards.flatMap(g => g.modules))], code: [], excerpts: [] } : null;
@@ -1175,10 +1179,15 @@ function paragraphs(e) {
     else if (refs.length) out.push({ label: 'Существующие тесты', text: refs.join('; ') });
     if (c.note && !(draftMode(e) && c.facts?.length)) out.push({ label: draftMode(e) ? 'О сценарии' : 'Что смущает', text: c.note });
   }
+  const triage = sourceOf(e).triage;
+  if (triage) out.push({ label: 'Класс', text: triageText(triage), alarm: triage.class === 'real' });
   if (e.mutation) {
     const m = e.mutation;
-    out.push({ label: MSTATUS[m.status] || m.status, text: m.killers?.length ? 'Поймали: ' + m.killers.join('; ') : 'Ни один тест не упал: правило есть, теста на него нет.', alarm: m.status === 'survived', patch: `- ${m.old}\n+ ${m.new}` });
+    out.push({ label: MSTATUS[m.status] || m.status, text: m.killers?.length ? 'Поймали: ' + m.killers.join('; ') : 'Ни один тест не упал: правило есть, теста на него нет.', alarm: m.status === 'survived' && !m.class, patch: `- ${m.old}\n+ ${m.new}` });
+    if (m.class) out.push({ label: 'Класс', text: triageText(m), alarm: m.class === 'real' });
   }
+  const weak = e.weakening || sourceOf(e).weakening;
+  if (weak) weak.lines.forEach(line => out.push({ label: 'Ослаблено', text: line }));
   return out;
 }
 function shortDiff(a, b) {
@@ -1201,8 +1210,11 @@ function pinParagraphs(pin, risk) {
   reds.forEach(red => out.push({ label: 'Красный прогон', text: RED[red.how] || red.how || 'не записан', alarm: !red.how, ...(red.tail ? { patch: red.tail } : {}) }));
   if (pin.commits.length) out.push({ label: 'Коммиты', text: pin.commits.join(', ') });
   const mutations = pin.mutations || (pin.mutation ? [pin.mutation] : []);
-  mutations.forEach(m => out.push({ label: 'Мутация', text: shortDiff(m.old || '', m.new || '') + (m.status === 'killed' ? ' · поймана' : ''),
-    patch: `${m.file || ''}\n- ${m.old}\n+ ${m.new}`, collapse: true }));
+  mutations.forEach(m => {
+    out.push({ label: 'Мутация', text: shortDiff(m.old || '', m.new || '') + (m.status === 'killed' ? ' · поймана' : m.status === 'survived' ? ' · выжила' : ''),
+      patch: `${m.file || ''}\n- ${m.old}\n+ ${m.new}`, collapse: true });
+    if (m.class) out.push({ label: 'Класс', text: triageText(m), alarm: m.class === 'real' });
+  });
   if (!mutations.length && risk === 'high') out.push({ label: 'Мутация', text: 'Не сдана, а для high обязательна.', alarm: true });
   return out;
 }

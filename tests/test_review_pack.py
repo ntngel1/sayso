@@ -5,6 +5,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -255,6 +256,40 @@ class PageQueueTests(unittest.TestCase):
         items = [{"modules": ["base", "zeta"]}, {"modules": ["partner_api", "front_api"]}]
 
         self.assertEqual(page.order_modules(items, ["front_api", "partner_api", "base"]), ["front_api", "partner_api", "base", "zeta"])
+
+    def test_weakened_files_follow_mutations_as_their_own_items(self):
+        mutations_ = [{"id": "m1", "claim": "rule", "file": "daemon/worker/app/W.kt", "status": "killed"}]
+        weakened = [{"file": "daemon/worker/test/WSpec.scala", "findings": [{"kind": "disabled", "name": "W / S-1", "line": 4}]},
+                    {"file": "daemon/worker/test/OldSpec.scala", "findings": [{"kind": "removed-file"}]}]
+
+        items = page.build_items([], [], mutations_, {"daemon/worker/test/WSpec.scala": ["f7"]}, MODULE_DIRS, weakened=weakened)
+
+        self.assertEqual([(item["id"], item["kind"]) for item in items], [("m1", "mutation"), ("w1", "weakening"), ("w2", "weakening")])
+        self.assertEqual((items[1]["flows"], items[1]["weakening"]["lines"]), (["f7"], ["выключен тест «W / S-1», строка 4"]))
+        self.assertEqual((items[2]["code"], items[2]["weakening"]["lines"]), ([], ["файл удалён"]))
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_cards_show_mutation_class_under_status_and_weakening_findings(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        constants = template[template.index("const MCLASS"):template.index("const SOURCE")]
+        source = template[template.index("function paragraphs(e)"):template.index("const paragraphHtml")]
+        script = f"""const esc = s => String(s ?? ''), draftMode = () => false, sourceOf = e => e.claim || {{}}, causeOf = () => '', raisedText = () => '';
+const EVIDENCE = {{}}, STATUS = {{}}, SOURCE = {{}};
+{constants}
+{source}
+const mutation = {{ kind: "mutation", mutation: {{ status: "survived", class: "equivalent", why: "тот же ответ", old: "a", new: "b" }} }};
+const verify = {{ kind: "claim", claim: {{ evidence: {{ level: "none" }}, triage: {{ class: "real" }} }} }};
+const weak = {{ kind: "weakening", weakening: {{ lines: ["файл удалён", "удалён тест «S-1»"] }} }};
+const pin = pinParagraphs({{ tests: [], reds: [{{ how: "assert" }}], commits: [], mutations: [{{ old: "a", new: "b", status: "survived", class: "runner" }}] }}, "high");
+console.log(JSON.stringify([...[mutation, verify, weak].map(e => paragraphs(e)), pin].map(list => list.map(p => [p.label, p.text, !!p.alarm]))));"""
+
+        mutation, verify, weak, pin = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual(mutation, [["Мутация выжила", "Ни один тест не упал: правило есть, теста на него нет.", False],
+                                    ["Класс", "эквивалентная: тот же ответ", False]])
+        self.assertIn(["Класс", "тест не защищает", True], verify)
+        self.assertEqual(weak, [["Ослаблено", "файл удалён", False], ["Ослаблено", "удалён тест «S-1»", False]])
+        self.assertEqual(pin[-2:], [["Мутация", "a  →  b · выжила", False], ["Класс", "сбой прогона", False]])
 
 
 
@@ -602,6 +637,19 @@ class WatchTests(unittest.TestCase):
 
         self.assertEqual(self.calls, [["rebuild", str(self.inputs.resolve())]] * 2)
         self.assertEqual(out.getvalue().count("pack: пересборка готова"), 2)
+
+    def test_pack_is_rebuilt_when_its_weakening_file_changes(self):
+        weakening = Path(self.tmp.name) / "weakening.json"
+        weakening.write_text('{"items": []}')
+        saved = yaml.safe_load((self.inputs / "pack.yaml").read_text())
+        (self.inputs / "pack.yaml").write_text(yaml.safe_dump({**saved, "weakening": str(weakening)}))
+        seen = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+            os.utime(weakening, (weakening.stat().st_atime, weakening.stat().st_mtime + 10))
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+
+        self.assertEqual(len(self.calls), 1)
 
     def test_failed_rebuild_is_remembered_for_the_page_until_next_success(self):
         failing = lambda args, **kwargs: subprocess.CompletedProcess(args, 1, "", "Страница не собрана: исправь пакет\n")

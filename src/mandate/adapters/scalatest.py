@@ -3,7 +3,10 @@ import re
 import subprocess
 
 TEST_PATH = re.compile(r"(^|/)(test|src/test)/|(Spec|Test)\.scala$")
-TEST_LINE = re.compile(r'^(\s*)"((?:[^"\\]|\\.)*)"\s+(should|when|must|can|which|in)\b')
+TEST_LINE = re.compile(r'^(\s*)"((?:[^"\\]|\\.)*)"\s+(should|when|must|can|which|in|ignore)\b')
+ASSERT_LINE = re.compile(r'^(?!\s*"(?:[^"\\]|\\.)*"\s+(?:should|when|must|can|which|in|ignore)\b).*'
+                         r'(?:\bshould|\bmustBe\b|\bmust\s|\bassert\(|\bassertResult\b|===|\bfail\(|\bintercept\[)')
+DISABLED_BODY = re.compile(r"\bpending\b|\bcancel\(|\bassume\(")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
 SPEC_CLASS = re.compile(r"^\s*(?:final\s+)?class\s+(\w+)", re.M)
 SUCCEEDED = re.compile(r"Tests: succeeded (\d+), failed (\d+)")
@@ -26,7 +29,8 @@ def added_lines(root, base, path, head=None):
     return lines
 
 
-def index_spec(text, added):
+def declared_tests(text):
+    """Тесты `"<имя>" in` и выключенные `"<имя>" ignore` с группой из объемлющих `should`/`when`/…"""
     stack, tests = [], []
     for number, line in enumerate(text.split("\n"), 1):
         match = TEST_LINE.match(line)
@@ -34,12 +38,37 @@ def index_spec(text, added):
             continue
         indent, name, keyword = len(match.group(1)), match.group(2), match.group(3)
         stack = [frame for frame in stack if frame[0] < indent]
-        if keyword == "in":
-            tests.append({"group": " / ".join(frame[1] for frame in stack), "name": name, "line": number,
-                          "new": number in added})
+        if keyword in ("in", "ignore"):
+            tests.append({"group": " / ".join(frame[1] for frame in stack), "name": name, "line": number, "keyword": keyword})
         else:
             stack.append((indent, name))
     return tests
+
+
+def index_spec(text, added):
+    return [{"group": test["group"], "name": test["name"], "line": test["line"], "new": test["line"] in added}
+            for test in declared_tests(text) if test["keyword"] == "in"]
+
+
+def full_name(test):
+    return f"{test['group']} / {test['name']}" if test["group"] else test["name"]
+
+
+def test_names(text):
+    """Имена тестов вместе с выключенными через `ignore`: такой тест выключен, а не удалён."""
+    return [full_name(test) for test in declared_tests(text)]
+
+
+def disabled_tests(text):
+    """Тесты `ignore`, а также тесты, в теле которых `pending`, `cancel(` или `assume(`; тело без `{` — одна строка."""
+    lines = text.split("\n")
+    found = []
+    for test in declared_tests(text):
+        first = STRING.sub('""', lines[test["line"] - 1])
+        body = body_from(lines, test["line"])[0] if "{" in first else [lines[test["line"] - 1]]
+        if test["keyword"] == "ignore" or any(DISABLED_BODY.search(STRING.sub('""', line)) for line in body):
+            found.append({"name": full_name(test), "line": test["line"]})
+    return found
 
 
 def index(root, base, head=None):

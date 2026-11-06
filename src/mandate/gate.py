@@ -5,7 +5,7 @@ import sys
 
 import yaml
 
-from mandate import approvals, pins, task_pack
+from mandate import approvals, pins, task_pack, triage
 
 WAIVERS_FILE = "waivers.yaml"
 CATEGORIES = {
@@ -92,9 +92,19 @@ def hidden(path):
             for item in entries(data.get(key), f"{path}: {key}") if item.get("status") == status]
 
 
+def mutation_point(item):
+    return {"id": item.get("id"), "title": approvals.flat(item.get("claim")), "status": item.get("status"),
+            **{key: item[key] for key in ("class", "why") if item.get(key)}}
+
+
 def survived(paths):
-    return [{"id": item.get("id"), "title": approvals.flat(item.get("claim")), "status": item.get("status")}
-            for item in task_pack.mutation_items(paths).values() if item.get("status") != "killed"]
+    """Выжившая с классом equivalent, diagnostic или runner разобрана и долгом не считается."""
+    return [mutation_point(item) for item in task_pack.mutation_items(paths).values() if triage.is_debt(item)]
+
+
+def triaged(paths):
+    return [mutation_point(item) for item in task_pack.mutation_items(paths).values()
+            if item.get("status") != "killed" and not triage.is_debt(item)]
 
 
 def load_waivers(path):
@@ -130,9 +140,12 @@ def report(result):
         if items:
             lines.append(f"{CATEGORIES[category]} ({len(items)}):")
             for item in items:
-                text = ", ".join(part for part in (item.get("status") if category == "survived" else "", item["title"]) if part)
+                text = ", ".join(part for part in (item.get("status") if category == "survived" else "", triage.class_text(item), item["title"]) if part)
                 waiver = f" — waiver: {reasons[item['id']]}" if item["id"] in reasons else ""
                 lines.append(f"  {item['id']}  {text}{waiver}")
+    if result.get("triaged"):
+        lines.append(f"Выжившие мутации с классом, не долг ({len(result['triaged'])}):")
+        lines += [f"  {item['id']}  {item['status']}, {triage.class_text(item)}, {item['title']}" for item in result["triaged"]]
     return "\n".join(lines)
 
 
@@ -148,6 +161,8 @@ def main(argv=None, prog=None):
     spec_dir = Path(args.spec)
     try:
         result = verdict(debt(spec_dir, args.compare, args.mutations), load_waivers(spec_dir / WAIVERS_FILE))
+        if args.mutations:
+            result["triaged"] = triaged(args.mutations)
     except (OSError, ValueError, yaml.YAMLError) as error:
         print(f"gate: {error}", file=sys.stderr)
         return 2
