@@ -271,9 +271,9 @@ def build_status(inputs):
 
 
 def watched_state(saved):
-    """Что пересобирает пакет: время изменения файлов спеки, журнала, результатов мутаций, ослаблений и HEAD репозитория."""
+    """Что пересобирает пакет: время изменения файлов спеки, журнала, результатов мутаций, ослаблений, вердиктов судьи и HEAD репозитория."""
     paths = [path for path in Path(saved["spec"]).glob("*") if path.is_file()] + [Path(saved["journal"])]
-    paths += [Path(saved["weakening"])] if saved.get("weakening") else []
+    paths += [Path(saved[key]) for key in ("weakening", "judge") if saved.get(key)]
     for part in (Path(part) for part in (saved.get("mutations") or "").split(",") if part):
         paths += sorted(part.rglob("mutations.json")) if part.is_dir() else [part]
     head = subprocess.run(["git", "-C", saved["repo"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -334,7 +334,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--host", default="127.0.0.1", help="адрес, на котором слушать; 0.0.0.0 — все интерфейсы")
     parser.add_argument("--allow-host", action="append", default=[], help="ещё один допустимый Host (host или host:port), например адрес Mac в сети телефона; можно несколько раз")
     parser.add_argument("--forget", action="store_true", help="убрать пакет из списка проверок")
-    parser.add_argument("--watch", action="store_true", help="каждые 5 с пересобирать пакеты с pack.yaml, когда меняются спека, журнал, мутации или HEAD")
+    parser.add_argument("--watch", action="store_true", help="каждые 5 с пересобирать пакеты с pack.yaml, когда меняются спека, журнал, мутации, судья или HEAD")
     parser.add_argument("--registry", default=str(DEFAULT_REGISTRY), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.forget:

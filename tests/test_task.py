@@ -965,6 +965,103 @@ console.log(JSON.stringify([line, statuses, verdicts]));"""
         self.assertEqual(verdicts["pin:S-1"]["choice"], "evidence")
 
 
+class JudgeTests(TaskFixture):
+
+    def setUp(self):
+        super().setUp()
+        self.write_journal([JOURNAL[0], {key: value for key, value in JOURNAL[1].items() if key != "mutation"}])
+        self.path = self.root / "local" / "judge.yaml"
+
+    def judge(self, verdict, body_hash=None):
+        test = self.build_task()["pin:S-1-1"]["pin"]["tests"][0]
+        self.path.write_text(yaml.safe_dump([{"scenario": "S-1-1", "test": pin_pack.test_key(test), "body_hash": body_hash or test["body_hash"],
+                                              "verdict": verdict, "why": "ассерт status mustBe 200 ловит любой другой ответ"}], allow_unicode=True))
+        return self.build_task("--judge", str(self.path))["pin:S-1-1"]["evidence_of"]
+
+    def test_judge_protects_makes_high_test_without_mutation_enough(self):
+        self.assertEqual(self.judge("protects"), {"red": True, "mutation": "none", "found": True, "enough": True, "judge": "protects",
+                                                  "judge_why": "ассерт status mustBe 200 ловит любой другой ответ"})
+        self.assertIn("по доказательствам 1 (из них по судье 1)", self.output)
+
+    def test_judge_does_not_protect_leaves_high_test_without_mutation_short_of_evidence(self):
+        evidence = self.judge("does_not_protect")
+
+        self.assertEqual((evidence["enough"], evidence["judge"]), (False, "does_not_protect"))
+
+    def test_judge_verdict_on_another_body_is_stale_and_not_enough(self):
+        evidence = self.judge("protects", body_hash="000000000000")
+
+        self.assertEqual((evidence["enough"], evidence["judge"], evidence["judge_why"]), (False, "stale", ""))
+
+    def test_judge_does_not_count_when_test_has_mutation_result(self):
+        self.judge("protects")
+        self.write_journal(JOURNAL)
+        results = self.root / "results" / "mutations.json"
+        results.parent.mkdir()
+        rounds.write_json(results, {"head": "x", "items": [{"id": "m1", "file": "ok_admin/app/Refund.scala", "old": "Ok", "new": "Forbidden", "status": "survived"}]})
+
+        evidence = self.build_task("--judge", str(self.path), "--mutations", str(results))["pin:S-1-1"]["evidence_of"]
+
+        self.assertEqual(evidence, {"red": True, "mutation": "survived", "found": True, "enough": False})
+
+    def test_judge_does_not_replace_mutation_not_run_yet(self):
+        self.judge("protects")
+        self.write_journal(JOURNAL)
+
+        evidence = self.build_task("--judge", str(self.path))["pin:S-1-1"]["evidence_of"]
+
+        self.assertEqual(evidence, {"red": True, "mutation": "none", "found": True, "enough": False})
+
+    def test_evidence_verdict_by_judge_is_signed_with_judge_mark(self):
+        self.sign(self.closed_forks())
+        self.judge("protects")
+        rounds.write_json(self.pack / "verdicts.json", {"pin:S-1-1": {"v": "ok", "choice": "evidence"}, "pin:S-1-2": {"v": "ok", "choice": "evidence"}})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        pinned = {entry["scenario"]: entry for entry in yaml.safe_load((self.spec / "pins.yaml").read_text())}
+        self.assertEqual((pinned["S-1-1"]["chosen_via"], pinned["S-1-1"].get("judge")), ("evidence", True))
+        self.assertNotIn("judge", pinned["S-1-2"])
+        self.assertIn("по доказательствам 2 (из них по судье 1)", out.getvalue())
+
+    def test_rebuild_repeats_judge_flag(self):
+        self.judge("protects")
+        self.assertEqual(yaml.safe_load((self.pack / "pack.yaml").read_text())["judge"], str(self.path.resolve()))
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            rebuild.main([str(self.pack)])
+
+        claims = {item["id"]: item for item in json.loads((self.pack / "claims.json").read_text())["items"]}
+        self.assertEqual(claims["pin:S-1-1"]["evidence_of"]["judge"], "protects")
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_card_shows_judge_verdict_with_why_and_list_says_why_evidence_is_short(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        source = template[template.index("const byEvidence"):template.index("function taskFilters")]
+        status = template[template.index("function rowStatus"):template.index("function listHtml")]
+        state = (Path(page.__file__).parent / "templates" / "page_state.js").read_text()
+        script = f"""{state}
+const esc = s => String(s ?? ''), verdicts = {{}}, saveVerdicts = () => {{}}, refreshQueue = () => {{}};
+const entryById = {{}}, stateOf = e => itemState(e, verdicts[e.id], []);
+const sourceOf = e => e.claim || {{}}, pinMode = e => e.id.startsWith("pin:"), inQueue = e => !!e.claim.queue, reviewed = id => !!verdicts[id];
+const unreadAnswer = () => false, waitingRound = () => null, dayMonth = d => d, groupMembers = () => [];
+const pin = (id, proof) => ({{ id, claim: {{ queue: true, evidence_of: proof, pin_reason: {{ kind: "first" }}, pin: {{ reds: [{{ how: "assert" }}] }} }} }});
+const entries = [pin("pin:S-1", {{ red: true, mutation: "none", enough: true, judge: "protects", judge_why: "ассерт ловит" }}),
+  pin("pin:S-2", {{ red: true, mutation: "none", enough: false, judge: "does_not_protect", judge_why: "нет ассерта на текст" }}),
+  pin("pin:S-3", {{ red: true, mutation: "none", enough: false, judge: "stale", judge_why: "" }})];
+{source}
+{status}
+console.log(JSON.stringify([entries.map(evidenceHtml), entries.map(e => rowStatus(e).text)]));"""
+
+        lines, statuses = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertIn("мутация: нет результата · судья: защищает — ассерт ловит · достаточно для подписи", lines[0])
+        self.assertIn("судья: не защищает — нет ассерта на текст", lines[1])
+        self.assertTrue(lines[2].endswith("судья: устарел</p>"))
+        self.assertEqual(statuses, ["первый раз", "судья: не защищает", "судья: устарел"])
+
+
 class SendButtonTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")

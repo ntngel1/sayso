@@ -10,7 +10,7 @@
 
 - **CLI `mandate`** (Python-пакет в `src/mandate`) — индекс тестов, проверка пакета, сборка страницы,
   сервер проверок, пачки замечаний и мутации;
-- **плагин Claude Code** (`plugin/`) — скилл `review-pack` и агенты `cartographer`, `assumption-auditor` и `analyst`.
+- **плагин Claude Code** (`plugin/`) — скилл `review-pack` и агенты `cartographer`, `assumption-auditor`, `analyst` и `judge`.
 
 Инструменты выделены из ветки `no-jira/review-pack` репозитория online, коммит `9f8137298`.
 Формат файлов спецификаций описан в [docs/spec-format.md](docs/spec-format.md).
@@ -43,13 +43,13 @@ mandate --help
 | `mandate approve --pack <пакет> --draft <черновик> --by <имя> [--replace]` | подписи по оценкам консоли в `approvals.yaml` черновика: сливает с прежними, `--replace` — перезапись |
 | `mandate pin-pack --spec <спека> --journal <журнал> --repo <worktree> --out <пакет> --head <sha> --title …` | журнал исполнителя в пакет консоли: сценарий, тело теста, красный прогон, мутация |
 | `mandate pin-approve --pack <пакет> --spec <спека> --journal <журнал> --by <имя>` | подписи «тест про это» в `pins.yaml` спеки изменения |
-| `mandate task-pack --spec <спека> --journal <журнал> --repo <worktree> --out <пакет> --head <sha> --title … [--mutations …] [--weakening weakening.json]` | один пакет на задачу: развилки, `high`-тесты, изменившиеся после подписи тесты и переподписи в одной очереди, подписанное — только для чтения; `approve` пишет из него и `approvals.yaml`, и `pins.yaml`; `--weakening` — группа «Что ослабло» во вкладке «Тесты», пункт `verify:w<n>` на файл, оценка уходит к остатку сверки |
+| `mandate task-pack --spec <спека> --journal <журнал> --repo <worktree> --out <пакет> --head <sha> --title … [--mutations …] [--weakening weakening.json] [--judge judge.yaml]` | один пакет на задачу: развилки, `high`-тесты, изменившиеся после подписи тесты и переподписи в одной очереди, подписанное — только для чтения; `approve` пишет из него и `approvals.yaml`, и `pins.yaml`; `--weakening` — группа «Что ослабло» во вкладке «Тесты», пункт `verify:w<n>` на файл, оценка уходит к остатку сверки; `--judge` — вердикты судьи: у `high`-теста без мутации в журнале `protects` по текущему телу засчитывается вместо пойманной мутации, в `pins.yaml` — `judge: true` |
 | `mandate questions --draft <черновик> [--out <файл>]` | вопросы продукту по предварительным подписям `approvals.yaml` — markdown пачкой |
 | `mandate rebase-check --draft <черновик> --old-base <sha> --new-base <ref> [--branch <ref>] [--out <файл>]` | файлы `touches`, `files.yaml` capability из `touches` и ветки, которые менялись в master после базы, с коммитами — вход помощника rebase |
 | `mandate archive --spec <черновик> --capability <имя> [--amendment-capability AM-…=<имя>] [--matrix-candidate <файл>] [--repo <worktree>] [--base <sha>] [--dry-run] [--keep]` | подписанное — в `spec/<capability>/`, файлы задачи и тестов подписанных сценариев — в `files.yaml` capability; брошенное не архивируется; без `base` в `change.yaml` и `--base` `files.yaml` не пишется |
 | `mandate files touched --spec <черновик> [--repo <worktree>] [--base <sha>] [--head <ref>] [--json]` | diff `base...head` ∩ `files.yaml` всех capability; capability не из `touches` помечена «вне touches»; `--json` — `{capabilities: [{name, files, in_touches}]}`, код 0 всегда |
 | `mandate files rules [--repo <worktree>] <путь>… [--json]` | правила `kind: rule`, затем подписанные решения capability, чей `files.yaml` содержит путь, с выбранным вариантом; `--json` — `{capabilities: [{name, rules, decisions}]}` из `{id, title, chosen, text, note?}` |
-| `mandate status --spec <спека> [--pack <пакет>] [--json]` | состояние задачи только чтением: счётчики спеки, открытые развилки и переделки, `provisional`, подписи тестов `high`, пакет (отстал ли от `HEAD`, устаревшие пункты, пачки без ответа, `weakening` — число файлов с ослабленными тестами из `--weakening` в `pack.yaml`), `outside_touches` — задетые capability вне `touches` (с `--pack` и `base` в `change.yaml`; сбой подсчёта — `outside_touches_error` вместо него, код прежний), долг `gate`, `mode`, фаза `abandoned` / `intake` / `approve` / `implement` / `pin` / `verify` / `ready` и одна строка «что дальше»; без `--spec` спека берётся из `pack.yaml`, код 2 — ошибка чтения |
+| `mandate status --spec <спека> [--pack <пакет>] [--json]` | состояние задачи только чтением: счётчики спеки, открытые развилки и переделки, `provisional`, подписи тестов `high`, пакет (отстал ли от `HEAD`, устаревшие пункты, пачки без ответа, `weakening` — число файлов с ослабленными тестами из `--weakening` в `pack.yaml`), `outside_touches` — задетые capability вне `touches` (с `--pack` и `base` в `change.yaml`; сбой подсчёта — `outside_touches_error` вместо него, код прежний), долг `gate`, `mode`, `pins.judged` — подписи `high`-тестов по судье, фаза `abandoned` / `intake` / `approve` / `implement` / `pin` / `verify` / `ready` и одна строка «что дальше»; без `--spec` спека берётся из `pack.yaml`, код 2 — ошибка чтения |
 | `mandate gate --spec <спека> [--compare compare.yaml] [--mutations <файлы>] [--verify] [--out gate.json] [--json] [--fail-on fail\|concerns]` | долг решений изменения: развилки и сценарии без действующей подписи, `provisional`, скрытое поведение, выжившие мутации без класса или с `real` (разобранные — в `triaged`, не долг), непроверенные допущения `high`, `high`-сценарии без подписи теста; `--verify` — выполнить `verify.command` допущений из корня репозитория (60 с на команду), результат в `verified: [{id, ok, took, tail}]`, проваленная проверка `high` — долг даже при `confirmed` и подписанном риске; вердикт `pass` / `concerns` (весь долг под waiver из `waivers.yaml`) / `fail`, код 1 при `fail` (с `--fail-on concerns` — и при `concerns`), 2 — ошибка чтения; брошенное (`abandoned` в `change.yaml`) — `pass` с `abandoned: true` |
 | `mandate rebase-merge --draft <черновик> --rebase rebase.yaml` | новые сценарии и развилки помощника в черновик, пометка `rebase` у задетых сценариев; повторный запуск ничего не меняет |
 
@@ -150,8 +150,9 @@ claude plugin install mandate@mandate
 не успевшие пакеты он называет в stderr и не проверяет.
 
 Компоненты получают префикс имени плагина. Скилл вызывается как `/mandate:review-pack`, агенты
-называются `mandate:cartographer`, `mandate:assumption-auditor` и `mandate:analyst` — аналитик черновика спеки:
-без кода ищет противоречия, расплывчатое и непокрытые отказы внешних систем до `draft-pack`. Агенты находят свои контракты через
+называются `mandate:cartographer`, `mandate:assumption-auditor`, `mandate:analyst` — аналитик черновика спеки:
+без кода ищет противоречия, расплывчатое и непокрытые отказы внешних систем до `draft-pack`, и `mandate:judge` —
+судья `high`-теста без мутации: отвечает, упадёт ли тест при нарушении `then`, для `task-pack --judge`. Агенты находят свои контракты через
 `${CLAUDE_PLUGIN_ROOT}`.
 
 ## Разработка
@@ -162,3 +163,20 @@ node --test tests/page  # состояние карточек консоли: sr
 claude plugin validate plugin
 claude plugin validate .
 ```
+
+Контракты плагина проверяет eval-сьют `plugin/evals/`: кейс — задача на маленьком репозитории-фикстуре
+(`scaffold.sh` кейса, общая часть — `_shared/base.sh`) и бесплатные граждеры по файлам и вызовам
+инструментов. Кейсы: составитель выделяет правило (`drafter-rules-first`), пишет guard на каждый пункт
+`touches` (`drafter-guard-per-touches`) и ведёт тривиальную правку лёгким режимом (`drafter-light-for-trivial`),
+исполнитель открывает развилку и не трогает `approvals.yaml` (`implementer-opens-fork`), аналитик находит
+противоречие и не читает worktree (`analyst-blind`). Каждый прогон — настоящая сессия модели за счёт вашего
+плана или API: кейс стоит порядка доллара, весь сьют с тремя прогонами — десятки. Результаты пишутся
+в `plugin/evals/results/` (игнорируется Git).
+
+```bash
+claude plugin eval plugin --scaffold --allow-tools Write Edit --ablation none --runs 1 --max-cost-usd 10
+claude plugin eval plugin --scaffold --allow-tools Write Edit --case drafter-light-for-trivial --runs 1 --ablation none
+```
+
+`--scaffold` запускает `scaffold.sh` кейсов от вашего имени вне песочницы, `--ablation none` убирает прогон
+без плагина: без контрактов кейсы бессмысленны, граждеры результата помечены `arm: with-only`.

@@ -43,7 +43,7 @@ def provisional(draft, signed, spec_dir):
 
 
 def pin_facts(draft, signed, states, pinned):
-    """High-сценарии с действующей подписью «верно» — те же, чьи тесты считает долгом `gate`."""
+    """High-сценарии с действующей подписью «верно» — те же, чьи тесты считает долгом `gate`; `judged` — подписанные по судье."""
     high = [scenario["id"] for scenario in draft["scenario"]
             if scenario.get("risk") == "high" and scenario.get("kind") != "guard" and states.get(scenario["id"], ("",))[0] != "dropped"
             and (approvals.current_signature(signed, "scenario", scenario) or {}).get("verdict") == "approved"]
@@ -51,8 +51,9 @@ def pin_facts(draft, signed, states, pinned):
     current = {entry.get("scenario") for entry in approved if not entry.get("stale")}
     stale = [item for item in high if item not in current and any(entry.get("scenario") == item for entry in approved)]
     missing = [item for item in high if item not in current and item not in stale]
+    judged = {entry.get("scenario") for entry in approved if entry.get("judge") and not entry.get("stale")}
     return {"signed": len(high) - len(stale) - len(missing), "stale": len(stale), "missing": len(missing),
-            "stale_ids": stale, "missing_ids": missing}
+            "judged": sum(1 for item in high if item in judged), "stale_ids": stale, "missing_ids": missing}
 
 
 def pack_facts(pack, saved, abandoned=False):
@@ -168,6 +169,7 @@ def report(facts):
         lines.append(f"Предварительно {item['id']} ({item['status']}): {item['question']}")
     if pinned["signed"] or pinned["stale"] or pinned["missing"]:
         parts = [f"подписано {pinned['signed']}",
+                 *([f"по судье {pinned['judged']}"] if pinned["judged"] else []),
                  *([f"stale {pinned['stale']}: {ids_text(pinned['stale_ids'])}"] if pinned["stale"] else []),
                  *([f"без подписи {pinned['missing']}: {ids_text(pinned['missing_ids'])}"] if pinned["missing"] else [])]
         lines.append(f"Тесты high: {', '.join(parts)}")

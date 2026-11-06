@@ -8,7 +8,7 @@
     {
       "name": "mandate",
       "source": "./plugin",
-      "description": "Пакет проверки большого изменения (скилл review-pack, агенты cartographer и assumption-auditor)"
+      "description": "Пакет проверки большого изменения (скилл review-pack, агенты cartographer, assumption-auditor, analyst и judge)"
     }
   ]
 }

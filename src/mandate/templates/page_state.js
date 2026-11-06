@@ -22,9 +22,12 @@ const replyIn = (answer, verdict) => answer && verdict?.reply?.round === answer.
 const PIN_REASON = reason => reason.kind === 'rejected' ? 'прежняя подпись: не про это'
   : reason.kind === 'changed' ? `тесты изменились после подписи ${stateDayMonth(reason.at)}` : 'первый раз';
 
+const JUDGE_WORDS = { protects: 'защищает', does_not_protect: 'не защищает', unsure: 'не уверен', stale: 'устарел' };
+
 function unsignedReason(item, source) {
   const proof = source.evidence_of;
-  if (proof && !proof.enough) return proof.found === false ? 'тест не найден' : !proof.red ? 'нет красного прогона' : proof.mutation === 'survived' ? 'мутация выжила' : 'нет мутации';
+  if (proof && !proof.enough) return proof.found === false ? 'тест не найден' : !proof.red ? 'нет красного прогона' : proof.mutation === 'survived' ? 'мутация выжила'
+    : proof.judge ? `судья: ${JUDGE_WORDS[proof.judge] || proof.judge}` : 'нет мутации';
   if (source.pin_reason) return PIN_REASON(source.pin_reason);
   if (item.kind === 'decision' && item.decision?.options) return 'ждёт выбора';
   return '';
@@ -65,4 +68,4 @@ function itemState(item, verdict, rounds, context = {}) {
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
 
-if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isOpen, unsentIn, OPEN_STATUSES };
+if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isOpen, unsentIn, OPEN_STATUSES, JUDGE_WORDS };

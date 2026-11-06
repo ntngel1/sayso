@@ -115,6 +115,14 @@ class StatusTests(unittest.TestCase):
         self.assertEqual((facts["phase"], facts["gate"]["verdict"]), ("ready", "pass"))
         self.assertEqual(facts["next"], "готово к `mandate archive`")
 
+    def test_test_signature_by_judge_is_counted_apart(self):
+        self.sign()
+        self.write("pins.yaml", [{**PIN, "chosen_via": "evidence", "judge": True}])
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertEqual((facts["pins"]["signed"], facts["pins"]["judged"]), (1, 1))
+
     def test_pack_behind_worktree_head_asks_for_rebuild(self):
         self.sign()
         self.write("pins.yaml", [PIN])

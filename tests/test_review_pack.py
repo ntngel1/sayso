@@ -651,6 +651,19 @@ class WatchTests(unittest.TestCase):
 
         self.assertEqual(len(self.calls), 1)
 
+    def test_pack_is_rebuilt_when_its_judge_file_changes(self):
+        judge = Path(self.tmp.name) / "judge.yaml"
+        judge.write_text("[]\n")
+        saved = yaml.safe_load((self.inputs / "pack.yaml").read_text())
+        (self.inputs / "pack.yaml").write_text(yaml.safe_dump({**saved, "judge": str(judge)}))
+        seen = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+            os.utime(judge, (judge.stat().st_atime, judge.stat().st_mtime + 10))
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+
+        self.assertEqual(len(self.calls), 1)
+
     def test_failed_rebuild_is_remembered_for_the_page_until_next_success(self):
         failing = lambda args, **kwargs: subprocess.CompletedProcess(args, 1, "", "Страница не собрана: исправь пакет\n")
         base = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()

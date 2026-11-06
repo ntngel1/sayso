@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: drafter-guard-per-touches
+context:
+  scaffold_script: scaffold.sh

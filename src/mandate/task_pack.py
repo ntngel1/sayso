@@ -30,6 +30,7 @@ PACK_ARGS = "pack.yaml"
 ITEM_ID = re.compile(r"\b[SDA]-\d+-R?\d+\b")
 KIND_MARKS = {"changed": "меняет текущее", "guard": "не ломаем"}
 ASSUMPTION_WORDS = {"confirmed": "подтверждено", "contradicted": "опровергнуто", "unverified": "не проверено"}
+JUDGE_VERDICTS = ("protects", "does_not_protect", "unsure")
 
 
 def read_yaml(path):
@@ -235,16 +236,44 @@ def mutation_result(results, mutation):
             or results.get((rewritten.get("file"), rewritten.get("old"), rewritten.get("new"))) or {})
 
 
-def pin_evidence(record, risk, results, tests):
+def judge_items(path):
+    """Вердикты судьи из judge.yaml: {(сценарий, модуль, сьют, имя): запись}."""
+    return {(entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values()): entry for entry in read_yaml(Path(path))}
+
+
+def judge_verdict(scenario_id, tests, judged):
+    """Судья по тестам сценария: `protects`, только если защищает каждый тест по его текущему телу; иначе первый
+    вердикт хуже. Тест без вердикта при других оценённых — `unsure`. Ни одного вердикта — None."""
+    entries = [judged.get((scenario_id, *pin_pack.test_key(test).values())) for test in tests]
+    if not any(entries):
+        return None
+    verdicts = []
+    for test, entry in zip(tests, entries):
+        if entry is None:
+            verdicts.append(("unsure", f"судья не оценил {test['name']}"))
+        elif entry.get("body_hash") != test.get("body_hash"):
+            verdicts.append(("stale", ""))
+        else:
+            verdicts.append((entry.get("verdict") if entry.get("verdict") in JUDGE_VERDICTS else "unsure", approvals.flat(entry.get("why"))))
+    worse = [verdict for verdict in verdicts if verdict[0] != "protects"]
+    if worse:
+        return {"judge": worse[0][0], "judge_why": worse[0][1]}
+    return {"judge": "protects", "judge_why": "; ".join(why for _, why in verdicts if why)}
+
+
+def pin_evidence(record, risk, results, tests, judged=None):
     """Доказательства теста: красный прогон из журнала и судьба его мутаций; хватает — подпись по доказательствам.
     Мутацию, которую исполнитель прогнал вручную (`verified: true`) и которой нет в результатах, считаем пойманной.
-    Тело каждого теста должно найтись в worktree: подписывать нечего, если его нет."""
+    Тело каждого теста должно найтись в worktree: подписывать нечего, если его нет. У `high` без мутации в журнале её
+    место занимает судья — улика слабее мутации, поэтому не подменяет и мутацию, которую ещё не прогнали."""
     statuses = [mutation_result(results, mutation).get("status") or ("killed" if mutation.get("verified") else None)
                 for mutation in record["mutations"]]
     mutation = "survived" if "survived" in statuses else "killed" if "killed" in statuses else "none"
     red = any(red.get("how") for red in record["reds"])
     found = bool(tests) and all(test["found"] for test in tests)
-    return {"red": red, "mutation": mutation, "found": found, "enough": found and red and (mutation == "killed" or risk != "high")}
+    judge = judge_verdict(record["scenario"], tests, judged or {}) if risk == "high" and not record["mutations"] else None
+    proven = mutation == "killed" or risk != "high" or (judge or {}).get("judge") == "protects"
+    return {"red": red, "mutation": mutation, "found": found, "enough": found and red and proven, **(judge or {})}
 
 
 def documented_only(record):
@@ -252,8 +281,8 @@ def documented_only(record):
     return not record["tests"] and (any(red.get("how") == "docs" for red in record["reds"]) or bool(record["notes"]))
 
 
-def pin_items(spec, journal, locate, flow_by_scenario, pinned, signed=None, results=None, extra_prefixes=()):
-    """`signed` — подписи approvals.yaml: дата подписи сценария показывается на карточке его теста."""
+def pin_items(spec, journal, locate, flow_by_scenario, pinned, signed=None, results=None, extra_prefixes=(), judged=None):
+    """`signed` — подписи approvals.yaml: дата подписи сценария показывается на карточке его теста; `judged` — вердикты судьи."""
     scenarios = {item["id"]: item for item in spec["scenario"]}
     items = []
     for record in pin_pack.merge_journal(journal):
@@ -274,7 +303,7 @@ def pin_items(spec, journal, locate, flow_by_scenario, pinned, signed=None, resu
             items.append({**claim, "evidence": {"level": "none", "refs": []}, "section": "signed", "queue": False, "readonly": True, "docs": True,
                           "signed": f"проверяется документом: {'; '.join(record['notes']) or 'docs'}"})
             continue
-        items.append({**claim, **pin_status(claim, pinned), "evidence_of": pin_evidence(record, scenario.get("risk"), results or {}, tests)})
+        items.append({**claim, **pin_status(claim, pinned), "evidence_of": pin_evidence(record, scenario.get("risk"), results or {}, tests, judged)})
     return items
 
 
@@ -440,7 +469,7 @@ def product_items(spec, signed, records):
 
 
 def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, experiment=None, history=None, verify=None, mutations=None, extra_prefixes=(),
-            weakened=None):
+            weakened=None, judged=None):
     """`history(kind, id, hash)` — подписанный текст пункта из истории спеки для карточки переподписи."""
     files = draft_pack.convert(spec, head)
     flow_by_scenario = {claim["id"]: claim["flow"] for claim in files["claims.json"]["items"]}
@@ -454,7 +483,7 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
             text = history(kind, item["id"], signed[item["id"]]["hash"]) if history and item["section"] == "resign" else None
             if text:
                 item["signed_edit"] = draft_pack.edit_summary(kind, text, raw[item["id"]])
-    tests = pin_items(spec, journal, locate, flow_by_scenario, pinned, signed, mutations, extra_prefixes)
+    tests = pin_items(spec, journal, locate, flow_by_scenario, pinned, signed, mutations, extra_prefixes, judged)
     if lock and lock["tests_locked"]:
         tests = [{**item, "queue": False, "locked": True} if not item.get("readonly") else item for item in tests]
     if slots:
@@ -524,6 +553,7 @@ def saved_args(args, head):
     return {"spec": str(Path(args.spec).resolve()), "journal": str(Path(args.journal).resolve()), "repo": str(Path(args.repo).resolve()),
             "repo_extra": ",".join(f"{prefix}={extra_text(Path(path).resolve(), sha)}" for prefix, (path, sha) in repo_extras(args.repo_extra).items()),
             "mutations": resolved_list(args.mutations), "weakening": str(Path(args.weakening).resolve()) if args.weakening else "",
+            "judge": str(Path(args.judge).resolve()) if args.judge else "",
             "verify": str(Path(args.verify).resolve()) if args.verify else "", "rework_done": args.rework_done,
             "title": args.title, "subtitle": args.subtitle, "out": str(Path(args.out).resolve()),
             "config": str(Path(args.config).resolve()) if args.config else "", "head": head}
@@ -541,6 +571,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--repo-extra", default="", help="соседние worktree: префикс=путь[@sha] через запятую; префикс — первый сегмент module до «/» и ссылок на код; @sha — коммит, по которому проверяются ссылки")
     parser.add_argument("--mutations", help="результаты мутаций: mutations.json или каталоги с ними через запятую — доказательства для подписи тестов")
     parser.add_argument("--weakening", help="weakening.json от mandate weakening: ослабленные тесты — группой «Что ослабло» во вкладку «Тесты»")
+    parser.add_argument("--judge", help="judge.yaml судьи: у high-теста без мутации вердикт «защищает» по текущему телу заменяет пойманную мутацию")
     parser.add_argument("--verify", help="каталог пакета Verify с compare.yaml: остаток сверки — во вкладку «Проверка»")
     parser.add_argument("--slots", help="эксперимент: slots.yaml — dimensions и значения слотов по сценариям для шапки pin-карточки")
     parser.add_argument("--experiment", help="эксперимент читаемости slots:N — тесты по потокам, первые N high-тестов очереди — вариант B")
@@ -576,7 +607,7 @@ def main(argv=None, prog=None):
                              lambda kind, item_id, signed_hash: signed_version(root, spec_dir, kind, item_id, signed_hash),
                              verify_items(args.verify, spec) if args.verify and (Path(args.verify) / "compare.yaml").exists() else None,
                              mutation_items(args.mutations) if args.mutations else None, tuple(extras),
-                             weakening_items(args.weakening) if args.weakening else None)
+                             weakening_items(args.weakening) if args.weakening else None, judge_items(args.judge) if args.judge else None)
     out = Path(args.out)
     for name, data in files.items():
         rounds.write_json(out / name, data)
@@ -607,7 +638,8 @@ def main(argv=None, prog=None):
     pins_queued = [item for item in items if "pin" in item and not item.get("readonly") and item["section"] == "tests"]
     if pins_queued:
         enough = sum(1 for item in pins_queued if item["evidence_of"]["enough"])
-        print(f"Тесты к подписи: по доказательствам {enough}, глазами {len(pins_queued) - enough}")
+        judged = sum(1 for item in pins_queued if item["evidence_of"]["enough"] and item["evidence_of"].get("judge") == "protects")
+        print(f"Тесты к подписи: по доказательствам {enough}{f' (из них по судье {judged})' if judged else ''}, глазами {len(pins_queued) - enough}")
     weakened = [item for item in items if "weakening" in item]
     if weakened:
         print(f"Что ослабло: файлов {len(weakened)}")

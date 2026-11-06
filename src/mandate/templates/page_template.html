@@ -736,7 +736,8 @@ function evidenceHtml(e) {
   const proof = sourceOf(e).evidence_of;
   if (!proof) return '';
   const red = (e.claim.pin.reds || []).find(r => r.how)?.how;
-  return `<p class="c-desc proof ${proof.enough ? 'enough' : ''}">красный прогон: ${esc(red || 'нет')} · мутация: ${esc(MUTATION_WORDS[proof.mutation] || proof.mutation)}${proof.enough ? ' · достаточно для подписи' : ''}</p>`;
+  const judge = proof.judge ? ` · судья: ${esc(JUDGE_WORDS[proof.judge] || proof.judge)}${proof.judge_why && proof.judge !== 'stale' ? ' — ' + esc(proof.judge_why) : ''}` : '';
+  return `<p class="c-desc proof ${proof.enough ? 'enough' : ''}">красный прогон: ${esc(red || 'нет')} · мутация: ${esc(MUTATION_WORDS[proof.mutation] || proof.mutation)}${judge}${proof.enough ? ' · достаточно для подписи' : ''}</p>`;
 }
 function taskFilters() {
   const count = view => view === 'queue' ? entries.filter(inQueue).length : entries.filter(e => listed(e, view)).length;

@@ -8,8 +8,8 @@ import yaml
 
 from mandate import page, pins, task_pack
 
-OPTIONAL = (("repo_extra", "--repo-extra"), ("mutations", "--mutations"), ("weakening", "--weakening"), ("verify", "--verify"),
-            ("rework_done", "--rework-done"), ("config", "--config"))
+OPTIONAL = (("repo_extra", "--repo-extra"), ("mutations", "--mutations"), ("weakening", "--weakening"), ("judge", "--judge"),
+            ("verify", "--verify"), ("rework_done", "--rework-done"), ("config", "--config"))
 
 
 def load(pack):
