@@ -190,6 +190,26 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn("outside_touches", facts)
         self.assertEqual(facts["next"], "готово к `mandate archive`")
 
+    def test_light_mode_is_in_facts_and_first_line(self):
+        self.write("change.yaml", {"task": "KO-1", "mode": "light"})
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertEqual(facts["mode"], "light")
+        self.assertEqual(status.report(facts).splitlines()[0], "KO-1 · light · intake")
+
+    def test_abandoned_change_has_its_phase_line_and_next_step_and_pack_is_not_behind(self):
+        self.write("change.yaml", {"task": "KO-1", "abandoned": {"at": "2026-11-06", "by": "kirill", "reason": "задача закрыта продуктом"}})
+        pack = self.make_pack()
+        (self.root / "a.txt").write_text("b\n")
+        self.commit()
+
+        facts = self.status("--pack", str(pack))
+
+        self.assertEqual((facts["phase"], facts["next"]), ("abandoned", "удали папку изменения или сними abandoned"))
+        self.assertEqual((facts["gate"]["verdict"], facts["pack"]["behind"], facts["pack"]["stale_items"]), ("pass", False, []))
+        self.assertEqual(status.report(facts).splitlines()[:2], ["KO-1 · full · abandoned", "Брошено 2026-11-06, kirill: задача закрыта продуктом"])
+
     def test_validate_check_json_gives_errors_and_warnings(self):
         inputs = self.root / "empty"
         inputs.mkdir()

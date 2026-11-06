@@ -201,6 +201,10 @@ def main(argv=None, prog=None):
     if spec_dir.parent.name != "changes":
         print(f"{spec_dir}: ожидается spec/changes/<задача>", file=sys.stderr)
         return 1
+    mark = approvals.abandoned(approvals.load_draft(spec_dir)["change"])
+    if mark:
+        print(f"Архивировать нельзя, изменение брошено {mark['at']}, {mark['by']}: {mark['reason']}")
+        return 1
     root = spec_dir.parent.parent
     amendments = dict(part.split("=", 1) for part in args.amendment_capability)
     targets, dropped, debt = plan(spec_dir, args.capability, amendments)

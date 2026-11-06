@@ -103,6 +103,18 @@ class ArchiveTests(ArchiveFixture):
             self.assertIn(f"Не архивируется: {line}", self.output)
         self.assertFalse(self.spec.exists())
 
+    def test_abandoned_change_is_not_archived_even_dry_run(self):
+        self.sign_all()
+        change = self.spec / "change.yaml"
+        data = yaml.safe_load(change.read_text()) if change.exists() else {}
+        change.write_text(yaml.safe_dump({**data, "abandoned": {"at": "2026-11-06", "by": "kirill", "reason": "закрыта продуктом"}}, allow_unicode=True))
+
+        code = self.run_archive("--dry-run")
+
+        self.assertEqual(code, 1)
+        self.assertEqual(self.output, "Архивировать нельзя, изменение брошено 2026-11-06, kirill: закрыта продуктом\n")
+        self.assertTrue(self.spec.exists())
+
     def test_matrix_candidates_of_both_formats_merge_by_dimension_and_get_mandatory_dimensions(self):
         self.sign_all()
 

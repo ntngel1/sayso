@@ -342,5 +342,66 @@ class DraftReplacesTests(DraftCheckFixture):
         self.assertEqual(errors, [])
         self.assertIn("scenarios.yaml:S-7-4: replaces: каталога spec/ над черновиком нет, S-6-1 не проверить", warnings)
 
+LIGHT = {**CHANGE, "mode": "light", "facts": {"forks": 0, "irreversible": "no", "footprint": 4}}
+LIGHT_SCENARIOS = [{key: value for key, value in item.items() if key not in ("decisions", "requires")} | {"risk": "medium"} for item in SCENARIOS]
+
+
+class DraftModeTests(DraftCheckFixture):
+
+    def write_light(self, change=LIGHT, scenarios=LIGHT_SCENARIOS, decisions=()):
+        (self.draft / "assumptions.yaml").unlink()
+        self.write(change=change, scenarios=scenarios, decisions=list(decisions))
+
+    def test_clean_light_draft_without_assumptions_file_passes(self):
+        self.write_light()
+
+        report = self.check()
+
+        self.assertEqual((report.errors, report.warnings), ([], []))
+
+    def test_light_draft_with_fork_is_an_error(self):
+        self.write_light(decisions=edited(DECISIONS, "D-7-1", scenarios=[], assumptions=[]))
+
+        self.assertIn("change.yaml: mode: light, а в decisions.yaml развилки: D-7-1", self.check().errors)
+
+    def test_light_draft_with_high_scenario_is_an_error(self):
+        self.write_light(scenarios=edited(LIGHT_SCENARIOS, "S-7-2", risk="high"))
+
+        self.assertEqual(self.check().errors, ["change.yaml: mode: light, а сценарии risk: high: S-7-2"])
+
+    def test_light_draft_without_facts_is_an_error(self):
+        self.write_light(change={**CHANGE, "mode": "light"})
+
+        self.assertEqual(self.check().errors, ["change.yaml: mode: light без facts: forks, irreversible, footprint"])
+
+    def test_light_draft_with_irreversible_step_is_an_error(self):
+        self.write_light(change={**LIGHT, "facts": {**LIGHT["facts"], "irreversible": "фискализация"}})
+
+        self.assertEqual(self.check().errors, ["change.yaml: facts.irreversible: 'фискализация'; light — только без необратимых шагов, no"])
+
+    def test_light_facts_forks_not_matching_decisions_is_an_error(self):
+        self.write_light(change={**LIGHT, "facts": {**LIGHT["facts"], "forks": 2}})
+
+        self.assertEqual(self.check().errors, ["change.yaml: facts.forks: 2, а развилок в decisions.yaml 0"])
+
+    def test_light_footprint_over_ten_files_is_a_warning(self):
+        self.write_light(change={**LIGHT, "facts": {**LIGHT["facts"], "footprint": 11}})
+
+        report = self.check()
+
+        self.assertEqual(report.errors, [])
+        self.assertEqual(report.warnings, ["change.yaml: facts.footprint: 11 файлов, для light больше 10: точно не full?"])
+
+    def test_unknown_mode_is_an_error(self):
+        self.write(change={**CHANGE, "mode": "quick"})
+
+        self.assertEqual(self.check().errors, ["change.yaml: режим 'quick', допустимо: full, light"])
+
+    def test_abandoned_without_reason_is_an_error(self):
+        self.write(change={**CHANGE, "abandoned": {"at": "2026-11-06", "by": "kirill"}})
+
+        self.assertEqual(self.check().errors, ["change.yaml: abandoned без reason: почему брошено?"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -55,14 +55,15 @@ def pin_facts(draft, signed, states, pinned):
             "stale_ids": stale, "missing_ids": missing}
 
 
-def pack_facts(pack, saved):
+def pack_facts(pack, saved, abandoned=False):
+    """У брошенного изменения «отстал» и устаревшие пункты не считаются: Stop-хук не должен требовать пересборки."""
     meta = rounds.read_complete_json(pack / "pack.json") or {}
     head = meta.get("head") or ""
     repo = saved.get("repo") or ""
     worktree_head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     facts = {"path": str(pack), "repo": repo, "head": head, "worktree_head": worktree_head,
-             "behind": bool(head) and not worktree_head.startswith(head),
-             "stale_items": [item["id"] for item in validate.stale_items(repo, pack, head)] if head else [],
+             "behind": not abandoned and bool(head) and not worktree_head.startswith(head),
+             "stale_items": [item["id"] for item in validate.stale_items(repo, pack, head)] if head and not abandoned else [],
              "open_rounds": [item["round"] for item in rounds.open_rounds(pack)],
              "unread_answers": serve.pack_summary(pack.name, pack)["answers"]}
     if saved.get("mutations"):
@@ -85,6 +86,8 @@ def outside_touches(change, saved):
 
 
 def phase(facts, signed, implementing):
+    if facts.get("abandoned"):
+        return "abandoned"
     blocking = any(fork["blocking"] for fork in facts["forks"])
     if not signed:
         return "intake"
@@ -101,6 +104,8 @@ def next_step(facts):
     pack = facts.get("pack") or {}
     blocking = [fork["id"] for fork in facts["forks"] if fork["blocking"]]
     unpinned = facts["pins"]["missing_ids"] + facts["pins"]["stale_ids"]
+    if facts.get("abandoned"):
+        return "удали папку изменения или сними abandoned"
     if pack.get("behind"):
         return f"пересобери: `mandate rebuild {pack['path']}`"
     if pack.get("stale_items"):
@@ -128,12 +133,15 @@ def status(spec_dir, pack=None, saved=None):
     pinned = gate.read_list(spec_dir / pins.PINS_FILE)
     rework_done = {item.strip() for item in (saved.get("rework_done") or "").split(",") if item.strip()}
     lock = task_pack.test_lock(draft, signed, rework_done)
-    result = gate.verdict(gate.debt(spec_dir, mutations=saved.get("mutations") or None), gate.load_waivers(spec_dir / gate.WAIVERS_FILE))
-    facts = {"spec": str(spec_dir), "task": draft["change"].get("task") or spec_dir.name,
+    mark = approvals.abandoned(draft["change"])
+    result = gate.ABANDONED if mark else gate.verdict(gate.debt(spec_dir, mutations=saved.get("mutations") or None),
+                                                      gate.load_waivers(spec_dir / gate.WAIVERS_FILE))
+    facts = {"spec": str(spec_dir), "task": draft["change"].get("task") or spec_dir.name, "mode": draft["change"].get("mode") or "full",
+             **({"abandoned": mark} if mark else {}),
              "counts": spec_facts(draft, signed, states), "forks": open_forks(draft, signed),
              "reworks": lock["open_reworks"], "tests_locked": lock["tests_locked"],
              "provisional": provisional(draft, signed, spec_dir), "pins": pin_facts(draft, signed, states, pinned),
-             **({"pack": pack_facts(pack, saved)} if pack else {}),
+             **({"pack": pack_facts(pack, saved, bool(mark))} if pack else {}),
              "gate": {"verdict": result["verdict"], "total": result["total"], "debt": result["debt"]}}
     facts.update(outside_touches(draft["change"], saved))
     implementing = (spec_dir / pins.PINS_FILE).exists() or bool(saved.get("journal") and Path(saved["journal"]).exists())
@@ -143,7 +151,8 @@ def status(spec_dir, pack=None, saved=None):
 def report(facts):
     counts, pinned, pack = facts["counts"], facts["pins"], facts.get("pack")
     scenarios, decisions, assumptions = counts["scenarios"], counts["decisions"], counts["assumptions"]
-    lines = [f"{facts['task']} · {facts['phase']}", f"Спека: {facts['spec']}",
+    lines = [f"{facts['task']} · {facts['mode']} · {facts['phase']}",
+             *([approvals.abandoned_text(facts["abandoned"])] if facts.get("abandoned") else []), f"Спека: {facts['spec']}",
              f"Сценарии: {scenarios['total']}, подписано {scenarios['signed']}, без подписи {scenarios['unsigned']}, guard {scenarios['guard']}",
              f"Развилки: {decisions['total']}, подписано {decisions['signed']}, открыто {decisions['open']}",
              f"Допущения: {assumptions['total']}, high без подтверждения {assumptions['high_unconfirmed']}"]

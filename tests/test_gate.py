@@ -59,6 +59,17 @@ class GateTests(unittest.TestCase):
 
         self.assertEqual((code, result["verdict"], result["total"]), (0, "pass", 0))
 
+    def test_abandoned_change_passes_without_debt(self):
+        self.signed = {}
+        self.write("change.yaml", {"task": "KO-1", "abandoned": {"at": "2026-11-06", "by": "kirill", "reason": "закрыта продуктом"}})
+
+        code, result = self.run_gate()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            gate.main(["--spec", str(self.spec)])
+
+        self.assertEqual((code, result["verdict"], result["total"], result["abandoned"]), (0, "pass", 0, True))
+        self.assertTrue(out.getvalue().startswith("Брошено 2026-11-06, kirill: закрыта продуктом — долга нет\n"))
+
     def test_decision_signed_for_previous_text_is_an_open_fork(self):
         self.signed["D-1-1"]["hash"] = approvals.item_hash("decision", DECISIONS[0])
         self.draft["decision"][0]["question"] = "что отвечать клиенту"

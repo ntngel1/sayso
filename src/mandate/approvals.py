@@ -137,6 +137,16 @@ def load_draft(draft):
     return loaded
 
 
+def abandoned(change):
+    """Отметка «брошено» из change.yaml строками: дату YAML читает как date, а она идёт в JSON."""
+    mark = change.get("abandoned")
+    return {key: flat(mark.get(key)) for key in ("at", "by", "reason")} if isinstance(mark, dict) else None
+
+
+def abandoned_text(mark):
+    return f"Брошено {mark['at']}, {mark['by']}: {mark['reason']}"
+
+
 def capability_scenarios(draft):
     """Сценарии всех capability по id — для `replaces`. Черновик лежит в spec/changes/<задача>, корень spec/ на два уровня
     выше; None — черновик не там и проверить замещаемый нельзя."""

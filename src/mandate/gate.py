@@ -12,6 +12,7 @@ from mandate.mutations import stop_process
 
 WAIVERS_FILE = "waivers.yaml"
 VERIFY_TIMEOUT = 60
+ABANDONED = {"verdict": "pass", "total": 0, "debt": {}, "waived": [], "abandoned": True}
 CATEGORIES = {
     "forks": "Развилки без действующей подписи",
     "unsigned": "Сценарии без действующей подписи",
@@ -202,6 +203,17 @@ def report(result):
     return "\n".join(lines)
 
 
+def assess(spec_dir, args):
+    checks = verify(load_spec(spec_dir), verify_dir(spec_dir)) if args.verify else None
+    failed = {check["id"] for check in checks or [] if not check["ok"]}
+    result = verdict(debt(spec_dir, args.compare, args.mutations, failed), load_waivers(spec_dir / WAIVERS_FILE))
+    if checks is not None:
+        result["verified"] = checks
+    if args.mutations:
+        result["triaged"] = triaged(args.mutations)
+    return result
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Долг решений изменения и вердикт pass | concerns | fail для хука, pre-commit и CI")
     parser.add_argument("--spec", required=True, help="каталог спеки изменения spec/changes/KO-<n>; waiver — в waivers.yaml рядом с approvals.yaml")
@@ -214,13 +226,8 @@ def main(argv=None, prog=None):
     args = parser.parse_args(argv)
     spec_dir = Path(args.spec)
     try:
-        checks = verify(load_spec(spec_dir), verify_dir(spec_dir)) if args.verify else None
-        failed = {check["id"] for check in checks or [] if not check["ok"]}
-        result = verdict(debt(spec_dir, args.compare, args.mutations, failed), load_waivers(spec_dir / WAIVERS_FILE))
-        if checks is not None:
-            result["verified"] = checks
-        if args.mutations:
-            result["triaged"] = triaged(args.mutations)
+        mark = approvals.abandoned(load_spec(spec_dir)["change"])
+        result = dict(ABANDONED) if mark else assess(spec_dir, args)
     except (OSError, ValueError, yaml.YAMLError) as error:
         print(f"gate: {error}", file=sys.stderr)
         return 2
@@ -228,7 +235,7 @@ def main(argv=None, prog=None):
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text + "\n")
-    print(text if args.json else report(result))
+    print(text if args.json else f"{approvals.abandoned_text(mark)} — долга нет\n{report(result)}" if mark else report(result))
     failing = ("fail", "concerns") if args.fail_on == "concerns" else ("fail",)
     return 1 if result["verdict"] in failing else 0
 

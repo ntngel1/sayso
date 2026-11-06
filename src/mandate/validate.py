@@ -390,6 +390,9 @@ VAGUE_WORDS = ("быстро", "корректно", "правильно", "ка
 VAGUE = re.compile(r"(?<!\w)(" + "|".join(re.escape(word) for word in VAGUE_WORDS) + r")\w*", re.IGNORECASE)
 TASK_ID = re.compile(r"^[SDA]-(\d+)-")
 MATRIX_FILE = "matrix-candidate.yaml"
+MODES = {"full", "light"}
+LIGHT_FACTS = ("forks", "irreversible", "footprint")
+LIGHT_FOOTPRINT = 10
 
 
 def norm(value):
@@ -523,6 +526,36 @@ def draft_scenario_set(report, scenarios, change):
                                                                    "а then другой; разведи их exclusive_with или requires")
 
 
+def draft_mode(report, draft):
+    change = draft["change"]
+    check_enum(report, "change.yaml", change, "mode", MODES, "режим")
+    if change.get("mode") != "light":
+        return
+    forks = [decision.get("id") for decision in draft["decision"] if decision.get("kind") != "rule"]
+    high = [scenario.get("id") for scenario in draft["scenario"] if scenario.get("risk") == "high"]
+    if forks:
+        report.error("change.yaml", f"mode: light, а в decisions.yaml развилки: {', '.join(forks)}")
+    if high:
+        report.error("change.yaml", f"mode: light, а сценарии risk: high: {', '.join(high)}")
+    facts = change.get("facts")
+    missing = [key for key in LIGHT_FACTS if key not in facts] if isinstance(facts, dict) else LIGHT_FACTS
+    if missing:
+        report.error("change.yaml", f"mode: light без facts: {', '.join(missing)}")
+        return
+    if facts["irreversible"] not in (False, "no"):
+        report.error("change.yaml", f"facts.irreversible: {facts['irreversible']!r}; light — только без необратимых шагов, no")
+    if facts["forks"] != len(forks):
+        report.error("change.yaml", f"facts.forks: {facts['forks']}, а развилок в decisions.yaml {len(forks)}")
+    if isinstance(facts["footprint"], int) and facts["footprint"] > LIGHT_FOOTPRINT:
+        report.warn("change.yaml", f"facts.footprint: {facts['footprint']} файлов, для light больше {LIGHT_FOOTPRINT}: точно не full?")
+
+
+def draft_abandoned(report, change):
+    mark = change.get("abandoned")
+    if "abandoned" in change and not (isinstance(mark, dict) and approvals.flat(mark.get("reason"))):
+        report.error("change.yaml", "abandoned без reason: почему брошено?")
+
+
 def draft_matrix(report, data, ids):
     if not isinstance(data, dict):
         report.error(MATRIX_FILE, "ожидается словарь с dimensions и cells")
@@ -570,6 +603,8 @@ def check_draft(spec_dir):
     for assumption in draft["assumption"]:
         draft_assumption(report, assumption)
     draft_scenario_set(report, draft["scenario"], draft["change"])
+    draft_mode(report, draft)
+    draft_abandoned(report, draft["change"])
     if matrix is not None:
         draft_matrix(report, matrix, ids)
     return report
