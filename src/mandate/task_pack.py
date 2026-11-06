@@ -1,5 +1,4 @@
 import argparse
-from difflib import SequenceMatcher
 import json
 from pathlib import Path
 import re
@@ -28,12 +27,6 @@ PACK_ARGS = "pack.yaml"
 ITEM_ID = re.compile(r"\b[SDA]-\d+-R?\d+\b")
 KIND_MARKS = {"changed": "меняет текущее", "guard": "не ломаем"}
 ASSUMPTION_WORDS = {"confirmed": "подтверждено", "contradicted": "опровергнуто", "unverified": "не проверено"}
-SMALL_EDIT_SHARE = 1 / 3
-THEN_KEPT_SHARE = 1 / 2
-DIFF_CONTEXT = 5
-EDIT_FIELDS = {"scenario": [("title", "Название"), ("given", "Дано"), ("when", "Когда"), ("then", "Тогда")],
-               "decision": [("title", "Название"), ("question", "Вопрос"), ("options", "Варианты")],
-               "assumption": [("title", "Название"), ("assumption", "Допущение")]}
 
 
 def read_yaml(path):
@@ -43,13 +36,6 @@ def read_yaml(path):
 def signed_text(entry):
     text = f"{draft_pack.signature_text(entry)}, {entry.get('by')} {entry.get('at')}"
     return f"{text}; предварительно, вопрос продукту: {approvals.flat(entry.get('question'))}" if entry.get("provisional") else text
-
-
-def field_text(item, key):
-    if key == "options":
-        return " ".join(f"{option.get('id')}: {approvals.flat(option.get('text'))} — {approvals.flat(option.get('consequence'))};"
-                        for option in item.get("options") or [])
-    return approvals.flat(item.get(key))
 
 
 def signed_version(root, spec_dir, kind, item_id, signed_hash):
@@ -64,43 +50,8 @@ def signed_version(root, spec_dir, kind, item_id, signed_hash):
         shown = git("show", f"{sha}:{path}")
         old = next((item for item in (yaml.safe_load(shown.stdout) or [] if shown.returncode == 0 else []) if item.get("id") == item_id), None)
         if old and approvals.item_hash(kind, old) == signed_hash:
-            return {key: field_text(old, key) for key, _ in EDIT_FIELDS[kind]}
+            return {key: draft_pack.field_text(old, key) for key, _ in draft_pack.EDIT_FIELDS[kind]}
     return None
-
-
-def word_ops(old, new):
-    """Дифф по словам: `[["=", текст] | ["-", текст] | ["+", текст]]`, длинные общие куски свёрнуты до ±5 слов."""
-    a, b = old.split(), new.split()
-    opcodes = SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes()
-    ops = []
-    for number, (tag, i1, i2, j1, j2) in enumerate(opcodes):
-        if tag == "equal":
-            words = a[i1:i2]
-            head = words[:DIFF_CONTEXT] if number else []
-            tail = words[-DIFF_CONTEXT:] if number < len(opcodes) - 1 else []
-            if len(words) > len(head) + len(tail) + 2:
-                words = [*head, "…", *tail]
-            ops.append(["=", " ".join(words)])
-            continue
-        ops += [["-", " ".join(a[i1:i2])]] if i2 > i1 else []
-        ops += [["+", " ".join(b[j1:j2])]] if j2 > j1 else []
-    return ops
-
-
-def edit_summary(kind, signed, current):
-    """Мелкая правка — изменено не больше трети слов по всем полям, а «Тогда» у сценария не переписано целиком."""
-    fields, changed, total = [], 0, 0
-    for key, label in EDIT_FIELDS[kind]:
-        old, new = signed.get(key, ""), field_text(current, key)
-        matcher = SequenceMatcher(a=old.split(), b=new.split(), autojunk=False)
-        kept = sum(block.size for block in matcher.get_matching_blocks())
-        changed += len(old.split()) + len(new.split()) - 2 * kept
-        total += len(old.split()) + len(new.split())
-        if key == "then" and old != new and kept <= THEN_KEPT_SHARE * max(len(old.split()), len(new.split())):
-            total = -1
-        fields.append({"key": key, "label": label, "ops": word_ops(old, new) if old != new else None, "signed": old})
-    small = total > 0 and changed <= SMALL_EDIT_SHARE * total
-    return {"small": small, "fields": fields}
 
 
 def related_ids(spec, claims):
@@ -483,7 +434,7 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
                 item["group"] = True
             text = history(kind, item["id"], signed[item["id"]]["hash"]) if history and item["section"] == "resign" else None
             if text:
-                item["signed_edit"] = edit_summary(kind, text, raw[item["id"]])
+                item["signed_edit"] = draft_pack.edit_summary(kind, text, raw[item["id"]])
     tests = pin_items(spec, journal, locate, flow_by_scenario, pinned, signed, mutations, extra_prefixes)
     if lock and lock["tests_locked"]:
         tests = [{**item, "queue": False, "locked": True} if not item.get("readonly") else item for item in tests]
@@ -583,6 +534,7 @@ def main(argv=None, prog=None):
     spec_dir = Path(args.spec)
     spec = approvals.load_draft(spec_dir)
     spec["groups"] = draft_pack.section_groups(spec_dir / "scenarios.yaml")
+    spec["capability_scenarios"] = approvals.capability_scenarios(spec_dir)
     signed = {entry.get("id"): entry for entry in read_yaml(spec_dir / "approvals.yaml")}
     pinned = {(entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values()): entry for entry in read_yaml(spec_dir / pins.PINS_FILE)}
     lock = test_lock(spec, signed, {item.strip() for item in args.rework_done.split(",") if item.strip()})

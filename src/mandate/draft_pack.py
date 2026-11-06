@@ -1,4 +1,5 @@
 import argparse
+from difflib import SequenceMatcher
 import json
 from pathlib import Path
 import re
@@ -17,6 +18,12 @@ GROUP_COMMENT = re.compile(r"^#\s*-*\s*(.*?)\s*-*\s*$")
 ITEM_ID = re.compile(r"^-\s+id:\s*(\S+)")
 TITLE_LIMIT = 60
 VERDICT_WORDS = {"approved": "верно", "rejected": "ошибка"}
+SMALL_EDIT_SHARE = 1 / 3
+THEN_KEPT_SHARE = 1 / 2
+DIFF_CONTEXT = 5
+EDIT_FIELDS = {"scenario": [("title", "Название"), ("given", "Дано"), ("when", "Когда"), ("then", "Тогда")],
+               "decision": [("title", "Название"), ("question", "Вопрос"), ("options", "Варианты")],
+               "assumption": [("title", "Название"), ("assumption", "Допущение")]}
 
 
 def code_refs(value):
@@ -123,6 +130,57 @@ def scenario_facts(scenario, by_id, negatives):
     return [{"label": label, "text": text, **({"refs": refs} if refs else {})} for label, text, refs in rows if text]
 
 
+def field_text(item, key):
+    if key == "options":
+        return " ".join(f"{option.get('id')}: {approvals.flat(option.get('text'))} — {approvals.flat(option.get('consequence'))};"
+                        for option in item.get("options") or [])
+    return approvals.flat(item.get(key))
+
+
+def word_ops(old, new):
+    """Дифф по словам: `[["=", текст] | ["-", текст] | ["+", текст]]`, длинные общие куски свёрнуты до ±5 слов."""
+    a, b = old.split(), new.split()
+    opcodes = SequenceMatcher(a=a, b=b, autojunk=False).get_opcodes()
+    ops = []
+    for number, (tag, i1, i2, j1, j2) in enumerate(opcodes):
+        if tag == "equal":
+            words = a[i1:i2]
+            head = words[:DIFF_CONTEXT] if number else []
+            tail = words[-DIFF_CONTEXT:] if number < len(opcodes) - 1 else []
+            if len(words) > len(head) + len(tail) + 2:
+                words = [*head, "…", *tail]
+            ops.append(["=", " ".join(words)])
+            continue
+        ops += [["-", " ".join(a[i1:i2])]] if i2 > i1 else []
+        ops += [["+", " ".join(b[j1:j2])]] if j2 > j1 else []
+    return ops
+
+
+def edit_summary(kind, signed, current):
+    """Мелкая правка — изменено не больше трети слов по всем полям, а «Тогда» у сценария не переписано целиком."""
+    fields, changed, total = [], 0, 0
+    for key, label in EDIT_FIELDS[kind]:
+        old, new = signed.get(key, ""), field_text(current, key)
+        matcher = SequenceMatcher(a=old.split(), b=new.split(), autojunk=False)
+        kept = sum(block.size for block in matcher.get_matching_blocks())
+        changed += len(old.split()) + len(new.split()) - 2 * kept
+        total += len(old.split()) + len(new.split())
+        if key == "then" and old != new and kept <= THEN_KEPT_SHARE * max(len(old.split()), len(new.split())):
+            total = -1
+        fields.append({"key": key, "label": label, "ops": word_ops(old, new) if old != new else None, "signed": old})
+    small = total > 0 and changed <= SMALL_EDIT_SHARE * total
+    return {"small": small, "fields": fields}
+
+
+def replaced_of(scenario, capability):
+    """Замещаемый сценарий capability и пословный дифф до нового текста — в формате `signed_edit`."""
+    old = capability.get(scenario["replaces"])
+    if old is None:
+        return {"id": scenario["replaces"], "missing": True}
+    signed = {key: field_text(old, key) for key, _ in EDIT_FIELDS["scenario"]}
+    return {"id": scenario["replaces"], **signed, "fields": edit_summary("scenario", signed, scenario)["fields"]}
+
+
 def signature_text(entry):
     if "chosen" in entry:
         return f"свой вариант: {approvals.flat(entry.get('own'))}" if entry["chosen"] == "own" else f"вариант {entry['chosen']}"
@@ -191,6 +249,7 @@ def convert(draft, head, signed=None):
             "assumptions": linked, "note": scenario_note(scenario, by_id), **summary_of(scenario),
             "facts": scenario_facts(scenario, by_id, negatives.get(scenario["id"], [])),
             **({"guard": {"tests": test_names(scenario)}} if scenario.get("kind") == "guard" else {}),
+            **({"replaced": replaced_of(scenario, draft.get("capability_scenarios") or {})} if scenario.get("replaces") else {}),
             "hash": approvals.item_hash("scenario", scenario)})
 
     decision_items = []
@@ -264,6 +323,7 @@ def main(argv=None, prog=None):
         path = Path(args.draft) / "approvals.yaml"
         signed = {entry.get("id"): entry for entry in (yaml.safe_load(path.read_text()) or [] if path.exists() else [])}
     draft["groups"] = section_groups(Path(args.draft) / "scenarios.yaml")
+    draft["capability_scenarios"] = approvals.capability_scenarios(args.draft)
     out = Path(args.out)
     files = convert(draft, args.head, signed)
     for name, data in files.items():

@@ -296,5 +296,51 @@ class DraftCheckCommandTests(DraftCheckFixture):
         self.assertTrue((out / "claims.json").exists())
 
 
+
+CHANGED = {"id": "S-7-4", "title": "Отмена отвечает 202", "given": "заказ оплачен, касса не начала сборку, клиент из партнёрского API",
+           "when": "клиент запрашивает отмену", "then": "ответ 202, заказ refunded", "kind": "changed", "risk": "medium", "source": "jira"}
+
+
+class DraftReplacesTests(DraftCheckFixture):
+
+    def setUp(self):
+        super().setUp()
+        changes = Path(self.tmp.name) / "spec" / "changes"
+        changes.mkdir(parents=True)
+        self.draft = self.draft.rename(changes / "KO-7")
+        (changes.parent / "orders").mkdir()
+        (changes.parent / "orders" / "scenarios.yaml").write_text(yaml.safe_dump([{"id": "S-6-1", "title": "Отмена отвечает 200"}], allow_unicode=True))
+
+    def messages(self, scenario):
+        self.write(scenarios=[*SCENARIOS, scenario])
+        report = self.check()
+        return report.errors, report.warnings
+
+    def test_changed_without_replaces_is_a_warning(self):
+        errors, warnings = self.messages(CHANGED)
+
+        self.assertEqual(errors, [])
+        self.assertIn("scenarios.yaml:S-7-4: changed без replaces: что он заменяет?", warnings)
+
+    def test_replaces_on_scenario_that_is_not_changed_is_an_error(self):
+        errors, _ = self.messages({**CHANGED, "kind": "guard", "replaces": "S-6-1"})
+
+        self.assertIn("scenarios.yaml:S-7-4: replaces у сценария kind: guard; заменяет только changed", errors)
+
+    def test_replaces_of_capability_scenario_passes_and_of_unknown_one_is_an_error(self):
+        self.assertEqual(self.messages({**CHANGED, "replaces": "S-6-1"}), ([], []))
+
+        errors, _ = self.messages({**CHANGED, "replaces": "S-6-9"})
+
+        self.assertIn("scenarios.yaml:S-7-4: replaces: сценария S-6-9 нет ни в одном spec/*/scenarios.yaml", errors)
+
+    def test_replaces_outside_spec_folder_is_a_warning(self):
+        self.draft = self.draft.rename(Path(self.tmp.name) / "KO-7")
+
+        errors, warnings = self.messages({**CHANGED, "replaces": "S-6-1"})
+
+        self.assertEqual(errors, [])
+        self.assertIn("scenarios.yaml:S-7-4: replaces: каталога spec/ над черновиком нет, S-6-1 не проверить", warnings)
+
 if __name__ == "__main__":
     unittest.main()

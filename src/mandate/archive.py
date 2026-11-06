@@ -15,6 +15,7 @@ MANDATORY_DIMENSIONS = [
     ("порядок проверок", ["403 раньше 404", "404 раньше 403"]),
 ]
 DECISION_FIELDS = ("chosen", "chosen_via", "own", "note", "provisional", "question")
+REPLACES = {"scenario": "replaces", "decision": "supersedes"}
 
 
 def read_list(path):
@@ -85,13 +86,27 @@ def merge_items(existing, new):
     return [by_id[item_id] for item_id in dict.fromkeys([*[item["id"] for item in existing], *[item["id"] for item in new]])]
 
 
+def replaced_ids(targets):
+    return {item[field] for new in targets.values() for kind, field in REPLACES.items() for item in new[kind] if item.get(field)}
+
+
+def holders(root, targets, written):
+    """Capability вне изменения, где лежат замещаемые: в них меняется только `superseded_by`, матрица не трогается."""
+    wanted, found = replaced_ids(targets), {}
+    for folder in sorted(path for path in root.iterdir() if path.is_dir() and path.name != "changes" and path.name not in written):
+        files = {kind: read_list(folder / approvals.DRAFT_FILES[kind]) for kind in REPLACES if (folder / approvals.DRAFT_FILES[kind]).exists()}
+        if any(item.get("id") in wanted for items in files.values() for item in items):
+            found[folder.name] = files
+    return found
+
+
 def apply_supersedes(written, targets, warnings):
-    """У замещённого через `supersedes` появляется `superseded_by`, в какой бы capability он ни лежал: поправка
-    может увести новый пункт в другую. Живой тест у замещённого сценария противоречит новому — предупреждение."""
-    for kind in KINDS:
-        places = {item["id"]: (files[kind], number) for files in written.values() for number, item in enumerate(files[kind])}
-        for item in (item for new in targets.values() for item in new[kind] if item.get("supersedes")):
-            old_id = item["supersedes"]
+    """У замещённого — через `replaces` у сценария и `supersedes` у решения — появляется `superseded_by`, в какой бы capability
+    он ни лежал: поправка может увести новый пункт в другую. Живой тест у замещённого сценария противоречит новому — предупреждение."""
+    for kind, field in REPLACES.items():
+        places = {item["id"]: (files[kind], number) for files in written.values() for number, item in enumerate(files.get(kind, []))}
+        for item in (item for new in targets.values() for item in new[kind] if item.get(field)):
+            old_id = item[field]
             if old_id not in places:
                 warnings.append(f"{item['id']}: замещаемого {old_id} нет ни в capability, ни в изменении")
                 continue
@@ -184,6 +199,9 @@ def main(argv=None, prog=None):
         print(f"{capability}{'' if folder.exists() else ' (новая)'}: сценариев {len(new['scenario'])}, решений {len(new['decision'])}, "
               f"допущений {len(new['assumption'])}; в capability после слияния {len(files['scenario'])}/{len(files['decision'])}/{len(files['assumption'])}; "
               f"матрица: измерений {len(files['matrix']['dimensions'])}, ячеек {len(files['matrix']['cells'])}")
+    for capability, files in holders(root, targets, written).items():
+        written[capability] = files
+        print(f"{capability}: только superseded_by у замещённых")
     apply_supersedes(written, targets, warnings)
     for item_id, reason in dropped:
         print(f"Не архивируется: {item_id} — {reason}")
@@ -193,9 +211,10 @@ def main(argv=None, prog=None):
         print("Ничего не записано (--dry-run)")
         return 0
     for capability, files in written.items():
-        for kind in KINDS:
+        for kind in (kind for kind in KINDS if kind in files):
             dump(root / capability / approvals.DRAFT_FILES[kind], files[kind])
-        dump(root / capability / "matrix.yaml", files["matrix"])
+        if "matrix" in files:
+            dump(root / capability / "matrix.yaml", files["matrix"])
     if not args.keep:
         shutil.rmtree(spec_dir)
         print(f"Папка изменения удалена: {spec_dir}")

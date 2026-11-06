@@ -446,6 +446,19 @@ def draft_scenario(report, scenario, ids, decisions, foreign):
             report.warn(where, f"{field}: расплывчатое «{word}» — два человека прочтут по-разному")
 
 
+def draft_replaces(report, scenario, capability):
+    where, replaced = f"scenarios.yaml:{scenario.get('id')}", scenario.get("replaces")
+    if not replaced:
+        if scenario.get("kind") == "changed":
+            report.warn(where, "changed без replaces: что он заменяет?")
+    elif scenario.get("kind") != "changed":
+        report.error(where, f"replaces у сценария kind: {scenario.get('kind')}; заменяет только changed")
+    elif capability is None:
+        report.warn(where, f"replaces: каталога spec/ над черновиком нет, {replaced} не проверить")
+    elif replaced not in capability:
+        report.error(where, f"replaces: сценария {replaced} нет ни в одном spec/*/scenarios.yaml")
+
+
 def draft_decision(report, decision, ids, foreign, dependents):
     where = f"decisions.yaml:{decision.get('id')}"
     require(report, where, decision, ["question"])
@@ -535,6 +548,7 @@ def check_draft(spec_dir):
     try:
         draft = gate.load_spec(spec_dir)
         matrix = (yaml.safe_load((spec_dir / MATRIX_FILE).read_text()) or {}) if (spec_dir / MATRIX_FILE).exists() else None
+        capability = approvals.capability_scenarios(spec_dir)
     except (OSError, ValueError, yaml.YAMLError) as error:
         report.error(str(spec_dir), str(error))
         return report
@@ -550,6 +564,7 @@ def check_draft(spec_dir):
     for scenario in draft["scenario"]:
         dependents.setdefault((scenario.get("requires") or {}).get("decision"), []).append(scenario.get("id"))
         draft_scenario(report, scenario, ids, decisions, foreign)
+        draft_replaces(report, scenario, capability)
     for decision in draft["decision"]:
         draft_decision(report, decision, ids, foreign, dependents.get(decision.get("id"), []))
     for assumption in draft["assumption"]:

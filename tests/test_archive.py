@@ -41,7 +41,7 @@ EXTRA = """- id: S-1-3
   risk: medium
   source: owner
   amendment: AM-1-1
-  supersedes: S-0-1
+  replaces: S-0-1
 """
 ASSUMPTION = [{"id": "A-1-1", "title": "Касса меняет статус", "assumption": "касса меняет Status при сборке", "system": "касса",
                "status": "confirmed", "severity": "high"}]
@@ -135,6 +135,26 @@ class ArchiveTests(ArchiveFixture):
         matrix = self.read("refunds", "matrix.yaml")
         self.assertEqual((matrix["dimensions"][0], [cell["cell"] for cell in matrix["cells"]]),
                          ({"name": "права", "values": ["гость", "нет права", "есть право"]}, ["старая", "любой × нет права", "допродажа"]))
+
+    def test_replaced_scenario_of_capability_outside_the_change_gets_superseded_by_and_nothing_else_there_changes(self):
+        self.sign_all()
+        (self.capabilities / "orders").mkdir()
+        (self.capabilities / "orders" / "scenarios.yaml").write_text(yaml.safe_dump([{"id": "S-0-1", "title": "Список"}, {"id": "S-0-2", "title": "Карточка"}],
+                                                                                   allow_unicode=True))
+
+        self.run_archive()
+
+        self.assertEqual(self.read("orders", "scenarios.yaml"), [{"id": "S-0-1", "title": "Список", "superseded_by": "S-1-6"}, {"id": "S-0-2", "title": "Карточка"}])
+        self.assertEqual(sorted(path.name for path in (self.capabilities / "orders").iterdir()), ["scenarios.yaml"])
+        self.assertIn("orders: только superseded_by у замещённых", self.output)
+
+    def test_replaces_of_missing_scenario_is_a_warning(self):
+        self.sign_all()
+
+        code = self.run_archive()
+
+        self.assertEqual(code, 0)
+        self.assertIn("Предупреждение: S-1-6: замещаемого S-0-1 нет ни в capability, ни в изменении", self.output)
 
     def test_dry_run_prints_the_plan_and_writes_nothing(self):
         self.sign_all()

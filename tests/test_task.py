@@ -10,7 +10,7 @@ import unittest
 
 import yaml
 
-from mandate import approvals, page, pin_pack, pins, questions, rebuild, rounds, task_pack, timing, validate
+from mandate import approvals, draft_pack, page, pin_pack, pins, questions, rebuild, rounds, task_pack, timing, validate
 from test_pin import JOURNAL, SPEC_FILE, PinFixture
 
 DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "что отвечать",
@@ -1052,18 +1052,18 @@ class ResignDiffTests(TaskFixture):
         small = {**signed, "when": "пользователь Kinoplan вызывает возврат"}
         rewritten = {**signed, "then": "ответ 409 жёлтое подтверждение"}
 
-        edit = task_pack.edit_summary("scenario", signed, small)
+        edit = draft_pack.edit_summary("scenario", signed, small)
 
         self.assertTrue(edit["small"])
         self.assertEqual([field["ops"] for field in edit["fields"]],
                          [None, None, [["-", "админ"], ["+", "пользователь Kinoplan"], ["=", "вызывает возврат"]], None])
-        self.assertFalse(task_pack.edit_summary("scenario", signed, rewritten)["small"])
-        self.assertFalse(task_pack.edit_summary("scenario", signed, {key: f"{value} совсем другой текст тут" for key, value in signed.items()})["small"])
+        self.assertFalse(draft_pack.edit_summary("scenario", signed, rewritten)["small"])
+        self.assertFalse(draft_pack.edit_summary("scenario", signed, {key: f"{value} совсем другой текст тут" for key, value in signed.items()})["small"])
 
     def test_long_unchanged_run_is_folded_to_five_words_around_the_edit(self):
         words = " ".join(f"w{n}" for n in range(20))
 
-        self.assertEqual(task_pack.word_ops(f"{words} старое {words}", f"{words} новое {words}"),
+        self.assertEqual(draft_pack.word_ops(f"{words} старое {words}", f"{words} новое {words}"),
                          [["=", "… w15 w16 w17 w18 w19"], ["-", "старое"], ["+", "новое"], ["=", "w0 w1 w2 w3 w4 …"]])
 
     def test_task_pack_gives_resign_item_its_signed_edit(self):
@@ -1073,6 +1073,16 @@ class ResignDiffTests(TaskFixture):
 
         self.assertEqual((item["section"], item["signed_edit"]["small"]), ("resign", True))
         self.assertEqual(item["signed_edit"]["fields"][3]["ops"], [["=", "ответ 200"], ["+", "OK"]])
+
+    def test_task_pack_gives_changed_scenario_the_text_it_replaces(self):
+        self.write("spec/orders/scenarios.yaml", yaml.safe_dump([{"id": "S-0-1", "title": "Админ возвращает продажу", "given": "продажа оплачена",
+                                                                 "when": "админ вызывает возврат", "then": "ответ 204"}], allow_unicode=True))
+        scenarios = (self.spec / "scenarios.yaml").read_text().replace("  kind: new\n", "  kind: changed\n  replaces: S-0-1\n", 1)
+        (self.spec / "scenarios.yaml").write_text(scenarios)
+
+        replaced = self.build_task()["S-1-1"]["replaced"]
+
+        self.assertEqual((replaced["id"], replaced["then"], replaced["fields"][3]["ops"]), ("S-0-1", "ответ 204", [["=", "ответ"], ["-", "204"], ["+", "200"]]))
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
     def test_small_edit_card_shows_word_diff_and_confirm_edit_button(self):

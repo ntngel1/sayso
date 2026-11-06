@@ -3,6 +3,7 @@ from datetime import datetime
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -289,6 +290,71 @@ class UnsignedPackTests(DraftFixture):
 
         fact = self.items(files, "decisions.json")["D-1-1"]["facts"][0]
         self.assertEqual(fact, {"label": "Сценарии", "text": "S-1-1 «Админ возвращает продажу»", "refs": ["S-1-1"]})
+
+
+CHANGED = """
+- id: S-1-3
+  title: Возврат отвечает 202
+  given: продажа оплачена картой
+  when: админ вызывает возврат
+  then: ответ 202, продажа refunded
+  kind: changed
+  risk: medium
+  source: jira
+  replaces: {replaces}
+"""
+REPLACED = [{"id": "S-0-1", "title": "Возврат отвечает 200", "given": "продажа оплачена картой", "when": "админ вызывает возврат",
+             "then": "ответ 200, продажа refunded", "kind": "new"}]
+
+
+class ReplacedCardTests(DraftFixture):
+
+    def setUp(self):
+        super().setUp()
+        changes = self.root / "spec" / "changes"
+        changes.mkdir(parents=True)
+        self.draft = self.draft.rename(changes / "KO-1")
+        (changes.parent / "orders").mkdir()
+        (changes.parent / "orders" / "scenarios.yaml").write_text(yaml.safe_dump(REPLACED, allow_unicode=True))
+
+    def replaced(self, replaces):
+        (self.draft / "scenarios.yaml").write_text(SCENARIOS + CHANGED.format(replaces=replaces))
+        with contextlib.redirect_stdout(io.StringIO()):
+            files = self.convert(force=True)
+        return self.items(files, "claims.json")["S-1-3"]["replaced"]
+
+    def test_changed_scenario_carries_replaced_capability_text_with_word_diff(self):
+        replaced = self.replaced("S-0-1")
+
+        self.assertEqual((replaced["id"], replaced["title"], replaced["then"]), ("S-0-1", "Возврат отвечает 200", "ответ 200, продажа refunded"))
+        self.assertEqual([(field["label"], field["ops"]) for field in replaced["fields"]],
+                         [("Название", [["=", "Возврат отвечает"], ["-", "200"], ["+", "202"]]), ("Дано", None), ("Когда", None),
+                          ("Тогда", [["=", "ответ"], ["-", "200,"], ["+", "202,"], ["=", "продажа refunded"]])])
+
+    def test_replaced_scenario_missing_from_capabilities_is_marked_missing(self):
+        self.assertEqual(self.replaced("S-0-9"), {"id": "S-0-9", "missing": True})
+
+    def test_replaces_does_not_change_signature_hash(self):
+        scenario = {**REPLACED[0], "kind": "changed"}
+
+        self.assertEqual(approvals.item_hash("scenario", {**scenario, "replaces": "S-0-1"}), approvals.item_hash("scenario", scenario))
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_card_shows_replaced_text_with_word_diff_or_that_it_is_missing(self):
+        template = (Path(draft_pack.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const opsHtml")
+        source = template[start:template.index("function signedTextHtml", start)]
+        script = f"""const esc = s => String(s ?? ''), sourceOf = e => e.claim || {{}};
+{source}
+const found = {{ claim: {{ replaced: {json.dumps(self.replaced("S-0-1"), ensure_ascii=False)} }} }};
+const missing = {{ claim: {{ replaced: {{ id: "S-0-9", missing: true }} }} }};
+console.log(JSON.stringify([replacedHtml(found), replacedHtml(missing), replacedHtml({{ claim: {{}} }})]));"""
+
+        found, missing, none = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertIn("<b>Заменяет S-0-1 «Возврат отвечает 200»</b>", found)
+        self.assertIn('<span class="d-same">ответ</span> <del>200,</del> <ins>202,</ins>', found)
+        self.assertEqual((missing, none), ('<p class="c-desc">Заменяет S-0-9 — не найден в spec/</p>', ""))
 
 
 class DraftValidateTests(DraftFixture):

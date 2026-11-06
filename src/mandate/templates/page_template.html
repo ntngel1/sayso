@@ -1386,8 +1386,14 @@ const fullTextHtml = (e, quiet = false) => `${slotVariant(e) ? `${slotsHtml(e)}<
   ${paragraphsHtml(e, quiet)}${scenarioFactsHtml(e, 'c-desc', richText)}`;
 const opsHtml = ops => ops.map(([kind, text]) => kind === '=' ? `<span class="d-same">${esc(text)}</span>` : kind === '-' ? `<del>${esc(text)}</del>` : `<ins>${esc(text)}</ins>`).join(' ');
 function editHtml(e) {
-  const fields = sourceOf(e).signed_edit.fields;
-  return `<div class="c-desc edit"><b>Что изменилось</b><div class="gwt edit-grid">${fields.map(f => `<span class="gwt-lbl">${esc(f.label)}</span><span>${f.ops ? opsHtml(f.ops) : '<span class="d-none">без изменений</span>'}</span>`).join('')}</div></div>`;
+  return fieldsDiffHtml('Что изменилось', sourceOf(e).signed_edit.fields);
+}
+const fieldsDiffHtml = (head, fields) => `<div class="c-desc edit"><b>${head}</b><div class="gwt edit-grid">${fields.map(f => `<span class="gwt-lbl">${esc(f.label)}</span><span>${f.ops ? opsHtml(f.ops) : '<span class="d-none">без изменений</span>'}</span>`).join('')}</div></div>`;
+function replacedHtml(e) {
+  const r = sourceOf(e).replaced;
+  if (!r) return '';
+  if (r.missing) return `<p class="c-desc">Заменяет ${esc(r.id)} — не найден в spec/</p>`;
+  return fieldsDiffHtml(`Заменяет ${esc(r.id)} «${esc(r.title)}»`, r.fields);
 }
 function signedTextHtml(e) {
   const edit = sourceOf(e).signed_edit;
@@ -1494,6 +1500,7 @@ function codeDetail(e, visible) {
       ${pinMode(e) && sourceOf(e).scenario_signed_at ? `<p class="c-desc pin-of">Сценарий подписан ${esc(dayMonth(sourceOf(e).scenario_signed_at))}; это подпись теста к нему</p>` : ''}
       ${branchHtml(e)}
       ${relatedHtml(e)}
+      ${replacedHtml(e)}
       ${smallEdit(e) ? `${paragraphHtml(paragraphs(e).filter(p => p.label === 'Подпись'))}${editHtml(e)}` : sourceOf(e).summary ? summaryBodyHtml(e) : fullTextHtml(e) + signedTextHtml(e)}
       ${threadHtml(e)}
       ${rechoiceHtml(e, 'c-desc')}
