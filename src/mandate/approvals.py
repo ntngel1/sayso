@@ -40,6 +40,12 @@ def item_hash(kind, item):
     return hashlib.sha256(canonical_text(kind, item).encode()).hexdigest()[:HASH_LENGTH]
 
 
+def current_signature(signed, kind, item):
+    """Действующая подпись: запись approvals.yaml, чей хэш совпадает с текущим текстом пункта."""
+    entry = signed.get(item.get("id"))
+    return entry if entry and entry.get("hash") == item_hash(kind, item) else None
+
+
 def verdict_hash(item):
     """Хэш того, что владелец видит и оценивает: текст пункта, у pin-пункта ещё и тела тестов."""
     tests = (item.get("pin") or {}).get("tests")

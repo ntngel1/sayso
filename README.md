@@ -43,6 +43,7 @@ mandate --help
 | `mandate task-pack --spec <спека> --journal <журнал> --repo <worktree> --out <пакет> --head <sha> --title …` | один пакет на задачу: развилки, `high`-тесты, изменившиеся после подписи тесты и переподписи в одной очереди, подписанное — только для чтения; `approve` пишет из него и `approvals.yaml`, и `pins.yaml` |
 | `mandate questions --draft <черновик> [--out <файл>]` | вопросы продукту по предварительным подписям `approvals.yaml` — markdown пачкой |
 | `mandate rebase-check --draft <черновик> --old-base <sha> --new-base <ref> [--branch <ref>] [--out <файл>]` | файлы `touches` и ветки, которые менялись в master после базы, с коммитами — вход помощника rebase |
+| `mandate gate --spec <спека> [--compare compare.yaml] [--mutations <файлы>] [--out gate.json] [--json] [--fail-on fail\|concerns]` | долг решений изменения: развилки и сценарии без действующей подписи, `provisional`, скрытое поведение, выжившие мутации, непроверенные допущения `high`, `high`-сценарии без подписи теста; вердикт `pass` / `concerns` (весь долг под waiver из `waivers.yaml`) / `fail`, код 1 при `fail` (с `--fail-on concerns` — и при `concerns`), 2 — ошибка чтения |
 | `mandate rebase-merge --draft <черновик> --rebase rebase.yaml` | новые сценарии и развилки помощника в черновик, пометка `rebase` у задетых сценариев; повторный запуск ничего не меняет |
 
 Черновик спеки подписывается в той же консоли: `draft-pack` превращает сценарии в утверждения, развилки — в
@@ -127,8 +128,8 @@ claude plugin marketplace add /path/to/mandate
 claude plugin install mandate@mandate
 ```
 
-Хук плагина запрещает агенту инструменты `Write`, `Edit` и `MultiEdit` для файлов `approvals.yaml` и
-`pins.yaml`: подписи пишут только `mandate approve` и `mandate pin-approve`. Запись через shell хук не перехватывает.
+Хук плагина запрещает агенту инструменты `Write`, `Edit` и `MultiEdit` для файлов `approvals.yaml`,
+`pins.yaml` и `waivers.yaml`: подписи пишут только `mandate approve` и `mandate pin-approve`, waiver — только владелец. Запись через shell хук не перехватывает.
 
 Компоненты получают префикс имени плагина. Скилл вызывается как `/mandate:review-pack`, агенты
 называются `mandate:cartographer` и `mandate:assumption-auditor`. Агенты находят свои контракты через

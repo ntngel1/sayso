@@ -261,8 +261,8 @@ def pin_status(claim, pinned):
     return {"section": "tests" if queued else "optional", "queue": queued, **stale}
 
 
-def mutation_results(paths):
-    """Статусы мутаций из mutations.json (файлы или каталоги с ними, через запятую); по одной правке берётся самый свежий файл."""
+def mutation_items(paths):
+    """Результаты мутаций из mutations.json (файлы или каталоги с ними, через запятую); по одной правке берётся самый свежий файл."""
     files = []
     for path in (Path(part.strip()) for part in paths.split(",") if part.strip()):
         files += sorted(path.rglob("mutations.json")) if path.is_dir() else [path]
@@ -270,8 +270,12 @@ def mutation_results(paths):
     for path in sorted(files, key=lambda path: path.stat().st_mtime):
         data = json.loads(path.read_text())
         for item in data.get("items", []) if isinstance(data, dict) else data:
-            results[(item.get("file"), item.get("old"), item.get("new"))] = item.get("status")
+            results[(item.get("file"), item.get("old"), item.get("new"))] = item
     return results
+
+
+def mutation_results(paths):
+    return {key: item.get("status") for key, item in mutation_items(paths).items()}
 
 
 def pin_evidence(record, risk, results, tests):

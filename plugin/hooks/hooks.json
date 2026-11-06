@@ -1,5 +1,5 @@
 {
-  "description": "Запрет агенту писать подписи владельца в approvals.yaml",
+  "description": "Запрет агенту писать решения владельца в approvals.yaml, pins.yaml и waivers.yaml",
   "hooks": {
     "PreToolUse": [
       {

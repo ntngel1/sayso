@@ -47,15 +47,11 @@ def plan(spec_dir, capability, amendments):
     states = task_pack.branch_states(draft, signed, task_pack.exclusive_pairs(draft["scenario"]))
     targets, dropped, debt = {}, [], []
 
-    def valid(kind, item):
-        entry = signed.get(item["id"])
-        return entry if entry and entry.get("hash") == approvals.item_hash(kind, item) else None
-
     def add(item, kind, archived):
         targets.setdefault(amendments.get(item.get("amendment"), capability), {name: [] for name in KINDS})[kind].append(archived)
 
     for scenario in draft["scenario"]:
-        entry, state = valid("scenario", scenario), states.get(scenario["id"], ("", ""))
+        entry, state = approvals.current_signature(signed, "scenario", scenario), states.get(scenario["id"], ("", ""))
         if scenario.get("kind") == "guard":
             dropped.append((scenario["id"], "guard: после мержа не нужен"))
         elif state[0] == "dropped":
@@ -67,7 +63,7 @@ def plan(spec_dir, capability, amendments):
         else:
             add(scenario, "scenario", {**scenario, "since": since, "signed": stamp(entry)})
     for decision in draft["decision"]:
-        entry = valid("decision", decision)
+        entry = approvals.current_signature(signed, "decision", decision)
         if entry:
             add(decision, "decision", {**decision_signed(decision, entry), "since": since})
         elif decision.get("superseded_by"):
@@ -75,7 +71,7 @@ def plan(spec_dir, capability, amendments):
         else:
             debt.append(f"{decision['id']}: открытая развилка")
     for assumption in draft["assumption"]:
-        entry = valid("assumption", assumption)
+        entry = approvals.current_signature(signed, "assumption", assumption)
         if entry:
             add(assumption, "assumption", {**assumption, "since": since, "signed": {**stamp(entry), "verdict": entry.get("verdict")}})
         else:

@@ -639,5 +639,11 @@ class GuardHookTests(unittest.TestCase):
 
         self.assertIn("mandate pin-approve", output["hookSpecificOutput"]["permissionDecisionReason"])
 
+    def test_write_to_waivers_is_denied(self):
+        _, output = self.run_guard("MultiEdit", "/repo/spec/changes/KO-1/waivers.yaml")
+
+        self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("только владелец", output["hookSpecificOutput"]["permissionDecisionReason"])
+
     def test_other_files_pass(self):
         self.assertEqual(self.run_guard("Write", "/repo/spec/changes/KO-1/scenarios.yaml"), (0, None))
