@@ -1,6 +1,6 @@
-# mandate
+# sayso
 
-CLI `mandate` (Python-пакет `src/mandate`) и плагин Claude Code (`plugin/`) для пакета проверки
+CLI `sayso` (Python-пакет `src/sayso`) и плагин Claude Code (`plugin/`) для пакета проверки
 большого изменения. Описание и подключение — `README.md`, формат спецификаций — `docs/spec-format.md`.
 
 ## Стек и команды
@@ -8,19 +8,19 @@ CLI `mandate` (Python-пакет `src/mandate`) и плагин Claude Code (`pl
 - Python 3.12+, зависимости и запуск — через uv; новые зависимости — только при явной нужде, сейчас одна (`pyyaml`).
 - Тесты — `unittest`: `uv run python -m unittest discover tests`. Перед коммитом все тесты зелёные.
 - Плагин после правок: `claude plugin validate plugin` и `claude plugin validate .`.
-- CLI из репозитория: `uv run mandate <команда> …`.
+- CLI из репозитория: `uv run sayso <команда> …`.
 
 ## Устройство
 
 - `cli.py` только раздаёт подкоманды, у каждого модуля своя `main(argv, prog)`.
 - Всё проектное — в `spec/config.yaml` проверяемого репозитория (`config.py`, таблица ключей — в `README.md`).
   В ядре и в плагине нет имён конкретных проектов, языков и систем сборки.
-- Особенности тестового фреймворка — в адаптере `src/mandate/adapters/<имя>.py`: `TEST_PATH`, `index`,
+- Особенности тестового фреймворка — в адаптере `src/sayso/adapters/<имя>.py`: `TEST_PATH`, `index`,
   `verdict`, `killers` (контракт — в `adapters/__init__.py`).
 - Новый ключ конфига — в `DEFAULTS` в `config.py`, в таблицу `README.md` и, если нужно, в пример
   `docs/example-config.online.yaml`. Неизвестные ключи конфиг отвергает.
-- Шаблоны страниц — `src/mandate/templates/`. Скилл и контракты помощников — `plugin/skills/review-pack/`,
-  агенты — `plugin/agents/`. Команды в них пишутся как `mandate <команда>`.
+- Шаблоны страниц — `src/sayso/templates/`. Скилл и контракты помощников — `plugin/skills/review-pack/`,
+  агенты — `plugin/agents/`. Команды в них пишутся как `sayso <команда>`.
 
 ## Стиль
 

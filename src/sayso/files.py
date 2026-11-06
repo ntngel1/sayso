@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from mandate import adapters, approvals, config, task_pack, validate
+from sayso import adapters, approvals, config, task_pack, validate
 
 FILES = "files.yaml"
 NOT_CODE = ("spec/", "docs/", "local/")

@@ -10,8 +10,8 @@ import unittest
 
 import yaml
 
-from mandate import pin_pack, pins, rounds, validate
-from mandate.adapters import scalatest
+from sayso import pin_pack, pins, rounds, validate
+from sayso.adapters import scalatest
 
 NOW = datetime(2026, 11, 4, 12, 30)
 SPEC_FILE = "ok_admin/test/controllers/RefundSpec.scala"
@@ -179,7 +179,7 @@ class PinPackTests(PinFixture):
         self.build_pack()
         out = self.pack / "page.html"
 
-        subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "Pin",
+        subprocess.run([sys.executable, "-m", "sayso.page", "--inputs", str(self.pack), "--head", self.head, "--title", "Pin",
                         "--out", str(out)], cwd=self.root, capture_output=True, text=True, check=True)
 
         data = json.loads((out.parent / "data.json").read_text())
@@ -256,7 +256,7 @@ class PinCheckTests(PinFixture):
         named = "controllers.RefundSpec «S-1-1 админ возвращает продажу»"
 
         self.assertEqual(validate.validate(self.root, self.pack, "HEAD", self.head).errors,
-                         [f"claims.json:S-1-1: тело {named} изменилось после подписи, а подпись не помечена stale: запусти mandate approve"])
+                         [f"claims.json:S-1-1: тело {named} изменилось после подписи, а подпись не помечена stale: запусти sayso approve"])
 
         pinned = yaml.safe_load((self.spec / "pins.yaml").read_text())
         (self.spec / "pins.yaml").write_text(yaml.safe_dump([{**entry, "stale": True} for entry in pinned], allow_unicode=True))

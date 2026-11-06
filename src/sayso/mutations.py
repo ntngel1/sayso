@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 
-from mandate import adapters, config
+from sayso import adapters, config
 
 
 def git(root, *args):
@@ -136,7 +136,7 @@ def main(argv=None, prog=None):
             return 75
         run_dir = root / settings["runs_dir"] / f"{time.time_ns()}-{os.getpid()}-mutations"
         run_dir.mkdir(parents=True)
-        worktree = Path(tempfile.mkdtemp(prefix="mandate-mutations-"))
+        worktree = Path(tempfile.mkdtemp(prefix="sayso-mutations-"))
         head = git(root, "rev-parse", args.head or "HEAD").decode().strip()
         git(root, "worktree", "add", "--detach", str(worktree), head)
         dirty = not args.head and bool(git(root, "status", "--porcelain", "--untracked-files=no").strip())

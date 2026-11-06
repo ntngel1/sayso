@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { itemState, unsentIn } = require(path.join(__dirname, '../../src/mandate/templates/page_state.js'));
+const { itemState, unsentIn } = require(path.join(__dirname, '../../src/sayso/templates/page_state.js'));
 
 const scenario = (claim = {}, extra = {}) => ({ id: 'S-1-1', kind: 'claim', claim: { mode: 'draft', queue: true, ...claim }, ...extra });
 const decision = (fields = {}, extra = {}) => ({ id: 'D-1-1', kind: 'decision', decision: { mode: 'draft', queue: true, options: [{ id: 'a' }, { id: 'b' }], ...fields }, ...extra });

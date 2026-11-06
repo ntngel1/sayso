@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from mandate import weakening
+from sayso import weakening
 
 SPEC = "app/test/RefundSpec.scala"
 BASE = '''class RefundSpec extends BaseSpec {

@@ -170,7 +170,7 @@ def main(argv=None, prog=None):
             if found and reported != found["round"]:
                 claim = found["claim"] or {}
                 print(f"Пачку {found['round']} уже разбирает {claim.get('by', 'другая сессия')} с {claim.get('claimed_at', '?')}; "
-                      f"если та сессия не работает — mandate rounds release --round {found['round']}", flush=True)
+                      f"если та сессия не работает — sayso rounds release --round {found['round']}", flush=True)
                 reported = found["round"]
             if time.monotonic() >= deadline:
                 return 1

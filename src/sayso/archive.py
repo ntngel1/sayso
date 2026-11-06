@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from mandate import approvals, config, files, task_pack
+from sayso import approvals, config, files, task_pack
 
 KINDS = ("scenario", "decision", "assumption")
 MANDATORY_DIMENSIONS = [

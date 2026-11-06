@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from mandate import adapters, approvals, config, draft_pack, rounds
+from sayso import adapters, approvals, config, draft_pack, rounds
 
 TEST_KEYS = ("module", "suite", "name")
 CHECK_MARKERS = ("mustBe", "must ", "shouldBe", "assert", "verify", "mustEqual", ".loneElement", "mustBe empty")

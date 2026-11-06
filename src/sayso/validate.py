@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from mandate import adapters, approvals, archive, config, draft_pack, gate, pins, task_pack
+from sayso import adapters, approvals, archive, config, draft_pack, gate, pins, task_pack
 
 DEFAULT_TEST_PATH = re.compile(r"(^|/)tests?/")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")

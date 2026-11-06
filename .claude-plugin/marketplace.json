@@ -1,12 +1,12 @@
 {
-  "name": "mandate",
-  "description": "Локальный маркетплейс репозитория mandate",
+  "name": "sayso",
+  "description": "Локальный маркетплейс репозитория sayso",
   "owner": {
     "name": "Kirill Shepelev"
   },
   "plugins": [
     {
-      "name": "mandate",
+      "name": "sayso",
       "source": "./plugin",
       "description": "Пакет проверки большого изменения (скилл review-pack, агенты cartographer, assumption-auditor, analyst и judge)"
     }

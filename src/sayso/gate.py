@@ -7,8 +7,8 @@ import time
 
 import yaml
 
-from mandate import approvals, config, pins, task_pack, triage
-from mandate.mutations import stop_process
+from sayso import approvals, config, pins, task_pack, triage
+from sayso.mutations import stop_process
 
 WAIVERS_FILE = "waivers.yaml"
 VERIFY_TIMEOUT = 60

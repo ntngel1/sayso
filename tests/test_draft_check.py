@@ -7,7 +7,7 @@ import unittest
 
 import yaml
 
-from mandate import draft_pack, validate
+from sayso import draft_pack, validate
 
 CHANGE = {"task": "KO-7", "goal": "Клиент отменяет заказ сам", "touches": ["refunds: возврат билетов не меняется"], "repos": ["online"]}
 

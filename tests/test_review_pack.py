@@ -13,8 +13,8 @@ import unittest
 
 import yaml
 
-from mandate import config, mutations, page, rounds, serve, validate
-from mandate.adapters import scalatest as tests_index
+from sayso import config, mutations, page, rounds, serve, validate
+from sayso.adapters import scalatest as tests_index
 
 SPEC_TEXT = '''class BarSpec extends BaseSpec {
 

@@ -11,7 +11,7 @@ import unittest
 
 import yaml
 
-from mandate import approvals, draft_pack, questions, rounds, validate
+from sayso import approvals, draft_pack, questions, rounds, validate
 
 GUARD = Path(__file__).parent.parent / "plugin" / "hooks" / "guard_approvals.py"
 NOW = datetime(2026, 11, 4, 12, 30, 45)
@@ -381,7 +381,7 @@ class DraftValidateTests(DraftFixture):
         self.convert()
         out = self.pack / "page.html"
 
-        subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "Черновик",
+        subprocess.run([sys.executable, "-m", "sayso.page", "--inputs", str(self.pack), "--head", self.head, "--title", "Черновик",
                         "--out", str(out), "--draft"], cwd=self.root, capture_output=True, text=True, check=True)
 
         self.assertTrue(json.loads((out.parent / "data.json").read_text())["draft"])
@@ -698,12 +698,12 @@ class GuardHookTests(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertIn("mandate approve", output["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIn("sayso approve", output["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_write_to_pins_is_denied(self):
         _, output = self.run_guard("Write", "/repo/spec/changes/KO-1/pins.yaml")
 
-        self.assertIn("mandate pin-approve", output["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIn("sayso pin-approve", output["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_write_to_waivers_is_denied(self):
         _, output = self.run_guard("MultiEdit", "/repo/spec/changes/KO-1/waivers.yaml")

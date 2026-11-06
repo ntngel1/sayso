@@ -5,7 +5,7 @@ import re
 import subprocess
 import sys
 
-from mandate import adapters, config
+from sayso import adapters, config
 
 ASSERT_LIMIT = 5
 OLD_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@")

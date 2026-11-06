@@ -10,7 +10,7 @@ import unittest
 import yaml
 
 HOOK = Path(__file__).parent.parent / "plugin" / "hooks" / "stop_gate.py"
-FAKE_MANDATE = """#!/bin/sh
+FAKE_SAYSO = """#!/bin/sh
 [ "$1 $2 $4" = "status --pack --json" ] && cat "$(dirname "$0")/status.json"
 """
 
@@ -32,9 +32,9 @@ class StopHookTests(unittest.TestCase):
         self.saved = {"spec": str(self.repo / "spec" / "changes" / "KO-1"), "journal": str(self.repo / "journal.yaml"), "repo": str(self.repo),
                  "mutations": "", "title": "KO-1: возврат", "subtitle": "", "out": str(self.pack), "head": self.head}
         self.write_args(self.pack, self.saved)
-        mandate = self.bin / "mandate"
-        mandate.write_text(FAKE_MANDATE)
-        mandate.chmod(0o755)
+        sayso = self.bin / "sayso"
+        sayso.write_text(FAKE_SAYSO)
+        sayso.chmod(0o755)
         self.status()
 
     def write_args(self, pack, saved):
@@ -46,12 +46,12 @@ class StopHookTests(unittest.TestCase):
                  "gate": {"verdict": "fail", "total": 3, "debt": {}}}
         (self.bin / "status.json").write_text(json.dumps(facts))
 
-    def run_hook(self, active=False, with_mandate=True):
-        return self.run_hook_with_errors(active, with_mandate)[:2]
+    def run_hook(self, active=False, with_sayso=True):
+        return self.run_hook_with_errors(active, with_sayso)[:2]
 
-    def run_hook_with_errors(self, active=False, with_mandate=True):
+    def run_hook_with_errors(self, active=False, with_sayso=True):
         event = {"hook_event_name": "Stop", "cwd": str(self.repo), "stop_hook_active": active}
-        path = os.pathsep.join([*([str(self.bin)] if with_mandate else []), "/usr/bin", "/bin"])
+        path = os.pathsep.join([*([str(self.bin)] if with_sayso else []), "/usr/bin", "/bin"])
         env = {"PATH": path, "HOME": str(self.home), "REVIEW_PACK_HOME": str(self.home)}
         result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True, text=True, env=env)
         return result.returncode, json.loads(result.stdout) if result.stdout.strip() else None, result.stderr
@@ -77,7 +77,7 @@ class StopHookTests(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertEqual(output["decision"], "block")
-        self.assertIn(f"{self.pack}: собран не на голове worktree ({self.head[:9]}, а HEAD fffffffff), пересобери: `mandate rebuild {self.pack}`",
+        self.assertIn(f"{self.pack}: собран не на голове worktree ({self.head[:9]}, а HEAD fffffffff), пересобери: `sayso rebuild {self.pack}`",
                       output["reason"])
         self.assertIn("долг: 3 (fail)", output["reason"])
 
@@ -87,7 +87,7 @@ class StopHookTests(unittest.TestCase):
         _, output = self.run_hook()
 
         self.assertEqual(output["decision"], "block")
-        self.assertIn(f"{self.pack}: пункты устарели: C-1, D-2, перепроверь их и пересобери: `mandate rebuild {self.pack}`", output["reason"])
+        self.assertIn(f"{self.pack}: пункты устарели: C-1, D-2, перепроверь их и пересобери: `sayso rebuild {self.pack}`", output["reason"])
 
     def test_fresh_pack_stays_silent(self):
         self.assertEqual(self.run_hook(), (0, None))
@@ -124,20 +124,20 @@ class StopHookTests(unittest.TestCase):
 
         self.assertEqual((code, output, errors), (0, None, ""))
 
-    def test_missing_mandate_stays_silent(self):
+    def test_missing_sayso_stays_silent(self):
         self.pack_behind()
 
-        self.assertEqual(self.run_hook(with_mandate=False), (0, None))
+        self.assertEqual(self.run_hook(with_sayso=False), (0, None))
 
     def test_pack_whose_status_fails_is_skipped_silently(self):
-        (self.bin / "mandate").write_text("#!/bin/sh\necho 'status: нет pack.yaml' >&2\nexit 2\n")
+        (self.bin / "sayso").write_text("#!/bin/sh\necho 'status: нет pack.yaml' >&2\nexit 2\n")
 
         code, output, errors = self.run_hook_with_errors()
 
         self.assertEqual((code, output, errors), (0, None, ""))
 
     def test_hook_asks_status_once_per_pack(self):
-        (self.bin / "mandate").write_text(f"#!/bin/sh\necho \"$@\" >> {self.bin / 'calls.txt'}\n" + FAKE_MANDATE.partition("\n")[2])
+        (self.bin / "sayso").write_text(f"#!/bin/sh\necho \"$@\" >> {self.bin / 'calls.txt'}\n" + FAKE_SAYSO.partition("\n")[2])
         self.pack_behind()
 
         self.run_hook()
@@ -145,7 +145,7 @@ class StopHookTests(unittest.TestCase):
         self.assertEqual((self.bin / "calls.txt").read_text(), f"status --pack {self.pack} --json\n")
 
     def test_failing_command_does_not_block(self):
-        (self.bin / "mandate").write_text("#!/bin/sh\necho boom >&2\nexit 3\n")
+        (self.bin / "sayso").write_text("#!/bin/sh\necho boom >&2\nexit 3\n")
 
         code, output = self.run_hook()
 

@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from mandate import approvals, rounds, validate
+from sayso import approvals, rounds, validate
 
 KIND_WORDS = {"new": "новое поведение", "changed": "меняет существующее поведение", "guard": "существующее поведение, обязано сохраниться"}
 SOURCE_WORDS = {"jira": "из задачи", "owner": "от владельца", "agent-proposal": "предложение агента", "rebase": "из проверки ребейза"}
@@ -315,7 +315,7 @@ def main(argv=None, prog=None):
     if report.errors or report.warnings:
         print(report.text())
     if report.errors and not args.force:
-        print("Пакет не собран: исправь черновик (mandate validate draft) или запусти с --force, понимая, что подпишутся противоречия")
+        print("Пакет не собран: исправь черновик (sayso validate draft) или запусти с --force, понимая, что подпишутся противоречия")
         return 1
     draft = approvals.load_draft(args.draft)
     signed = None

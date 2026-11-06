@@ -11,7 +11,7 @@
 отдельно, и применяется он только к тестам, у которых мутации нет.
 
 Ты получаешь: каталог спеки изменения (`scenarios.yaml` и остальное), каталог пакета задачи
-`mandate task-pack` (`claims.json`), список тестов `[{scenario, test: {module, suite, name}}]` —
+`sayso task-pack` (`claims.json`), список тестов `[{scenario, test: {module, suite, name}}]` —
 сценарии `risk: high` без мутации в журнале, worktree с кодом (только чтение), `spec/config.yaml`
 проекта и каталог для результата. Писать можно только `judge.yaml` в каталог результата.
 

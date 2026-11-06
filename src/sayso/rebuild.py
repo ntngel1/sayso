@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from mandate import page, pins, task_pack
+from sayso import page, pins, task_pack
 
 OPTIONAL = (("repo_extra", "--repo-extra"), ("mutations", "--mutations"), ("weakening", "--weakening"), ("judge", "--judge"),
             ("verify", "--verify"), ("rework_done", "--rework-done"), ("config", "--config"))
@@ -15,7 +15,7 @@ OPTIONAL = (("repo_extra", "--repo-extra"), ("mutations", "--mutations"), ("weak
 def load(pack):
     path = Path(pack) / task_pack.PACK_ARGS
     if not path.exists():
-        raise FileNotFoundError(f"Нет {path}: пакет собран до pack.yaml, пересобери его mandate task-pack")
+        raise FileNotFoundError(f"Нет {path}: пакет собран до pack.yaml, пересобери его sayso task-pack")
     return yaml.safe_load(path.read_text()) or {}
 
 
@@ -46,7 +46,7 @@ def main(argv=None, prog=None):
         return 1
     head = args.head or subprocess.run(["git", "-C", saved["repo"], "rev-parse", "--short", "HEAD"],
                                        capture_output=True, text=True, check=True).stdout.strip()
-    code = task_pack.main(task_args(saved, head), prog="mandate task-pack")
+    code = task_pack.main(task_args(saved, head), prog="sayso task-pack")
     if code:
         return code
     marked = pins.mark_stale_file(pack, saved["spec"])
@@ -54,7 +54,7 @@ def main(argv=None, prog=None):
         print(f"Подписи тестов устарели, тело изменилось: помечено stale в {pins.PINS_FILE} — {marked}")
     # page берёт репозиторий из текущего каталога
     with contextlib.chdir(saved["repo"]):
-        return page.main(page_args(saved, pack, head), prog="mandate page")
+        return page.main(page_args(saved, pack, head), prog="sayso page")
 
 
 if __name__ == "__main__":

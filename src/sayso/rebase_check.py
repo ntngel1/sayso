@@ -4,7 +4,7 @@ import re
 import subprocess
 import sys
 
-from mandate import approvals, config, files as capability_files
+from sayso import approvals, config, files as capability_files
 
 PATH = re.compile(r"(?<![\w/])((?:[\w.-]+/)+[\w.-]*\w)", re.ASCII)
 SUBJECT_LIMIT = 80

@@ -8,7 +8,7 @@ import unittest
 
 import yaml
 
-from mandate import files
+from sayso import files
 
 SIGNED = {"by": "anna", "at": "2026-11-01T10:00", "hash": "abc"}
 DECISIONS = [

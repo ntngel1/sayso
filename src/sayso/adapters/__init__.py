@@ -19,6 +19,6 @@ def load(name):
     if not name:
         raise ValueError("в конфиге проекта не задан test_index (например, test_index: scalatest)")
     try:
-        return importlib.import_module(f"mandate.adapters.{name}")
+        return importlib.import_module(f"sayso.adapters.{name}")
     except ModuleNotFoundError as error:
         raise ValueError(f"нет адаптера тестов {name}") from error

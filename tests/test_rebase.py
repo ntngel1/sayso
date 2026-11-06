@@ -5,7 +5,7 @@ import unittest
 
 import yaml
 
-from mandate import rebase_check, rebase_merge
+from sayso import rebase_check, rebase_merge
 
 SCENARIOS = '''# Возврат из админки
 - id: S-1-1

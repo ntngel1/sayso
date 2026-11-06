@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from mandate import approvals, files, gate, pins, rebuild, rounds, serve, task_pack, validate, weakening
+from sayso import approvals, files, gate, pins, rebuild, rounds, serve, task_pack, validate, weakening
 
 MAX_IDS = 8
 
@@ -108,22 +108,22 @@ def next_step(facts):
     if facts.get("abandoned"):
         return "удали папку изменения или сними abandoned"
     if pack.get("behind"):
-        return f"пересобери: `mandate rebuild {pack['path']}`"
+        return f"пересобери: `sayso rebuild {pack['path']}`"
     if pack.get("stale_items"):
-        return f"перепроверь пункты {ids_text(pack['stale_items'])} и пересобери: `mandate rebuild {pack['path']}`"
+        return f"перепроверь пункты {ids_text(pack['stale_items'])} и пересобери: `sayso rebuild {pack['path']}`"
     if pack.get("open_rounds"):
-        return f"разбери пачку: `mandate rounds pending --inputs {pack['path']} --by <сессия>`"
+        return f"разбери пачку: `sayso rounds pending --inputs {pack['path']} --by <сессия>`"
     if facts.get("outside_touches"):
         return f"задета capability {ids_text(facts['outside_touches'])} вне touches: открой развилку или добавь в touches"
     if blocking:
         return f"ждёт владельца: {ids_text(blocking)}"
     if facts["reworks"]:
-        return f"переделка по {', '.join(facts['reworks'])}, затем `mandate task-pack … --rework-done {','.join(facts['reworks'])}`"
+        return f"переделка по {', '.join(facts['reworks'])}, затем `sayso task-pack … --rework-done {','.join(facts['reworks'])}`"
     if unpinned:
         return f"подпись тестов: {ids_text(unpinned)}"
     if facts["gate"]["verdict"] != "pass":
-        return f"долг: {facts['gate']['total']}, см. `mandate gate --spec {facts['spec']}`"
-    return "готово к `mandate archive`"
+        return f"долг: {facts['gate']['total']}, см. `sayso gate --spec {facts['spec']}`"
+    return "готово к `sayso archive`"
 
 
 def status(spec_dir, pack=None, saved=None):

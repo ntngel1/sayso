@@ -9,7 +9,7 @@ DEFAULTS = {
     "test_command": None,
     "compile_command": None,
     "cleanup_command": None,
-    "lock_file": "/tmp/mandate-{uid}.lock",
+    "lock_file": "/tmp/sayso-{uid}.lock",
     "runs_dir": "local/review-pack/runs",
     "browse_url": "",
     "module_dirs": [],

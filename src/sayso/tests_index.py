@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import sys
 
-from mandate import adapters, config
+from sayso import adapters, config
 
 
 def main(argv=None, prog=None):

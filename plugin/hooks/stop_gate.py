@@ -55,7 +55,7 @@ def find_packs(cwd):
 def task_status(pack, cwd):
     """Старые пакеты без pack.yaml, пакеты других worktree и заархивированные спеки агент этого хода не исправит:
     `status` на них падает или называет чужой repo — пакет пропускается молча."""
-    result = run(["mandate", "status", "--pack", str(pack), "--json"], cwd)
+    result = run(["sayso", "status", "--pack", str(pack), "--json"], cwd)
     if result.returncode != 0:
         return None
     facts = json.loads(result.stdout)
@@ -69,11 +69,11 @@ def check(pack, facts):
     state = facts["pack"]
     if state["behind"]:
         found.append(f"{pack}: собран не на голове worktree ({state['head'][:9]}, а HEAD {state['worktree_head'][:9]}), "
-                     f"пересобери: `mandate rebuild {pack}`")
+                     f"пересобери: `sayso rebuild {pack}`")
     ids = state["stale_items"]
     if ids:
         more = f" и ещё {len(ids) - MAX_IDS}" if len(ids) > MAX_IDS else ""
-        found.append(f"{pack}: пункты устарели: {', '.join(ids[:MAX_IDS])}{more}, перепроверь их и пересобери: `mandate rebuild {pack}`")
+        found.append(f"{pack}: пункты устарели: {', '.join(ids[:MAX_IDS])}{more}, перепроверь их и пересобери: `sayso rebuild {pack}`")
     debt = f"{pack}: долг: {facts['gate']['total']} ({facts['gate']['verdict']}) — ждёт владельца, хук его не блокирует"
     return found + [debt] if found else []
 
@@ -87,7 +87,7 @@ def main():
         return 0
     cwd = Path(event.get("cwd") or os.getcwd()).resolve()
     packs = find_packs(cwd)
-    if not packs or not shutil.which("mandate"):
+    if not packs or not shutil.which("sayso"):
         return 0
     found = []
     try:
@@ -95,9 +95,9 @@ def main():
             facts = task_status(pack, cwd)
             found += check(pack, facts) if facts else []
     except OutOfTime:
-        print(f"mandate stop-хук: не успел проверить {len(packs) - done} пакетов", file=sys.stderr)
+        print(f"sayso stop-хук: не успел проверить {len(packs) - done} пакетов", file=sys.stderr)
     except (HookError, OSError, ValueError, KeyError) as error:
-        print(f"mandate stop-хук пропущен: {error}", file=sys.stderr)
+        print(f"sayso stop-хук пропущен: {error}", file=sys.stderr)
         return 0
     if found:
         print(json.dumps({"decision": "block", "reason": "\n".join(found)}, ensure_ascii=False))

@@ -8,7 +8,7 @@ from unittest import mock
 
 import yaml
 
-from mandate import approvals, gate
+from sayso import approvals, gate
 
 SCENARIOS = [{"id": "S-1-1", "title": "Админ возвращает продажу", "given": "продажа оплачена", "when": "админ вызывает возврат",
               "then": "ответ 200", "kind": "new", "risk": "high"},

@@ -16,7 +16,7 @@ description: Пакет проверки большого изменения д�
 
 ## 1. Предмет, конфиг и каталог
 
-- Команды ниже — CLI `mandate` (пакет репозитория mandate); запускай их из корня проверяемого репозитория.
+- Команды ниже — CLI `sayso` (пакет репозитория sayso); запускай их из корня проверяемого репозитория.
 - Конфиг проекта — `spec/config.yaml` в корне репозитория: адаптер тестов (`test_index`), команды прогона
   мутаций, внешние системы (`externals`) и особенности интеграционных тестов (`integration_note`). Прочитай его
   до начала. Нет конфига — индекс тестов и мутации не запустятся: попроси владельца его завести.
@@ -30,7 +30,7 @@ description: Пакет проверки большого изменения д�
 ## 2. Индекс тестов
 
 ```bash
-mandate tests-index --base <база> --out local/review-pack/<тема>/tests.json
+sayso tests-index --base <база> --out local/review-pack/<тема>/tests.json
 ```
 
 Индекс — вход картографа: по нему он проверяет, чем подтверждено утверждение. Пустой индекс при изменённых спеках — признак, что синтаксис теста
@@ -41,9 +41,9 @@ mandate tests-index --base <база> --out local/review-pack/<тема>/tests.j
 Помощники идут по очереди, чтобы картограф не дублировал допущения аудитора. При `mode: light` в `change.yaml`
 изменения аудитор не нужен: картограф идёт сразу.
 
-1. `mandate:assumption-auditor` по [контракту](references/auditor.md) — пишет `assumptions.json`.
+1. `sayso:assumption-auditor` по [контракту](references/auditor.md) — пишет `assumptions.json`.
    Пока он работает, параллельно можно запустить мутации (раздел 4) — это не помощник, а скрипт.
-2. `mandate:cartographer` по [контракту](references/cartographer.md) — получает `assumptions.json` и пишет
+2. `sayso:cartographer` по [контракту](references/cartographer.md) — получает `assumptions.json` и пишет
    `tour.json` (только потоки и их файлы — для фильтра, подписей и проверки покрытия),
    `claims.json` и `decisions.json` (развилки, где поведение выбрал не владелец).
 
@@ -69,9 +69,9 @@ mandate tests-index --base <база> --out local/review-pack/<тема>/tests.j
 Мутация — состязательный датчик, а не метрика покрытия: её дело — найти правило без теста.
 
 У пакета задачи `high`-сценарий, где мутация неуместна (текст ошибки, письмо, лог, формат документа), остаётся
-без мутации в журнале. Для его тестов позови `mandate:judge` по [контракту](references/judge.md): передай
+без мутации в журнале. Для его тестов позови `sayso:judge` по [контракту](references/judge.md): передай
 каталог спеки, каталог пакета `task-pack`, список `{scenario, test: {module, suite, name}}` таких тестов, worktree,
-`spec/config.yaml` и каталог результата. Его `judge.yaml` передай `mandate task-pack … --judge <judge.yaml>`:
+`spec/config.yaml` и каталог результата. Его `judge.yaml` передай `sayso task-pack … --judge <judge.yaml>`:
 вердикт `protects` по текущему телу засчитывается вместо пойманной мутации. Судья — вероятностная улика,
 слабее мутации: у теста с мутацией не учитывается, а в сводке такие тесты называй отдельно.
 
@@ -87,11 +87,11 @@ mandate tests-index --base <база> --out local/review-pack/<тема>/tests.j
 
 `module` и `tests` подставляются в `test_command` конфига вместо `{module}` и `{tests}` (тесты — через пробел).
 
-Если у изменения есть журнал исполнителя, начни план с его `mutation`: `mandate mutations-plan --journal <журнал>
+Если у изменения есть журнал исполнителя, начни план с его `mutation`: `sayso mutations-plan --journal <журнал>
 --out <план> --commits <sha,sha> --repo <worktree>` сливает одинаковые правки и отбрасывает те, чей `old` в файле не ровно один.
 
 ```bash
-mandate mutations --mutations local/review-pack/<тема>/mutations-plan.json
+sayso mutations --mutations local/review-pack/<тема>/mutations-plan.json
 ```
 
 Скрипт берёт блокировку (`lock_file` конфига), копирует рабочее дерево во временный worktree, один раз
@@ -109,8 +109,8 @@ mandate mutations --mutations local/review-pack/<тема>/mutations-plan.json
 Каждой выжившей дай класс в `mutations.json` результатов:
 
 ```bash
-mandate triage --results local/review-pack/<тема>/mutations.json m3 equivalent --why "порядок проверок не влияет на ответ"
-mandate triage --results local/review-pack/<тема>/mutations.json --list
+sayso triage --results local/review-pack/<тема>/mutations.json m3 equivalent --why "порядок проверок не влияет на ответ"
+sayso triage --results local/review-pack/<тема>/mutations.json --list
 ```
 
 `equivalent` — правка не меняет поведение; `diagnostic` — сломано, но исход по замыслу не наблюдаем
@@ -121,12 +121,12 @@ mandate triage --results local/review-pack/<тема>/mutations.json --list
 После мутаций проверь, не ослаблены ли сами тесты: мутации не видят выключенный тест или удалённый ассерт.
 
 ```bash
-mandate weakening --base <база> --head <sha> --out local/review-pack/<тема>/weakening.json
+sayso weakening --base <база> --head <sha> --out local/review-pack/<тема>/weakening.json
 ```
 
 Находки по файлу: файл удалён, тест исчез, тест стал `pending`/`ignore`/`cancel`/`assume`, удалены строки
 с ассертами (до 5 на файл, остальное счётчиком). Переименованный тест выглядит как удалённый и
-добавленный — решает владелец. Файл передай странице: `mandate page … --weakening
+добавленный — решает владелец. Файл передай странице: `sayso page … --weakening
 local/review-pack/<тема>/weakening.json` (у пакета задачи — `task-pack --weakening`). Карточка «Что ослабло» —
 на файл, «верно» на ней значит «ослабление оправдано».
 
@@ -135,14 +135,14 @@ local/review-pack/<тема>/weakening.json` (у пакета задачи — `
 Передай помощникам SHA проверяемого коммита и проверь их результат до сборки страницы:
 
 ```bash
-mandate validate check --inputs local/review-pack/<тема> --base <база> --head <sha>
+sayso validate check --inputs local/review-pack/<тема> --base <база> --head <sha>
 ```
 
 Ошибки — не повод собирать с `--force`: верни их помощнику, который писал файл, и проверь снова.
-`mandate page` сам повторяет проверку и без `--force` не собирает страницу из пакета с ошибками.
+`sayso page` сам повторяет проверку и без `--force` не собирает страницу из пакета с ошибками.
 
 ```bash
-mandate page --inputs local/review-pack/<тема> --base <база> [--head <sha>] [--branch <ветка>] \
+sayso page --inputs local/review-pack/<тема> --base <база> [--head <sha>] [--branch <ветка>] \
   [--weakening local/review-pack/<тема>/weakening.json] --title "Разбор PR #1234" --subtitle "PROJ-1234 · тема" --out local/review-pack/<тема>/page.html
 ```
 
@@ -159,15 +159,15 @@ mandate page --inputs local/review-pack/<тема> --base <база> [--head <sh
 Владелец разбирает очередь и отправляет замечания пачкой; ты отвечаешь на пачку целиком, ответы
 появляются на странице, владелец принимает их или возвращает следующей пачкой.
 
-1. Зарегистрируй пакет и дай владельцу адрес: `mandate serve --inputs
+1. Зарегистрируй пакет и дай владельцу адрес: `sayso serve --inputs
    local/review-pack/<тема>` (в фоне). Сервер один на все сессии: если он уже работает, команда только
    добавит пакет и напечатает `http://127.0.0.1:8765/p/<пакет>/`; все проверки — на
    `http://127.0.0.1:8765/`. Список хранится в `~/.review-pack/packs.json`. Сервер слушает только
    `127.0.0.1`, оценки пишет в `verdicts.json` пакета, пачки — в его `rounds/`.
 2. Жди пачку фоновой командой, она завершится, когда пачка придёт и ты её захватишь:
-   `mandate rounds pending --inputs local/review-pack/<тема> --by <ветка> --wait 3600`.
+   `sayso rounds pending --inputs local/review-pack/<тема> --by <ветка> --wait 3600`.
    Захват не даст двум сессиям разбирать одну пачку; если взявшая её сессия умерла —
-   `mandate rounds release --round <N>` (через 2 часа захват истекает сам). Не опрашивай папку вручную.
+   `sayso rounds release --round <N>` (через 2 часа захват истекает сам). Не опрашивай папку вручную.
 3. Разбери `rounds/<N>-request.json`. Пункт без `followup_of` — первое замечание: `verdict` и
    `note` владельца, у решения ещё `choice`/`choiceText` (`alt…` — сделать эту альтернативу, `own` —
    сделать по `note`, `ask` — объяснить). С `followup_of` — владелец не принял твой ответ из той
@@ -176,7 +176,7 @@ mandate page --inputs local/review-pack/<тема> --base <база> [--head <sh
    одним изменением, противоречащие — не чини, а верни владельцу.
 4. Исправления — по правилам репозитория (`CLAUDE.md` проекта): ветка и worktree, форматирование,
    компиляция и тесты затронутых модулей, формат коммита, без обхода хуков. Не пушь без просьбы владельца.
-5. Запиши `rounds/<N>-response.json` и проверь: `mandate rounds check
+5. Запиши `rounds/<N>-response.json` и проверь: `sayso rounds check
    --inputs local/review-pack/<тема> --round <N>`.
 
 ```json
@@ -189,12 +189,12 @@ mandate page --inputs local/review-pack/<тема> --base <база> [--head <sh
 `fixed` — только с коммитом; `answered` — ответ без правок; `disagree` — считаешь, что владелец
 не прав, и объясняешь почему; `needs-owner` — без его решения дальше нельзя. Не выдавай догадку о
 внешней системе за факт — пиши, что проверено, а что нет.
-6. Если правки меняли код, найди устаревшие пункты: `mandate validate stale
+6. Если правки меняли код, найди устаревшие пункты: `sayso validate stale
    --inputs local/review-pack/<тема>` (пункты, чей код изменился после коммита из `pack.json`). Их нужно
    перепроверить и пересобрать пакет по новому коммиту — скажи об этом владельцу в ответе.
    Если забудешь, Stop-хук плагина не даст закончить ход и сам перечислит устаревшие пункты.
    У пакета задачи что устарело, что ждёт владельца и что делать дальше, не вычисляй сам — спроси
-   `mandate status --pack local/review-pack/<тема>`.
+   `sayso status --pack local/review-pack/<тема>`.
 7. Снова запусти ожидание (шаг 2). Владелец увидит ответы в группе «Ответы» через несколько секунд.
 
 ## 7. Сводка

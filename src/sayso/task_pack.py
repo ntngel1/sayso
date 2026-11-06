@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from mandate import adapters, approvals, config, draft_pack, mutations_plan, pin_pack, pins, questions, rounds, weakening
+from sayso import adapters, approvals, config, draft_pack, mutations_plan, pin_pack, pins, questions, rounds, weakening
 
 SECTIONS = ("forks", "tests", "resign", "verify", "optional", "signed")
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -549,7 +549,7 @@ def resolved_list(value):
 
 
 def saved_args(args, head):
-    """Аргументы сборки для `mandate rebuild`: пути абсолютные, чтобы пересборка не зависела от каталога запуска."""
+    """Аргументы сборки для `sayso rebuild`: пути абсолютные, чтобы пересборка не зависела от каталога запуска."""
     return {"spec": str(Path(args.spec).resolve()), "journal": str(Path(args.journal).resolve()), "repo": str(Path(args.repo).resolve()),
             "repo_extra": ",".join(f"{prefix}={extra_text(Path(path).resolve(), sha)}" for prefix, (path, sha) in repo_extras(args.repo_extra).items()),
             "mutations": resolved_list(args.mutations), "weakening": str(Path(args.weakening).resolve()) if args.weakening else "",
@@ -570,7 +570,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--subtitle", default="", help="подзаголовок")
     parser.add_argument("--repo-extra", default="", help="соседние worktree: префикс=путь[@sha] через запятую; префикс — первый сегмент module до «/» и ссылок на код; @sha — коммит, по которому проверяются ссылки")
     parser.add_argument("--mutations", help="результаты мутаций: mutations.json или каталоги с ними через запятую — доказательства для подписи тестов")
-    parser.add_argument("--weakening", help="weakening.json от mandate weakening: ослабленные тесты — группой «Что ослабло» во вкладку «Тесты»")
+    parser.add_argument("--weakening", help="weakening.json от sayso weakening: ослабленные тесты — группой «Что ослабло» во вкладку «Тесты»")
     parser.add_argument("--judge", help="judge.yaml судьи: у high-теста без мутации вердикт «защищает» по текущему телу заменяет пойманную мутацию")
     parser.add_argument("--verify", help="каталог пакета Verify с compare.yaml: остаток сверки — во вкладку «Проверка»")
     parser.add_argument("--slots", help="эксперимент: slots.yaml — dimensions и значения слотов по сценариям для шапки pin-карточки")

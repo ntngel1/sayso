@@ -4,7 +4,7 @@ import unittest
 
 import yaml
 
-from mandate import archive, validate
+from sayso import archive, validate
 from test_task import TaskFixture
 
 EXTRA = """- id: S-1-3

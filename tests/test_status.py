@@ -8,7 +8,7 @@ import unittest
 
 import yaml
 
-from mandate import approvals, status, validate
+from sayso import approvals, status, validate
 
 SCENARIOS = [{"id": "S-1-1", "title": "Админ возвращает продажу", "given": "продажа оплачена", "when": "админ вызывает возврат",
               "then": "ответ 200", "kind": "new", "risk": "high"},
@@ -113,7 +113,7 @@ class StatusTests(unittest.TestCase):
         facts = self.status("--spec", str(self.spec))
 
         self.assertEqual((facts["phase"], facts["gate"]["verdict"]), ("ready", "pass"))
-        self.assertEqual(facts["next"], "готово к `mandate archive`")
+        self.assertEqual(facts["next"], "готово к `sayso archive`")
 
     def test_test_signature_by_judge_is_counted_apart(self):
         self.sign()
@@ -133,7 +133,7 @@ class StatusTests(unittest.TestCase):
         facts = self.status("--spec", str(self.spec), "--pack", str(pack))
 
         self.assertEqual((facts["pack"]["behind"], facts["pack"]["worktree_head"]), (True, head))
-        self.assertEqual(facts["next"], f"пересобери: `mandate rebuild {pack}`")
+        self.assertEqual(facts["next"], f"пересобери: `sayso rebuild {pack}`")
 
     def test_pack_alone_takes_spec_from_pack_yaml(self):
         self.sign()
@@ -187,7 +187,7 @@ class StatusTests(unittest.TestCase):
 
         self.assertNotIn("outside_touches", facts)
         self.assertIn("nope", facts["outside_touches_error"])
-        self.assertEqual(facts["next"], "готово к `mandate archive`")
+        self.assertEqual(facts["next"], "готово к `sayso archive`")
         self.assertIn(f"Задетые capability не посчитаны: {facts['outside_touches_error']}", status.report(facts))
 
     def test_spec_without_pack_has_no_outside_touches(self):
@@ -196,7 +196,7 @@ class StatusTests(unittest.TestCase):
         facts = self.status("--spec", str(self.spec))
 
         self.assertNotIn("outside_touches", facts)
-        self.assertEqual(facts["next"], "готово к `mandate archive`")
+        self.assertEqual(facts["next"], "готово к `sayso archive`")
 
     def test_light_mode_is_in_facts_and_first_line(self):
         self.write("change.yaml", {"task": "KO-1", "mode": "light"})

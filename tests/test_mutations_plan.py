@@ -6,7 +6,7 @@ import unittest
 
 import yaml
 
-from mandate import mutations, mutations_plan
+from sayso import mutations, mutations_plan
 
 SERVICE = "app/services/OrderService.scala"
 

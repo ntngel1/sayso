@@ -861,7 +861,7 @@ function productView() {
   $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Вопросы продукту</h2>
     <button type="button" class="c-send" data-product-copy ${productOpen().length ? '' : 'disabled'}>Скопировать все открытые</button><span class="hint" id="product-copied"></span></div>
     ${PRODUCT.map(productCardHtml).join('') || '<p class="empty">Предварительных подписей с вопросом нет.</p>'}</div>`;
-  $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Вопросы из предварительных подписей. «Задал» — вопрос ушёл продукту; «выбор подтверждён» и «снять» закрывают его, и при mandate approve с подписи снимается пометка «предварительно». «Выбрать заново» открывает пункт — после нового выбора вопрос закрыт как «выбрано заново».</p></div>`;
+  $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Вопросы из предварительных подписей. «Задал» — вопрос ушёл продукту; «выбор подтверждён» и «снять» закрывают его, и при sayso approve с подписи снимается пометка «предварительно». «Выбрать заново» открывает пункт — после нового выбора вопрос закрыт как «выбрано заново».</p></div>`;
 }
 const productDrafts = () => PRODUCT.filter(q => {
   const state = productState(q), note = (state.note || '').trim();
@@ -1015,7 +1015,7 @@ function buildHtml() {
   if (!b || (!b.behind && !b.error)) return '';
   const where = `пакет собран на ${esc(b.built.slice(0, 9))}, в ветке ${esc(b.head.slice(0, 9))}`;
   const text = b.error ? `Пересборка упала: ${esc(b.error)}` : `Пакет отстал от ветки: ${where}`;
-  return `<span class="send-error build-stale" title="${b.error ? where : 'mandate rebuild или serve --watch'}">${text}</span>`;
+  return `<span class="send-error build-stale" title="${b.error ? where : 'sayso rebuild или serve --watch'}">${text}</span>`;
 }
 async function syncBuild() {
   try {
@@ -1090,7 +1090,7 @@ function showNoServer() {
   document.documentElement.dataset.mode = '';
   $('view-queue').innerHTML = `<div class="no-server"><h1>Страница работает через локальный сервер</h1>
     <p>Оценки и пачки замечаний хранятся в каталоге пакета, поэтому открой её с сервера:</p>
-    <pre class="patch">mandate serve --inputs ${esc(DATA.inputs)}</pre>
+    <pre class="patch">sayso serve --inputs ${esc(DATA.inputs)}</pre>
     <p>и перейди на <span class="mono">http://127.0.0.1:8765/</span>.</p></div>`;
 }
 
@@ -1850,7 +1850,7 @@ async function refreshData() {
 (async () => {
   let data = null;
   try { data = await loadData(); } catch (err) { data = null; }
-  if (!data) { document.getElementById('view-queue').innerHTML = '<p class="no-data">Открой страницу через mandate serve</p>'; return; }
+  if (!data) { document.getElementById('view-queue').innerHTML = '<p class="no-data">Открой страницу через sayso serve</p>'; return; }
   boot.builtAt = data.built_at;
   boot.running = app(data, { life: new AbortController() });
   setInterval(refreshData, DATA_CHECK_MS);

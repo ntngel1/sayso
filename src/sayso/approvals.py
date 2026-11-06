@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from mandate import rounds
+from sayso import rounds
 
 DRAFT_FILES = {"scenario": "scenarios.yaml", "decision": "decisions.yaml", "assumption": "assumptions.yaml"}
 PACK_FILES = {"scenario": "claims.json", "decision": "decisions.json", "assumption": "assumptions.json"}
@@ -406,7 +406,7 @@ def main(argv=None, prog=None):
         print(f"Групповая подпись снята, пункт не guard ({len(ungrouped)}): {', '.join(ungrouped)}")
     if task:
         # pins импортирует approvals: импорт на уровне модуля замкнул бы цикл
-        from mandate import pins
+        from sayso import pins
         pins.approve_task(args.pack, args.draft, task["journal"], args.by, PIN_PREFIX)
         checked = verify_verdicts(args.pack, args.by)
         if checked:

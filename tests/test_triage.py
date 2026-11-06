@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from mandate import triage
+from sayso import triage
 
 
 class TriageTests(unittest.TestCase):

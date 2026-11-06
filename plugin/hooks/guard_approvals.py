@@ -2,8 +2,8 @@ import json
 from pathlib import PurePath
 import sys
 
-PROTECTED = {"approvals.yaml": "только `mandate approve` по оценкам владельца в консоли",
-             "pins.yaml": "только `mandate pin-approve` по оценкам владельца в консоли",
+PROTECTED = {"approvals.yaml": "только `sayso approve` по оценкам владельца в консоли",
+             "pins.yaml": "только `sayso pin-approve` по оценкам владельца в консоли",
              "waivers.yaml": "только владелец: waiver — его решение принять долг"}
 REASON = ("{name} — решения владельца, агенту запись в него запрещена. "
           "Файл пишет {writer}; если подпись или waiver нужны, попроси владельца разобрать пункт.")

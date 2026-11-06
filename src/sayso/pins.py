@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from mandate import approvals, pin_pack, rounds
+from sayso import approvals, pin_pack, rounds
 
 PINS_FILE = "pins.yaml"
 ITEM_START = re.compile(r"^-\s+id:\s*(\S+)")
@@ -230,7 +230,7 @@ def check(report, claims, pins_path):
             elif entry.get("body_hash") != test["body_hash"] and entry.get("stale"):
                 report.warn(where, f"тело {named} изменилось после подписи, подпись устарела")
             elif entry.get("body_hash") != test["body_hash"]:
-                report.error(where, f"тело {named} изменилось после подписи, а подпись не помечена stale: запусти mandate approve")
+                report.error(where, f"тело {named} изменилось после подписи, а подпись не помечена stale: запусти sayso approve")
             elif entry.get("verdict") == "rejected" and claim.get("risk") == "high":
                 report.warn(where, f"владелец отклонил {named}: {entry.get('note', '')}")
 

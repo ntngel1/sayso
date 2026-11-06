@@ -12,7 +12,7 @@ import urllib.request
 
 import yaml
 
-from mandate import approvals, rounds
+from sayso import approvals, rounds
 
 MARKER_HEADER = "X-Review-Pack"
 MAX_BODY = 2 * 1024 * 1024
@@ -289,7 +289,7 @@ def watch_once(registry, seen, run=subprocess.run):
         saved = yaml.safe_load(saved_path.read_text()) or {}
         state = watched_state(saved)
         if name in seen and seen[name] != state:
-            result = run([sys.executable, "-m", "mandate.cli", "rebuild", pack["inputs"]], capture_output=True, text=True)
+            result = run([sys.executable, "-m", "sayso.cli", "rebuild", pack["inputs"]], capture_output=True, text=True)
             tail = (result.stderr or result.stdout or "").strip().splitlines()[-1:] or [""]
             print(f"{name}: пересборка {'готова' if result.returncode == 0 else 'упала: ' + tail[0]}", flush=True)
             failure = Path(pack["inputs"]) / REBUILD_FAILURE
@@ -342,7 +342,7 @@ def main(argv=None, prog=None):
         print(f"Проверка {name} убрана из списка" if name else "Такой проверки в списке нет")
         return 0
     if not (Path(args.inputs) / "page.html").exists():
-        print(f"Нет {Path(args.inputs) / 'page.html'}: сначала собери страницу: mandate page")
+        print(f"Нет {Path(args.inputs) / 'page.html'}: сначала собери страницу: sayso page")
         return 1
     name = register(args.registry, args.inputs)
     url = f"http://127.0.0.1:{args.port}/p/{name}/"

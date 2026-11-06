@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-from mandate import approvals, config, rounds, validate, weakening
+from sayso import approvals, config, rounds, validate, weakening
 
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
@@ -196,7 +196,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--browse-url", help="префикс ссылок на файлы в репозитории; по умолчанию browse_url из конфига")
     parser.add_argument("--out", required=True, help="куда записать HTML")
     parser.add_argument("--draft", action="store_true", help="пакет из черновика спеки: без diff и базы")
-    parser.add_argument("--weakening", help="weakening.json от mandate weakening: группа «Что ослабло» после мутаций")
+    parser.add_argument("--weakening", help="weakening.json от sayso weakening: группа «Что ослабло» после мутаций")
     parser.add_argument("--force", action="store_true", help="собрать страницу, даже если проверка пакета нашла ошибки")
     config.add_argument(parser)
     args = parser.parse_args(argv)

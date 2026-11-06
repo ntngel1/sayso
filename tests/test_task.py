@@ -10,7 +10,7 @@ import unittest
 
 import yaml
 
-from mandate import approvals, draft_pack, page, pin_pack, pins, questions, rebuild, rounds, task_pack, timing, validate
+from sayso import approvals, draft_pack, page, pin_pack, pins, questions, rebuild, rounds, task_pack, timing, validate
 from test_pin import JOURNAL, SPEC_FILE, PinFixture
 
 DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "что отвечать",
@@ -159,7 +159,7 @@ class TaskPackTests(TaskFixture):
         self.build_task()
         out = self.pack / "page.html"
 
-        subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
+        subprocess.run([sys.executable, "-m", "sayso.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
                         "--out", str(out)], cwd=self.root, capture_output=True, text=True, check=True)
 
         data = json.loads((out.parent / "data.json").read_text())
@@ -287,7 +287,7 @@ console.log(JSON.stringify([paragraphsHtml(e), pinMoreHtml(e)]));"""
         items = self.build_task()
         out = self.pack / "page.html"
 
-        subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
+        subprocess.run([sys.executable, "-m", "sayso.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
                         "--out", str(out)], cwd=self.root, capture_output=True, text=True, check=True)
 
         data = json.loads((out.parent / "data.json").read_text())
@@ -1278,7 +1278,7 @@ class CauseExcerptTests(TaskFixture):
         self.build_task()
         out = self.pack / "page.html"
 
-        subprocess.run([sys.executable, "-m", "mandate.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
+        subprocess.run([sys.executable, "-m", "sayso.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
                         "--out", str(out)], cwd=self.root, capture_output=True, text=True, check=True)
 
         data = json.loads((out.parent / "data.json").read_text())

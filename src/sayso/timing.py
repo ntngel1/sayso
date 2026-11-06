@@ -4,7 +4,7 @@ from pathlib import Path
 import statistics
 import sys
 
-from mandate import approvals, rounds
+from sayso import approvals, rounds
 
 PAUSE_LIMIT = 600
 

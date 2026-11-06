@@ -4,7 +4,7 @@ import sys
 
 import yaml
 
-from mandate import approvals
+from sayso import approvals
 
 
 def chosen_text(item, entry):
