@@ -56,13 +56,24 @@ def read_tour(path):
 
 class Report:
     def __init__(self):
-        self.errors, self.warnings = [], []
+        self.found = {"errors": [], "warnings": []}
 
     def error(self, where, message):
-        self.errors.append(f"{where}: {message}")
+        self.found["errors"].append({"where": where, "message": message})
 
     def warn(self, where, message):
-        self.warnings.append(f"{where}: {message}")
+        self.found["warnings"].append({"where": where, "message": message})
+
+    @property
+    def errors(self):
+        return [f"{entry['where']}: {entry['message']}" for entry in self.found["errors"]]
+
+    @property
+    def warnings(self):
+        return [f"{entry['where']}: {entry['message']}" for entry in self.found["warnings"]]
+
+    def json(self):
+        return json.dumps(self.found, ensure_ascii=False, indent=1)
 
     def text(self):
         lines = []
@@ -400,7 +411,7 @@ def capability_main(args):
         return found
 
     report = check_capability(args.spec, locate)
-    print(report.text())
+    print(report.json() if args.json else report.text())
     return 1 if report.errors else 0
 
 
@@ -422,6 +433,8 @@ def main(argv=None, prog=None):
     capability.add_argument("--repo", default=".", help="worktree с тестами")
     capability.add_argument("--repo-extra", default="", help="соседние worktree для тестов: префикс=путь через запятую, как у task-pack")
     config.add_argument(capability)
+    for command in (check, stale, capability):
+        command.add_argument("--json", action="store_true", help="результат JSON в stdout вместо текста")
     args = parser.parse_args(argv)
     if args.command == "capability":
         return capability_main(args)
@@ -429,7 +442,7 @@ def main(argv=None, prog=None):
 
     if args.command == "check":
         report = validate(root, args.inputs, args.base, args.head, test_path(config.load(args.config, root)), args.draft)
-        print(report.text())
+        print(report.json() if args.json else report.text())
         return 1 if report.errors else 0
 
     since = args.since or (json.loads((Path(args.inputs) / "pack.json").read_text()) if (Path(args.inputs) / "pack.json").exists() else {}).get("head")
@@ -437,6 +450,9 @@ def main(argv=None, prog=None):
         print("Не знаю, по какому коммиту собран пакет: укажи --since")
         return 1
     items = stale_items(root, args.inputs, since, args.to)
+    if args.json:
+        print(json.dumps({"items": items}, ensure_ascii=False, indent=1))
+        return 0
     for item in items:
         print(f"{item['id']}: {item['title']} — {', '.join(item['files'])}")
     print(f"Устарело пунктов: {len(items)}" if items else "Код пунктов после разбора не менялся")

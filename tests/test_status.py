@@ -1,0 +1,151 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+from mandate import approvals, status, validate
+
+SCENARIOS = [{"id": "S-1-1", "title": "Админ возвращает продажу", "given": "продажа оплачена", "when": "админ вызывает возврат",
+              "then": "ответ 200", "kind": "new", "risk": "high"},
+             {"id": "S-1-2", "title": "Возврат без права отклонён", "given": "нет права", "when": "вызывает возврат",
+              "then": "ответ 403", "kind": "guard", "risk": "high"}]
+DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "что отвечать",
+              "options": [{"id": "a", "text": "409", "consequence": "как параллельный"}, {"id": "b", "text": "503", "consequence": "ошибка"}],
+              "recommendation": "a", "raised": "implementation", "implemented": "a", "blocking": False},
+             {"id": "D-1-2", "title": "Блокирующая развилка", "question": "что делать",
+              "options": [{"id": "a", "text": "так", "consequence": "одно"}, {"id": "b", "text": "иначе", "consequence": "другое"}],
+              "recommendation": "a", "raised": "implementation", "blocking": True}]
+PIN = {"scenario": "S-1-1", "test": {"module": "admin", "suite": "RefundSpec", "name": "S-1-1 возврат"}, "body_hash": "abc",
+       "by": "anna", "at": "2026-11-01T10:00", "verdict": "approved"}
+
+
+class StatusTests(unittest.TestCase):
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.git("init", "-q")
+        (self.root / "a.txt").write_text("a\n")
+        self.commit()
+        self.spec = self.root / "spec/changes/KO-1"
+        self.spec.mkdir(parents=True)
+        self.write("change.yaml", {"task": "KO-1"})
+        self.write("scenarios.yaml", SCENARIOS)
+        self.write("decisions.yaml", DECISIONS)
+        self.signed = {"S-1-1": {"verdict": "approved"}, "D-1-1": {"chosen": "a", "chosen_via": "manual"},
+                       "D-1-2": {"chosen": "a", "chosen_via": "recommendation"}}
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, check=True).stdout
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "next")
+        return self.git("rev-parse", "HEAD").strip()
+
+    def write(self, name, data):
+        (self.spec / name).write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
+
+    def sign(self):
+        items = {item["id"]: (kind, item) for kind, items in (("scenario", SCENARIOS), ("decision", DECISIONS)) for item in items}
+        self.write("approvals.yaml", [{"id": item_id, "hash": approvals.item_hash(*items[item_id]), "by": "anna", "at": "2026-11-01T10:00", **fields}
+                                      for item_id, fields in self.signed.items()])
+
+    def make_pack(self):
+        pack = self.root / "local/review-pack/ko-1"
+        pack.mkdir(parents=True)
+        (pack / "pack.json").write_text(json.dumps({"title": "KO-1", "head": self.git("rev-parse", "HEAD").strip(), "task": True}))
+        (pack / "pack.yaml").write_text(yaml.safe_dump({"spec": str(self.spec), "journal": str(self.root / "journal.yaml"),
+                                                        "repo": str(self.root), "mutations": "", "rework_done": ""}))
+        return pack
+
+    def status(self, *flags):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = status.main([*flags, "--json"])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    def test_spec_without_signatures_is_in_intake(self):
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertEqual((facts["task"], facts["phase"]), ("KO-1", "intake"))
+        self.assertEqual(facts["counts"]["scenarios"], {"total": 2, "signed": 0, "unsigned": 1, "guard": 1})
+
+    def test_open_blocking_fork_waits_for_owner(self):
+        del self.signed["D-1-2"]
+        self.sign()
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertEqual(facts["phase"], "approve")
+        self.assertEqual(facts["forks"], [{"id": "D-1-2", "title": "Блокирующая развилка", "raised": "implementation", "blocking": True, "implemented": None}])
+        self.assertEqual(facts["next"], "ждёт владельца: D-1-2")
+
+    def test_choice_other_than_implemented_is_a_rework(self):
+        self.signed["D-1-1"]["chosen"] = "b"
+        self.sign()
+        self.write("pins.yaml", [])
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertEqual((facts["phase"], facts["reworks"], facts["tests_locked"]), ("implement", ["D-1-1"], True))
+        self.assertTrue(facts["next"].startswith("переделка по D-1-1, затем"))
+
+    def test_high_scenario_without_test_signature_is_in_pin(self):
+        self.sign()
+        self.write("pins.yaml", [])
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertEqual(facts["phase"], "pin")
+        self.assertEqual((facts["pins"]["missing_ids"], facts["next"]), (["S-1-1"], "подпись тестов: S-1-1"))
+
+    def test_change_without_debt_is_ready_for_archive(self):
+        self.sign()
+        self.write("pins.yaml", [PIN])
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertEqual((facts["phase"], facts["gate"]["verdict"]), ("ready", "pass"))
+        self.assertEqual(facts["next"], "готово к `mandate archive`")
+
+    def test_pack_behind_worktree_head_asks_for_rebuild(self):
+        self.sign()
+        self.write("pins.yaml", [PIN])
+        pack = self.make_pack()
+        (self.root / "a.txt").write_text("b\n")
+        head = self.commit()
+
+        facts = self.status("--spec", str(self.spec), "--pack", str(pack))
+
+        self.assertEqual((facts["pack"]["behind"], facts["pack"]["worktree_head"]), (True, head))
+        self.assertEqual(facts["next"], f"пересобери: `mandate rebuild {pack}`")
+
+    def test_pack_alone_takes_spec_from_pack_yaml(self):
+        self.sign()
+        pack = self.make_pack()
+
+        facts = self.status("--pack", str(pack))
+
+        self.assertEqual((facts["spec"], facts["pack"]["behind"], facts["pack"]["open_rounds"]), (str(self.spec), False, []))
+
+    def test_validate_check_json_gives_errors_and_warnings(self):
+        inputs = self.root / "empty"
+        inputs.mkdir()
+
+        with contextlib.chdir(self.root), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = validate.main(["check", "--inputs", str(inputs), "--draft", "--json"])
+
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out.getvalue()), {"errors": [{"where": "tour.json", "message": "файла нет"},
+                                                                 {"where": "claims.json", "message": "файла нет"}], "warnings": []})
+
+
+if __name__ == "__main__":
+    unittest.main()

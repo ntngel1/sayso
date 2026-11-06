@@ -21,6 +21,7 @@ COMMANDS = {
     "rebase-check": ("mandate.rebase_check", "пересечение черновика и ветки с коммитами master после базы"),
     "rebase-merge": ("mandate.rebase_merge", "результат проверки ребейза в черновик спеки"),
     "gate": ("mandate.gate", "долг решений изменения и вердикт pass | concerns | fail с кодом завершения"),
+    "status": ("mandate.status", "состояние задачи: фаза, открытые развилки и переделки, пакет, долг и следующий шаг"),
 }
 
 
