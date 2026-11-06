@@ -640,6 +640,10 @@ def main(argv=None, prog=None):
         enough = sum(1 for item in pins_queued if item["evidence_of"]["enough"])
         judged = sum(1 for item in pins_queued if item["evidence_of"]["enough"] and item["evidence_of"].get("judge") == "protects")
         print(f"Тесты к подписи: по доказательствам {enough}{f' (из них по судье {judged})' if judged else ''}, глазами {len(pins_queued) - enough}")
+        for_judge = [item["scenario"] for item in pins_queued if item.get("risk") == "high" and not item["pin"].get("mutations")
+                     and item["evidence_of"].get("judge") is None]
+        if for_judge:
+            print(f"Для судьи (high без мутации и без вердикта): {', '.join(for_judge)}")
     weakened = [item for item in items if "weakening" in item]
     if weakened:
         print(f"Что ослабло: файлов {len(weakened)}")

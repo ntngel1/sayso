@@ -218,6 +218,14 @@ class StatusTests(unittest.TestCase):
         self.assertEqual((facts["gate"]["verdict"], facts["pack"]["behind"], facts["pack"]["stale_items"]), ("pass", False, []))
         self.assertEqual(status.report(facts).splitlines()[:2], ["KO-1 · full · abandoned", "Брошено 2026-11-06, kirill: задача закрыта продуктом"])
 
+    def test_abandoned_flag_without_details_still_counts_as_abandoned(self):
+        self.write("change.yaml", {"task": "KO-1", "abandoned": True})
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertEqual((facts["phase"], facts["abandoned"]), ("abandoned", {"at": "", "by": "", "reason": ""}))
+        self.assertEqual(status.report(facts).splitlines()[1], "Брошено")
+
     def test_validate_check_json_gives_errors_and_warnings(self):
         inputs = self.root / "empty"
         inputs.mkdir()

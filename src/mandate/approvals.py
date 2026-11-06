@@ -140,11 +140,15 @@ def load_draft(draft):
 def abandoned(change):
     """Отметка «брошено» из change.yaml строками: дату YAML читает как date, а она идёт в JSON."""
     mark = change.get("abandoned")
-    return {key: flat(mark.get(key)) for key in ("at", "by", "reason")} if isinstance(mark, dict) else None
+    if not mark:
+        return None
+    mark = mark if isinstance(mark, dict) else {}
+    return {key: flat(mark.get(key)) for key in ("at", "by", "reason")}
 
 
 def abandoned_text(mark):
-    return f"Брошено {mark['at']}, {mark['by']}: {mark['reason']}"
+    head = "Брошено" + "".join(f", {part}" for part in (mark["at"], mark["by"]) if part).replace(",", "", 1)
+    return f"{head}: {mark['reason']}" if mark["reason"] else head
 
 
 def capability_scenarios(draft):

@@ -983,6 +983,11 @@ class JudgeTests(TaskFixture):
                                                   "judge_why": "ассерт status mustBe 200 ловит любой другой ответ"})
         self.assertIn("по доказательствам 1 (из них по судье 1)", self.output)
 
+    def test_high_test_without_mutation_and_verdict_is_listed_for_the_judge(self):
+        self.build_task()
+
+        self.assertIn("Для судьи (high без мутации и без вердикта): S-1-1", self.output)
+
     def test_judge_does_not_protect_leaves_high_test_without_mutation_short_of_evidence(self):
         evidence = self.judge("does_not_protect")
 

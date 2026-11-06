@@ -546,7 +546,9 @@ def draft_mode(report, draft):
         report.error("change.yaml", f"facts.irreversible: {facts['irreversible']!r}; light — только без необратимых шагов, no")
     if facts["forks"] != len(forks):
         report.error("change.yaml", f"facts.forks: {facts['forks']}, а развилок в decisions.yaml {len(forks)}")
-    if isinstance(facts["footprint"], int) and facts["footprint"] > LIGHT_FOOTPRINT:
+    if not isinstance(facts["footprint"], int) or isinstance(facts["footprint"], bool):
+        report.warn("change.yaml", f"facts.footprint: {facts['footprint']!r}, ожидается число файлов")
+    elif facts["footprint"] > LIGHT_FOOTPRINT:
         report.warn("change.yaml", f"facts.footprint: {facts['footprint']} файлов, для light больше {LIGHT_FOOTPRINT}: точно не full?")
 
 

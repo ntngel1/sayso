@@ -392,6 +392,14 @@ class DraftModeTests(DraftCheckFixture):
         self.assertEqual(report.errors, [])
         self.assertEqual(report.warnings, ["change.yaml: facts.footprint: 11 файлов, для light больше 10: точно не full?"])
 
+    def test_light_footprint_that_is_not_a_number_is_a_warning(self):
+        self.write_light(change={**LIGHT, "facts": {**LIGHT["facts"], "footprint": "мало"}})
+
+        report = self.check()
+
+        self.assertEqual(report.errors, [])
+        self.assertEqual(report.warnings, ["change.yaml: facts.footprint: 'мало', ожидается число файлов"])
+
     def test_unknown_mode_is_an_error(self):
         self.write(change={**CHANGE, "mode": "quick"})
 
