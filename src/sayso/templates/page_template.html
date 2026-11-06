@@ -364,6 +364,7 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .l-st { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .l-row.todo .l-st { color: var(--accent); }
 .l-row.answer .l-st { color: var(--bad); font-weight: 600; }
+.l-row.unread .l-id { color: var(--accent); font-weight: 600; }
 .l-more .l-text { color: var(--accent); font-weight: 500; }
 .sit { display: inline-flex; gap: 6px; align-items: center; }
 .sit input { width: 56px; font: inherit; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; background: var(--panel); color: var(--ink); }
@@ -527,6 +528,7 @@ const answerOf = id => answerIn(id, verdicts[id], server.rounds);
 const waitingRound = id => waitingIn(id, server.rounds);
 const replyOf = id => replyIn(answerOf(id), verdicts[id]);
 const answerPending = id => !!answerOf(id) && !replyOf(id);
+const replyable = e => !!answerOf(e.id) && !isNotice(e, answerOf(e.id));
 const readAnswers = new Set(store.get('read') || []);
 const answerKey = id => { const answer = answerOf(id); return answer ? `${id}:${answer.round}` : null; };
 const OWNER_STATUSES = ['needs-owner', 'disagree'];
@@ -534,7 +536,8 @@ function needsReading(id) {
   const answer = answerOf(id);
   if (!answer) return false;
   const round = server.rounds.find(r => r.round === answer.round), asked = round?.request.items.find(i => i.id === id);
-  return round?.request.kind === 'question' || asked?.verdict === 'ask' || asked?.kind === 'product' || id.startsWith('task:') || OWNER_STATUSES.includes(answer.status);
+  return round?.request.kind === 'question' || asked?.verdict === 'ask' || asked?.kind === 'product' || id.startsWith('task:') || OWNER_STATUSES.includes(answer.status)
+    || isNotice(entryById[id], answer);
 }
 const unreadAnswer = id => !!answerKey(id) && !readAnswers.has(answerKey(id)) && needsReading(id);
 function markRead(id) {
@@ -651,7 +654,7 @@ function optionsOf(e) {
   if (e.kind === 'group') return [{ key: 'groupsign', v: 'ok', title: 'Подтверждаю все отмеченные' }];
   const state = stateOf(e);
   if (CLOSED.includes(state.status)) return [];
-  if (answerOf(e.id) && !state.resign && state.status !== 'stale') return [
+  if (replyable(e) && !state.resign && state.status !== 'stale') return [
     { key: 'accept', v: 'ok', title: 'Принять ответ' },
     { key: 'reject', v: 'bad', title: 'Не так — ещё раз' },
     ...(canRechoose(e) ? decisionChoices(e).filter(o => o.key !== 'ask') : [])
@@ -672,7 +675,7 @@ function decisionChoices(e) {
 }
 const pressed = (e, o) => {
   if (e.kind === 'guards') return !unsignedGuards().length && groupSigned().length > 0;
-  if (answerOf(e.id) && REPLY_KEYS.includes(o.key)) return replyOf(e.id)?.v === o.key;
+  if (replyable(e) && REPLY_KEYS.includes(o.key)) return replyOf(e.id)?.v === o.key;
   if (awaitsSign(e.id)) return false;
   const v = verdicts[e.id];
   return !!v?.v && (v.choice ? v.choice === o.key : v.v === o.v);
@@ -723,7 +726,7 @@ function listHtml(visible) {
     flow = f;
     const status = rowStatus(e);
     const test = pinMode(e) ? '<span class="l-tag">тест</span>' : '';
-    return `${head}<button type="button" class="${['l-row', status.cls, test && 'test', e.id === currentId && 'current'].filter(Boolean).join(' ')}" data-item="${esc(e.id)}" title="${esc(e.id)}"><span class="l-id">${esc(shortId(e.id))}</span><span class="l-text">${test}${esc(sourceOf(e).summary || titleOf(e))}</span><span class="l-st${status.ref ? ' linkish' : ''}"${status.ref ? ` data-ref="${esc(status.ref)}"` : ''} title="${esc(status.title || status.text)}">${esc(status.text)}</span></button>`;
+    return `${head}<button type="button" class="${['l-row', status.cls, test && 'test', e.id === currentId && 'current', unreadAnswer(e.id) && 'unread'].filter(Boolean).join(' ')}" data-item="${esc(e.id)}" title="${esc(e.id)}"><span class="l-id">${esc(shortId(e.id))}</span><span class="l-text">${test}${esc(sourceOf(e).summary || titleOf(e))}</span><span class="l-st${status.ref ? ' linkish' : ''}"${status.ref ? ` data-ref="${esc(status.ref)}"` : ''} title="${esc(status.title || status.text)}">${esc(status.text)}</span></button>`;
   }).join('') || '<p class="empty">В этом фильтре пусто.</p>';
 }
 const byEvidence = () => entries.filter(e => pinMode(e) && inQueue(e) && sourceOf(e).evidence_of?.enough && !reviewed(e.id));
@@ -1337,7 +1340,7 @@ function resignHtml(e, cls) {
 }
 
 function noteHtml(e) {
-  if (answerOf(e.id)) {
+  if (replyable(e)) {
     const reply = replyOf(e.id);
     if (reply?.v !== 'reject') return '';
     return `<div class="note-box"><label for="note">Что не так в ответе</label><textarea id="note" class="bad" data-note-reply="${esc(e.id)}" placeholder="Уйдёт в следующую пачку">${esc(reply.note || '')}</textarea></div>`;
@@ -1353,7 +1356,7 @@ function noteHtml(e) {
   const clarify = canClarify(e.id) ? `<label class="clarify"><input type="checkbox" data-clarify="${esc(e.id)}"${v.clarify ? ' checked' : ''}>Уточнить у продукта — текст выше станет вопросом в пачке</label>` : '';
   return `<div class="note-box"><label for="note">${label}</label><textarea id="note" class="${v.v}" data-note="${esc(e.id)}" placeholder="${placeholder}">${esc(v.note || '')}</textarea>${clarify}</div>`;
 }
-const needsNote = e => answerOf(e.id) ? replyOf(e.id)?.v === 'reject' : ['bad', 'ask'].includes(vOf(e.id));
+const needsNote = e => replyable(e) ? replyOf(e.id)?.v === 'reject' : ['bad', 'ask'].includes(vOf(e.id));
 
 /* B: код в центре — по макету «Код в центре» */
 function codeBar(visible) {
@@ -1420,7 +1423,7 @@ function causePaneHtml(d) {
     ${scenarios.length ? `<p class="para"><span class="lbl">Зависимые сценарии:</span></p><ul>${scenarios.map(s => `<li><button type="button" class="linkish" data-ref="${esc(s.id)}">${esc(s.id)}</button> ${esc(titleOf(s))}${s.claim?.then ? `<div class="o-sub">Тогда ${esc(s.claim.then)}</div>` : ''}</li>`).join('')}</ul>` : ''}</div>`;
 }
 function unreadHtml() {
-  const cards = entries.filter(e => stateOf(e).status === 'answered').map(e => e.id), task = taskKeys().filter(unreadAnswer);
+  const cards = entries.filter(e => stateOf(e).status === 'answered' || unreadAnswer(e.id)).map(e => e.id), task = taskKeys().filter(unreadAnswer);
   const product = PRODUCT.map(q => productKey(q.id)).filter(unreadAnswer);
   const total = cards.length + task.length + product.length;
   if (!total) return '';
@@ -1553,7 +1556,7 @@ function choose(key) {
   if (!o) return;
   if (e.kind === 'guards') { toggleGuards(); return; }
   if (e.kind === 'group') { signGroup(); return; }
-  const answer = answerOf(e.id);
+  const answer = replyable(e) && answerOf(e.id);
   if (answer && !REPLY_KEYS.includes(key)) { rechoose(e.id, o, answer.round); return; }
   if (answer) {
     const reply = replyOf(e.id);

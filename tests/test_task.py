@@ -615,26 +615,28 @@ class UnreadAnswerTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
     def test_answer_is_unread_until_its_card_is_opened_and_a_new_round_is_unread_again(self):
-        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        templates = Path(page.__file__).parent / "templates"
+        template = (templates / "page_template.html").read_text()
         start = template.index("const readAnswers")
         source = template[start:template.index("\n}\n", template.index("function markRead")) + 3]
-        script = f"""let saved = null;
+        script = (templates / "page_state.js").read_text() + f"""let saved = null;
 const store = {{ get: () => null, set: (key, value) => {{ saved = [key, value]; }} }};
 let round = 2;
-const answers = {{ "S-1": "answered", "D-1": "answered", "D-2": "needs-owner", "D-3": "disagree", "task:1": "answered" }};
+const answers = {{ "S-1": "answered", "S-3": "answered", "D-1": "answered", "D-2": "needs-owner", "D-3": "disagree", "task:1": "answered" }};
 const answerOf = id => answers[id] ? {{ round: id === "S-1" ? round : 1, status: answers[id] }} : null;
-const server = {{ rounds: [{{ round: 1, request: {{ items: [{{ id: "D-1", verdict: "bad" }}, {{ id: "D-2", verdict: "bad" }}, {{ id: "D-3", verdict: "bad" }}] }} }},
+const entryById = {{ "S-3": {{ kind: "claim" }}, "D-1": {{ kind: "decision" }}, "D-2": {{ kind: "decision" }}, "D-3": {{ kind: "decision" }} }};
+const server = {{ rounds: [{{ round: 1, request: {{ items: [{{ id: "S-3", verdict: "bad" }}, {{ id: "D-1", verdict: "bad" }}, {{ id: "D-2", verdict: "bad" }}, {{ id: "D-3", verdict: "bad" }}] }} }},
   {{ round: 2, request: {{ kind: "question", items: [{{ id: "S-1", verdict: "ask" }}] }} }}, {{ round: 3, request: {{ items: [{{ id: "S-1", verdict: "ask" }}] }} }}] }};
 {source}
 const result = [unreadAnswer("S-1"), unreadAnswer("S-2")];
 markRead("S-1"); result.push(unreadAnswer("S-1"), saved);
 round = 3; result.push(unreadAnswer("S-1"));
-result.push(["D-1", "D-2", "D-3", "task:1"].map(unreadAnswer));
+result.push(["S-3", "D-1", "D-2", "D-3", "task:1"].map(unreadAnswer));
 console.log(JSON.stringify(result));"""
 
         result = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 
-        self.assertEqual(result, [True, False, False, ["read", ["S-1:2"]], True, [False, True, True, True]])
+        self.assertEqual(result, [True, False, False, ["read", ["S-1:2"]], True, [False, True, True, True, True]])
 
 
 class ProductQuestionTests(TaskFixture):
