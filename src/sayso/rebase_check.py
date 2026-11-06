@@ -4,15 +4,86 @@ import re
 import subprocess
 import sys
 
+import yaml
+
 from sayso import approvals, config, files as capability_files
 
 PATH = re.compile(r"(?<![\w/])((?:[\w.-]+/)+[\w.-]*\w)", re.ASCII)
 SUBJECT_LIMIT = 80
 OUTSIDE_LIMIT = 80
+ITEM_LIMIT = 40
+SPEC_FILES = {"scenarios.yaml": "scenario", "decisions.yaml": "decision"}
+GROUPS = ("добавлено:", "изменён текст:", "замещено:")
+TEXT_FIELDS = {"scenario": ("title", "given", "when", "then"), "decision": ("title", "chosen", "options")}
 
 
 def git(root, *args):
     return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout
+
+
+def specs_at(root, ref):
+    """{capability: {id: (вид, пункт)}} из spec/<capability>/ на ref, не из рабочего дерева; spec/changes — изменения в работе."""
+    found, paths = {}, [path.split("/") for path in git(root, "ls-tree", "-r", "-z", "--name-only", ref, "--", "spec/").split("\0")]
+    for _, name, file in sorted((parts for parts in paths if len(parts) == 3 and parts[1] != "changes" and parts[2] in SPEC_FILES),
+                                key=lambda parts: (parts[1], list(SPEC_FILES).index(parts[2]))):
+        items = yaml.safe_load(git(root, "show", f"{ref}:spec/{name}/{file}")) or []
+        found.setdefault(name, {}).update({item["id"]: (SPEC_FILES[file], item) for item in items if isinstance(item, dict)})
+    return found
+
+
+def item_line(item_id, item):
+    return f"    {item_id} {item.get('title') or ''}".rstrip()
+
+
+def text_of(kind, item):
+    return {field: item.get(field) for field in TEXT_FIELDS[kind]}
+
+
+def spec_changes(old, new):
+    """[(группа, строка)] по пунктам новой базы: добавленные, с изменённым текстом, получившие superseded_by."""
+    changes = []
+    for item_id, (kind, item) in new.items():
+        before = old.get(item_id, (None, None))[1]
+        if before is None:
+            changes.append(("добавлено:", item_line(item_id, item)))
+            continue
+        if text_of(kind, before) != text_of(kind, item):
+            changes.append(("изменён текст:", item_line(item_id, item)))
+        if item.get("superseded_by") and not before.get("superseded_by"):
+            changes.append(("замещено:", f"{item_line(item_id, item)} — замещён {item['superseded_by']}"))
+    return changes
+
+
+def tail(total):
+    return [f"    … и ещё {total - ITEM_LIMIT}"] if total > ITEM_LIMIT else []
+
+
+def capability_diff(name, old, new, mark):
+    if old is None:
+        counts = [sum(kind == wanted for kind, _ in new.values()) for wanted in ("scenario", "decision")]
+        lines = [item_line(item_id, item) for item_id, (_, item) in new.items()]
+        return [f"### {name} — новая{mark}", f"сценариев: {counts[0]}, решений: {counts[1]}", *lines[:ITEM_LIMIT], *tail(len(lines))]
+    changes = sorted(spec_changes(old, new), key=lambda change: GROUPS.index(change[0]))
+    if not changes:
+        return []
+    lines, group = [f"### {name}{mark}"], None
+    for entry, line in changes[:ITEM_LIMIT]:
+        if entry != group:
+            group = entry
+            lines.append(group)
+        lines.append(line)
+    return [*lines, *tail(len(changes))]
+
+
+def spec_section(root, change, old, new):
+    """Все capability новой базы, а не только из touches: чужая фича приносит новую capability, даже не задев наших файлов."""
+    before, after, listed = specs_at(root, old), specs_at(root, new), set(capability_files.touches_names(change))
+    lines = ["## capability-спеки между базами"]
+    if not after:
+        return [*lines, "нет данных: спек capability нет"]
+    for name, items in after.items():
+        lines += capability_diff(name, before.get(name), items, " (в touches)" if name in listed else "")
+    return lines if len(lines) > 1 else [*lines, "нет"]
 
 
 def touched_paths(change):
@@ -81,7 +152,7 @@ def report(root, change, old, new, branch=None):
     files = by_file(commits)
     touches = touched_paths(change) & files.keys()
     section, owned = capability_section(Path(root) / "spec", change, files)
-    lines = [*file_section("touches ∩ master после базы", touches, files), "", *section]
+    lines = [*spec_section(root, change, old, new), "", *file_section("touches ∩ master после базы", touches, files), "", *section]
     listed = touches | owned
     if branch:
         branch_files = set(git(root, "diff", "--name-only", f"{old}..{branch}").split()) & files.keys()

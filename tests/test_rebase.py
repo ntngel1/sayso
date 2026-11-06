@@ -123,6 +123,7 @@ class RebaseCheckTests(unittest.TestCase):
 
         bar, other = f"{self.sha('master~1')} KO-2 | Add bar", f"{self.sha('master')} KO-3 | Touch other"
         self.assertEqual(text, "\n".join([
+            "## capability-спеки между базами", "нет данных: спек capability нет", "",
             "## touches ∩ master после базы", "app/Refund.scala", f"    {bar}", "conf/routes", f"    {bar}", "",
             "## capability по files.yaml ∩ master после базы", "нет", "",
             "## файлы ветки ∩ master после базы (конфликт или взаимодействие при ребейзе)", "app/Other.kt", f"    {other}", "",
@@ -131,7 +132,7 @@ class RebaseCheckTests(unittest.TestCase):
     def test_without_branch_all_other_master_files_are_listed_by_commit(self):
         text = rebase_check.report(self.root, {"touches": []}, self.base, "master")
 
-        self.assertTrue(text.startswith("## touches ∩ master после базы\nнет\n\n## capability по files.yaml ∩ master после базы\nнет\n\n"
+        self.assertTrue(text.startswith("## capability-спеки между базами\nнет данных: спек capability нет\n\n## touches ∩ master после базы\nнет\n\n## capability по files.yaml ∩ master после базы\nнет\n\n"
                                         "## master после базы вне спеки и ветки, по коммитам\n"))
         self.assertIn("    app/Other.kt\n", text)
         self.assertNotIn("файлы ветки", text)
@@ -146,6 +147,64 @@ class RebaseCheckTests(unittest.TestCase):
         self.assertIn("\n".join(["## capability по files.yaml ∩ master после базы", "### refunds", "app/Bar.kt", f"    {bar}",
                                  "### orders", "нет данных: files.yaml нет", ""]), text)
         self.assertNotIn("    app/Bar.kt", text.split("## master после базы")[1])
+
+    def spec(self, ref, name):
+        return rebase_check.spec_section(self.root, {"touches": ["refunds: возврат"]}, ref, "master")[1:]
+
+    def write_spec(self, scenarios, decisions=None):
+        files = {"spec/refunds/scenarios.yaml": yaml.safe_dump(scenarios, allow_unicode=True)}
+        if decisions is not None:
+            files["spec/refunds/decisions.yaml"] = yaml.safe_dump(decisions, allow_unicode=True)
+        self.commit("spec", files)
+        return self.git("rev-parse", "HEAD").strip()
+
+    def test_capability_absent_in_old_base_is_listed_as_new_with_items(self):
+        self.commit("other spec", {"spec/bar/scenarios.yaml": yaml.safe_dump([{"id": "S-2-1", "title": "Бар продаёт"}], allow_unicode=True),
+                                   "spec/changes/KO-9/scenarios.yaml": yaml.safe_dump([{"id": "S-9-1", "title": "В работе"}]),
+                                   "spec/config.yaml": "test_index: null\n"})
+
+        lines = rebase_check.spec_section(self.root, {"touches": []}, self.base, "master")
+
+        self.assertEqual(lines, ["## capability-спеки между базами", "### bar — новая", "сценариев: 1, решений: 0", "    S-2-1 Бар продаёт"])
+
+    def test_capability_from_touches_is_marked_in_heading(self):
+        self.write_spec([{"id": "S-1-1", "title": "Возврат"}], [{"id": "D-1-1", "title": "Граница", "chosen": "a"}])
+
+        self.assertEqual(self.spec(self.base, "refunds"), ["### refunds — новая (в touches)", "сценариев: 1, решений: 1",
+                                                           "    S-1-1 Возврат", "    D-1-1 Граница"])
+
+    def test_added_item_is_listed_under_added(self):
+        old = self.write_spec([{"id": "S-1-1", "title": "Возврат"}])
+        self.write_spec([{"id": "S-1-1", "title": "Возврат"}, {"id": "S-2-1", "title": "Возврат бара"}])
+
+        self.assertEqual(self.spec(old, "refunds"), ["### refunds (в touches)", "добавлено:", "    S-2-1 Возврат бара"])
+
+    def test_changed_then_is_listed_and_tests_change_is_ignored(self):
+        old = self.write_spec([{"id": "S-1-1", "title": "Возврат", "then": "ответ 200"}, {"id": "S-1-2", "title": "Отказ"}])
+        self.write_spec([{"id": "S-1-1", "title": "Возврат", "then": "ответ 202"},
+                         {"id": "S-1-2", "title": "Отказ", "tests": [{"name": "t"}], "signed": {"by": "owner"}}])
+
+        self.assertEqual(self.spec(old, "refunds"), ["### refunds (в touches)", "изменён текст:", "    S-1-1 Возврат"])
+
+    def test_item_that_got_superseded_by_is_listed_with_replacement(self):
+        old = self.write_spec([{"id": "S-1-1", "title": "Возврат", "superseded_by": None}])
+        self.write_spec([{"id": "S-1-1", "title": "Возврат", "superseded_by": "S-2-1"}, {"id": "S-2-1", "title": "Возврат частями"}])
+
+        self.assertEqual(self.spec(old, "refunds"), ["### refunds (в touches)", "добавлено:", "    S-2-1 Возврат частями",
+                                                     "замещено:", "    S-1-1 Возврат — замещён S-2-1"])
+
+    def test_unchanged_capabilities_give_none(self):
+        self.write_spec([{"id": "S-1-1", "title": "Возврат"}])
+
+        self.assertEqual(self.spec("master", "refunds"), ["нет"])
+
+    def test_new_capability_items_are_cut_to_limit(self):
+        self.write_spec([{"id": f"S-1-{n}", "title": "Возврат"} for n in range(45)])
+
+        lines = self.spec(self.base, "refunds")
+
+        self.assertEqual(len(lines), rebase_check.ITEM_LIMIT + 3)
+        self.assertEqual(lines[-1], "    … и ещё 5")
 
     def test_outside_section_is_cut_to_limit(self):
         commits = [(f"abc{n} commit {n}", [f"app/F{n}.kt"]) for n in range(50)]
