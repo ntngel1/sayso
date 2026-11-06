@@ -87,8 +87,8 @@ class DraftFixture(unittest.TestCase):
         (self.draft / "decisions.yaml").write_text(yaml.safe_dump(decisions, allow_unicode=True))
         (self.draft / "assumptions.yaml").write_text(yaml.safe_dump(assumptions, allow_unicode=True))
 
-    def convert(self):
-        draft_pack.main(["--draft", str(self.draft), "--out", str(self.pack), "--head", self.head])
+    def convert(self, force=False):
+        draft_pack.main(["--draft", str(self.draft), "--out", str(self.pack), "--head", self.head, *(["--force"] if force else [])])
         return {name: json.loads((self.pack / name).read_text()) for name in ("tour.json", "claims.json", "decisions.json", "assumptions.json", "pack.json")}
 
     def items(self, files, name):
@@ -304,7 +304,7 @@ class DraftValidateTests(DraftFixture):
     def test_draft_still_checks_code_lines_and_cross_ids(self):
         assumptions = [{**ASSUMPTIONS[0], "code": "app/A.kt:40"}]
         self.write_draft([{**DECISIONS[0], "scenarios": ["S-1-9"]}], assumptions)
-        self.convert()
+        self.convert(force=True)
 
         errors = self.errors()
 
@@ -323,7 +323,7 @@ class DraftValidateTests(DraftFixture):
 
     def test_implemented_outside_implementation_or_unknown_option_is_a_warning(self):
         self.write_draft([{**DECISIONS[0], "raised": "spec", "implemented": "z"}], ASSUMPTIONS)
-        self.convert()
+        self.convert(force=True)
 
         report = validate.validate(self.root, self.pack, "HEAD", self.head, draft=True)
 

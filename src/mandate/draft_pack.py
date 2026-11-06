@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from mandate import approvals, rounds
+from mandate import approvals, rounds, validate
 
 KIND_WORDS = {"new": "новое поведение", "changed": "меняет существующее поведение", "guard": "существующее поведение, обязано сохраниться"}
 SOURCE_WORDS = {"jira": "из задачи", "owner": "от владельца", "agent-proposal": "предложение агента", "rebase": "из проверки ребейза"}
@@ -250,7 +250,14 @@ def main(argv=None, prog=None):
     parser.add_argument("--subtitle", help="подзаголовок; по умолчанию цель из change.yaml")
     parser.add_argument("--unsigned", action="store_true",
                         help="только пункты без подписи в approvals.yaml черновика или подписанные по прежнему тексту")
+    parser.add_argument("--force", action="store_true", help="собрать пакет, даже если проверка черновика нашла ошибки")
     args = parser.parse_args(argv)
+    report = validate.check_draft(args.draft)
+    if report.errors or report.warnings:
+        print(report.text())
+    if report.errors and not args.force:
+        print("Пакет не собран: исправь черновик (mandate validate draft) или запусти с --force, понимая, что подпишутся противоречия")
+        return 1
     draft = approvals.load_draft(args.draft)
     signed = None
     if args.unsigned:

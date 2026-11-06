@@ -10,7 +10,7 @@
 
 - **CLI `mandate`** (Python-пакет в `src/mandate`) — индекс тестов, проверка пакета, сборка страницы,
   сервер проверок, пачки замечаний и мутации;
-- **плагин Claude Code** (`plugin/`) — скилл `review-pack` и агенты `cartographer` и `assumption-auditor`.
+- **плагин Claude Code** (`plugin/`) — скилл `review-pack` и агенты `cartographer`, `assumption-auditor` и `analyst`.
 
 Инструменты выделены из ветки `no-jira/review-pack` репозитория online, коммит `9f8137298`.
 Формат файлов спецификаций описан в [docs/spec-format.md](docs/spec-format.md).
@@ -30,13 +30,14 @@ mandate --help
 | :- | :- |
 | `mandate tests-index --base <база> --out tests.json [--head <sha>]` | индекс тестов изменённых спеков |
 | `mandate validate check --inputs <пакет> --base <база> --head <sha> [--json]` | проверка пакета против коммита; `--json` — `{errors, warnings}` из `{where, message}`, код как без него |
+| `mandate validate draft --spec <черновик> [--json]` | черновик спеки до подписи, только по YAML, без пакета и git: id и обязательные поля, ссылки и ветви, взаимность `exclusive_with`, негативные братья у `new`, guard при `touches`, одинаковые given/when с разным then, `n/a` без причины в `matrix-candidate.yaml`; предупреждения — развилка без `blocking`, нет `recommendation`, `then` про вызов, расплывчатые слова, длинный `title`; код 1 при ошибках |
 | `mandate validate stale --inputs <пакет> [--json]` | пункты, чей код изменился после разбора; `--json` — `{items: [{id, title, files}]}` |
 | `mandate page --inputs <пакет> --title … --out page.html` | сборка страницы |
 | `mandate serve --inputs <пакет>` | общий сервер проверок на `127.0.0.1:8765` |
 | `mandate rounds pending\|release\|check …` | пачки замечаний |
 | `mandate mutations --mutations plan.json [--head <sha>]` | мутационная проверка: `killed` с `incomplete: true` — тесты упали, но прогон оборван до итога; `broken` с `reason` — прогон не дал результата (ошибка компиляции, `sbt server disconnected`, код завершения); `no-tests` — сьют не найден в модуле плана или в итоге 0 тестов |
 | `mandate mutations-plan --journal <журнал> --out plan.json [--commits sha,sha] [--repo <worktree>]` | план мутаций из `mutation` журнала исполнителя: фильтр по коммитам (префикс sha), слияние одинаковых правок с общими `claims` и сьютами, `if (true\|false) {` → `if (!(<условие>)) {`; с `--repo` правка, чей `old` встречается в файле не ровно один раз, в план не попадает и печатается списком |
-| `mandate draft-pack --draft <черновик> --out <пакет> --head <sha> [--unsigned]` | черновик спеки в пакет консоли для подписи; `--unsigned` — только пункты без действующей подписи |
+| `mandate draft-pack --draft <черновик> --out <пакет> --head <sha> [--unsigned] [--force]` | черновик спеки в пакет консоли для подписи; `--unsigned` — только пункты без действующей подписи; сначала `validate draft`: при ошибках пакет не собирается без `--force` |
 | `mandate approve --pack <пакет> --draft <черновик> --by <имя> [--replace]` | подписи по оценкам консоли в `approvals.yaml` черновика: сливает с прежними, `--replace` — перезапись |
 | `mandate pin-pack --spec <спека> --journal <журнал> --repo <worktree> --out <пакет> --head <sha> --title …` | журнал исполнителя в пакет консоли: сценарий, тело теста, красный прогон, мутация |
 | `mandate pin-approve --pack <пакет> --spec <спека> --journal <журнал> --by <имя>` | подписи «тест про это» в `pins.yaml` спеки изменения |
@@ -144,7 +145,8 @@ claude plugin install mandate@mandate
 не успевшие пакеты он называет в stderr и не проверяет.
 
 Компоненты получают префикс имени плагина. Скилл вызывается как `/mandate:review-pack`, агенты
-называются `mandate:cartographer` и `mandate:assumption-auditor`. Агенты находят свои контракты через
+называются `mandate:cartographer`, `mandate:assumption-auditor` и `mandate:analyst` — аналитик черновика спеки:
+без кода ищет противоречия, расплывчатое и непокрытые отказы внешних систем до `draft-pack`. Агенты находят свои контракты через
 `${CLAUDE_PLUGIN_ROOT}`.
 
 ## Разработка

@@ -1,0 +1,300 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import yaml
+
+from mandate import draft_pack, validate
+
+CHANGE = {"task": "KO-7", "goal": "Клиент отменяет заказ сам", "touches": ["refunds: возврат билетов не меняется"], "repos": ["online"]}
+
+SCENARIOS = [
+    {"id": "S-7-1", "title": "Отмена до сборки проходит", "given": "заказ оплачен, касса не начала сборку",
+     "when": "клиент запрашивает отмену", "then": "ответ 200, заказ refunded", "kind": "new", "risk": "high",
+     "source": "jira", "decisions": ["D-7-1"], "requires": {"decision": "D-7-1", "option": "a"}},
+    {"id": "S-7-2", "title": "Отмена после сборки отклоняется", "given": "заказ оплачен, касса собрала заказ",
+     "when": "клиент запрашивает отмену", "then": "ответ 409, заказ не меняется", "kind": "new", "risk": "high",
+     "source": "agent-proposal", "negative_of": "S-7-1"},
+    {"id": "S-7-3", "title": "Возврат билетов по-прежнему проходит", "given": "билет оплачен",
+     "when": "клиент возвращает билет", "then": "ответ 200, билет refunded", "kind": "guard", "risk": "medium",
+     "source": "agent-proposal"},
+]
+
+DECISIONS = [{"id": "D-7-1", "title": "Граница отмены", "question": "до какого момента клиент отменяет заказ?",
+              "options": [{"id": "a", "text": "до сборки", "consequence": "зависит от кассы"},
+                          {"id": "b", "text": "пять минут", "consequence": "можно отменить собранный"}],
+              "recommendation": "a", "kind": "fork", "raised": "spec", "blocking": True,
+              "scenarios": ["S-7-1"], "assumptions": ["A-7-1"]}]
+
+ASSUMPTIONS = [{"id": "A-7-1", "title": "Касса меняет статус при сборке", "assumption": "касса ставит Status 3, когда начинает сборку",
+                "system": "касса", "status": "unverified", "severity": "high", "verify_by": "probe-stage"}]
+
+
+def edited(items, item_id, **fields):
+    return [{**item, **fields} if item["id"] == item_id else item for item in items]
+
+
+class DraftCheckFixture(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.draft = Path(self.tmp.name) / "KO-7"
+        self.draft.mkdir()
+        self.write()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, scenarios=SCENARIOS, decisions=DECISIONS, assumptions=ASSUMPTIONS, change=CHANGE, matrix=None):
+        files = {"change.yaml": change, "scenarios.yaml": scenarios, "decisions.yaml": decisions, "assumptions.yaml": assumptions,
+                 "matrix-candidate.yaml": matrix}
+        for name, data in files.items():
+            if data is not None:
+                (self.draft / name).write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
+
+    def check(self):
+        return validate.check_draft(self.draft)
+
+
+class DraftCheckErrorsTests(DraftCheckFixture):
+
+    def test_clean_draft_has_no_errors_and_no_warnings(self):
+        report = self.check()
+
+        self.assertEqual((report.errors, report.warnings), ([], []))
+
+    def test_id_repeated_between_files_is_an_error(self):
+        self.write(assumptions=[{**ASSUMPTIONS[0], "id": "D-7-1"}], decisions=edited(DECISIONS, "D-7-1", assumptions=[]))
+
+        self.assertIn("assumptions.yaml:D-7-1: id D-7-1 уже есть в decisions.yaml", self.check().errors)
+
+    def test_item_without_id_is_an_error(self):
+        self.write(assumptions=[*ASSUMPTIONS, {**ASSUMPTIONS[0], "id": None, "title": "Касса без id"}])
+
+        self.assertIn("assumptions.yaml: пункт без id: «Касса без id»", self.check().errors)
+
+    def test_scenario_without_required_fields_is_an_error(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", title="", then="", risk=None))
+
+        errors = self.check().errors
+
+        self.assertIn("scenarios.yaml:S-7-2: нет полей then, risk", errors)
+        self.assertIn("scenarios.yaml:S-7-2: нет короткого названия title", errors)
+
+    def test_decision_with_one_option_is_an_error(self):
+        self.write(decisions=edited(DECISIONS, "D-7-1", options=DECISIONS[0]["options"][:1]))
+
+        self.assertIn("decisions.yaml:D-7-1: вариантов 1, у развилки их не меньше двух", self.check().errors)
+
+    def test_assumption_without_required_fields_is_an_error(self):
+        self.write(assumptions=edited(ASSUMPTIONS, "A-7-1", system="", severity=None))
+
+        self.assertIn("assumptions.yaml:A-7-1: нет полей system, severity", self.check().errors)
+
+    def test_unknown_enum_values_are_errors(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", kind="old", risk="huge", source="slack"),
+                   decisions=edited(DECISIONS, "D-7-1", raised="chat"), assumptions=edited(ASSUMPTIONS, "A-7-1", status="maybe", severity="big"))
+
+        errors = self.check().errors
+
+        self.assertIn("scenarios.yaml:S-7-2: вид 'old', допустимо: changed, guard, new", errors)
+        self.assertIn("scenarios.yaml:S-7-2: риск 'huge', допустимо: high, low, medium", errors)
+        self.assertIn("scenarios.yaml:S-7-2: источник 'slack', допустимо: agent-proposal, jira, owner, rebase", errors)
+        self.assertIn("decisions.yaml:D-7-1: raised 'chat', допустимо: implementation, rebase, spec", errors)
+        self.assertIn("assumptions.yaml:A-7-1: статус 'maybe', допустимо: confirmed, contradicted, unverified", errors)
+        self.assertIn("assumptions.yaml:A-7-1: важность 'big', допустимо: high, low, medium", errors)
+
+    def test_requires_unknown_decision_or_option_is_an_error(self):
+        self.write(scenarios=[*edited(SCENARIOS, "S-7-2", requires={"decision": "D-7-9", "option": "a"}),
+                              {**SCENARIOS[1], "id": "S-7-4", "given": "заказ выдан", "requires": {"decision": "D-7-1", "option": "z"}}])
+
+        errors = self.check().errors
+
+        self.assertIn("scenarios.yaml:S-7-2: requires: развилки D-7-9 нет в decisions.yaml", errors)
+        self.assertIn("scenarios.yaml:S-7-4: requires: в D-7-1 нет варианта 'z'", errors)
+
+    def test_scenario_links_to_missing_items_are_errors(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", negative_of="S-7-9", rule="D-7-8", exclusive_with=["S-7-7"],
+                                    decisions=["D-7-6"], superseded_by="S-7-5"))
+
+        errors = self.check().errors
+
+        self.assertIn("scenarios.yaml:S-7-2: negative_of: сценария S-7-9 нет в scenarios.yaml", errors)
+        self.assertIn("scenarios.yaml:S-7-2: rule: развилки D-7-8 нет в decisions.yaml", errors)
+        self.assertIn("scenarios.yaml:S-7-2: exclusive_with: сценария S-7-7 нет в scenarios.yaml", errors)
+        self.assertIn("scenarios.yaml:S-7-2: decisions: развилки D-7-6 нет в decisions.yaml", errors)
+        self.assertIn("scenarios.yaml:S-7-2: superseded_by: сценария S-7-5 нет в scenarios.yaml", errors)
+
+    def test_decision_links_to_missing_items_are_errors(self):
+        self.write(decisions=edited(DECISIONS, "D-7-1", scenarios=["S-7-9"], assumptions=["A-7-9"], supersedes="D-7-9",
+                                    recommendation="z", implemented="y"))
+
+        errors = self.check().errors
+
+        self.assertIn("decisions.yaml:D-7-1: scenarios: пункта S-7-9 нет в scenarios.yaml", errors)
+        self.assertIn("decisions.yaml:D-7-1: assumptions: пункта A-7-9 нет в assumptions.yaml", errors)
+        self.assertIn("decisions.yaml:D-7-1: supersedes: развилки D-7-9 нет в decisions.yaml", errors)
+        self.assertIn("decisions.yaml:D-7-1: recommendation: варианта 'z' среди вариантов нет", errors)
+        self.assertIn("decisions.yaml:D-7-1: implemented: варианта 'y' среди вариантов нет", errors)
+
+    def test_supersedes_of_other_task_is_left_to_capability(self):
+        self.write(decisions=edited(DECISIONS, "D-7-1", supersedes="D-6100-4"))
+
+        self.assertEqual(self.check().errors, [])
+
+    def test_one_sided_exclusive_with_is_a_warning(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-1", exclusive_with=["S-7-2"]))
+
+        self.assertIn("scenarios.yaml:S-7-1: exclusive_with не взаимен: S-7-2 не исключает S-7-1; в очереди пара и так взаимна", self.check().warnings)
+
+    def test_new_scenario_without_negative_sibling_is_an_error(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", negative_of=None))
+
+        self.assertIn("scenarios.yaml:S-7-1: new без негативного брата: ни один сценарий не ссылается на него через negative_of",
+                      self.check().errors)
+
+    def test_new_scenario_of_rule_is_covered_by_negative_of_another_consequence(self):
+        consequence = {**SCENARIOS[0], "id": "S-7-4", "title": "Отмена из админки проходит", "when": "админ запрашивает отмену",
+                       "rule": "D-7-1", "requires": None}
+        self.write(scenarios=[*edited(SCENARIOS, "S-7-1", rule="D-7-1"), consequence])
+
+        self.assertEqual(self.check().errors, [])
+
+    def test_touches_without_guard_scenarios_is_an_error(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-3", kind="changed"))
+
+        self.assertIn("change.yaml: touches: пунктов 1, а guard-сценариев нет", self.check().errors)
+
+    def test_same_given_and_when_with_other_then_is_a_contradiction(self):
+        twin = {**SCENARIOS[1], "id": "S-7-4", "given": "Заказ  оплачен, касса собрала ЗАКАЗ", "then": "ответ 200, заказ refunded"}
+        self.write(scenarios=[*SCENARIOS, twin])
+
+        self.assertIn("scenarios.yaml:S-7-2: противоречие или недостающая ветвь: у S-7-4 те же given и when, а then другой; "
+                      "разведи их exclusive_with или requires", self.check().errors)
+
+    def test_same_given_and_when_in_exclusive_pair_is_not_a_contradiction(self):
+        twin = {**SCENARIOS[1], "id": "S-7-4", "then": "ответ 200, заказ refunded", "exclusive_with": ["S-7-2"]}
+        self.write(scenarios=[*edited(SCENARIOS, "S-7-2", exclusive_with=["S-7-4"]), twin])
+
+        self.assertEqual(self.check().errors, [])
+
+    def test_same_given_and_when_in_other_options_of_one_fork_is_not_a_contradiction(self):
+        twin = {**SCENARIOS[0], "id": "S-7-4", "then": "ответ 409, заказ не меняется", "requires": {"decision": "D-7-1", "option": "b"},
+                "kind": "changed"}
+        self.write(scenarios=[*SCENARIOS, twin])
+
+        self.assertEqual(self.check().errors, [])
+
+    def test_matrix_cell_with_bare_na_is_an_error_and_na_with_reason_passes(self):
+        self.write(matrix={"dimensions": {"ответ кассы": ["отказ", "недоступна"]},
+                           "cells": [{"cell": "отказ", "na": "n/a"}, {"cell": "недоступна", "na": "n/a", "note": "касса не участвует"},
+                                     {"ответ кассы": "таймаут", "scenario": "n/a"}]})
+
+        errors = self.check().errors
+
+        self.assertEqual(errors, ["matrix-candidate.yaml:отказ: n/a без причины", "matrix-candidate.yaml:ответ кассы=таймаут: n/a без причины"])
+
+    def test_matrix_cell_with_missing_scenario_is_an_error(self):
+        self.write(matrix={"cells": [{"cell": "отказ", "scenarios": ["S-7-2", "S-7-9"]}]})
+
+        self.assertEqual(self.check().errors, ["matrix-candidate.yaml:отказ: сценария S-7-9 нет в scenarios.yaml"])
+
+
+class DraftCheckWarningsTests(DraftCheckFixture):
+
+    def test_fewer_guards_than_touches_is_a_warning(self):
+        self.write(change={**CHANGE, "touches": [*CHANGE["touches"], "refunds: коды ошибок без изменений"]})
+
+        self.assertEqual(self.check().warnings, ["change.yaml: touches: пунктов 2, а guard-сценариев 1"])
+
+    def test_fork_with_dependent_scenarios_but_not_blocking_is_a_warning(self):
+        self.write(decisions=edited(DECISIONS, "D-7-1", blocking=False))
+
+        self.assertEqual(self.check().warnings, ["decisions.yaml:D-7-1: от неё через requires зависят S-7-1, а blocking не true"])
+
+    def test_spec_fork_without_recommendation_is_a_warning(self):
+        self.write(decisions=edited(DECISIONS, "D-7-1", recommendation=None, raised=None))
+
+        self.assertEqual(self.check().warnings, ["decisions.yaml:D-7-1: нет recommendation у развилки raised: spec"])
+
+    def test_then_about_a_call_is_a_warning(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", then="Вызывается RefundService с кодом 34"))
+
+        self.assertEqual(self.check().warnings, ["scenarios.yaml:S-7-2: then начинается с вызова: это не исход, видимый снаружи "
+                                                 "(ответ, документ, внешний вызов, алерт)"])
+
+    def test_vague_words_are_warnings_with_field_and_word(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", given="заказ оплачен, касса работает нормально",
+                                    then="деньги возвращаются Быстро на соответствующую карту"))
+
+        self.assertEqual(self.check().warnings, ["scenarios.yaml:S-7-2: given: расплывчатое «нормально» — два человека прочтут по-разному",
+                                                 "scenarios.yaml:S-7-2: then: расплывчатое «быстро» — два человека прочтут по-разному",
+                                                 "scenarios.yaml:S-7-2: then: расплывчатое «соответствующую» — два человека прочтут по-разному"])
+
+    def test_long_title_or_title_with_period_is_a_warning(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", title="Отмена после сборки заказа кассой у клиента всегда отклоняется"),
+                   assumptions=edited(ASSUMPTIONS, "A-7-1", title="Касса меняет статус."))
+
+        self.assertEqual(self.check().warnings, [
+            "scenarios.yaml:S-7-2: название длиннее 60 символов: «Отмена после сборки заказа кассой у клиента всегда отклоняется»",
+            "scenarios.yaml:S-7-2: название длиннее 8 слов: «Отмена после сборки заказа кассой у клиента всегда отклоняется»",
+            "assumptions.yaml:A-7-1: название с точкой: «Касса меняет статус.»"])
+
+
+class DraftCheckCommandTests(DraftCheckFixture):
+
+    def run_main(self, module, argv):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = module.main(argv)
+        return code, output.getvalue()
+
+    def test_json_lists_errors_and_warnings_and_exits_with_one_on_errors(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", negative_of=None), decisions=edited(DECISIONS, "D-7-1", blocking=False))
+
+        code, output = self.run_main(validate, ["draft", "--spec", str(self.draft), "--json"])
+
+        found = json.loads(output)
+        self.assertEqual(code, 1)
+        self.assertIn({"where": "scenarios.yaml:S-7-1", "message": "new без негативного брата: ни один сценарий не ссылается на него через negative_of"},
+                      found["errors"])
+        self.assertEqual(found["warnings"], [{"where": "decisions.yaml:D-7-1", "message": "от неё через requires зависят S-7-1, а blocking не true"}])
+
+    def test_clean_draft_passes_with_zero_code(self):
+        self.assertEqual(self.run_main(validate, ["draft", "--spec", str(self.draft)]), (0, "Черновик в порядке\n"))
+
+    def test_draft_pack_refuses_draft_with_errors_without_force(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", negative_of=None))
+        out = Path(self.tmp.name) / "pack"
+
+        code, output = self.run_main(draft_pack, ["--draft", str(self.draft), "--out", str(out), "--head", "abc"])
+
+        self.assertEqual(code, 1)
+        self.assertIn("new без негативного брата", output)
+        self.assertFalse((out / "claims.json").exists())
+
+    def test_draft_pack_builds_draft_with_errors_under_force(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", negative_of=None))
+        out = Path(self.tmp.name) / "pack"
+
+        code, _ = self.run_main(draft_pack, ["--draft", str(self.draft), "--out", str(out), "--head", "abc", "--force"])
+
+        self.assertEqual(code, 0)
+        self.assertTrue((out / "claims.json").exists())
+
+    def test_draft_pack_prints_warnings_and_builds(self):
+        self.write(decisions=edited(DECISIONS, "D-7-1", blocking=False))
+        out = Path(self.tmp.name) / "pack"
+
+        code, output = self.run_main(draft_pack, ["--draft", str(self.draft), "--out", str(out), "--head", "abc"])
+
+        self.assertEqual(code, 0)
+        self.assertIn("decisions.yaml:D-7-1: от неё через requires зависят S-7-1, а blocking не true", output)
+        self.assertTrue((out / "claims.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

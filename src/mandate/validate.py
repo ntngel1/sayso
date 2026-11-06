@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from mandate import adapters, approvals, config, pins, task_pack
+from mandate import adapters, approvals, archive, config, draft_pack, gate, pins, task_pack
 
 DEFAULT_TEST_PATH = re.compile(r"(^|/)tests?/")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
@@ -75,13 +75,13 @@ class Report:
     def json(self):
         return json.dumps(self.found, ensure_ascii=False, indent=1)
 
-    def text(self):
+    def text(self, clean="Пакет в порядке"):
         lines = []
         if self.errors:
             lines += [f"Ошибки ({len(self.errors)}):", *[f"  {line}" for line in self.errors]]
         if self.warnings:
             lines += [f"Предупреждения ({len(self.warnings)}):", *[f"  {line}" for line in self.warnings]]
-        return "\n".join(lines) or "Пакет в порядке"
+        return "\n".join(lines) or clean
 
 
 class Tree:
@@ -162,21 +162,22 @@ def test_matcher(tests):
     return matches
 
 
-def check_branch(report, where, claim, ids, decisions):
+def check_branch(report, where, claim, ids, decisions, files=("claims.json", "decisions.json")):
     """Ветви сценария: `requires` и `rule` — на существующую развилку и вариант, `exclusive_with` — на сценарий;
-    подписанный сценарий выпавшей ветви — противоречие подписей."""
+    подписанный сценарий выпавшей ветви — противоречие подписей. `files` — где лежат сценарии и развилки."""
+    scenarios, forks = files
     requires = claim.get("requires") or {}
     if requires:
         decision = decisions.get(requires.get("decision"))
         if decision is None:
-            report.error(where, f"requires: развилки {requires.get('decision')} нет в decisions.json")
+            report.error(where, f"requires: развилки {requires.get('decision')} нет в {forks}")
         elif requires.get("option") not in {option.get("id") for option in decision.get("options") or []}:
             report.error(where, f"requires: в {requires.get('decision')} нет варианта {requires.get('option')!r}")
     if claim.get("rule") and claim["rule"] not in decisions:
-        report.error(where, f"rule: развилки {claim['rule']} нет в decisions.json")
+        report.error(where, f"rule: развилки {claim['rule']} нет в {forks}")
     for other in claim.get("exclusive_with") or []:
-        if ids.get(other) != "claims.json":
-            report.error(where, f"exclusive_with: сценария {other} нет в claims.json")
+        if ids.get(other) != scenarios:
+            report.error(where, f"exclusive_with: сценария {other} нет в {scenarios}")
     if claim.get("queue_state") == "dropped" and claim.get("readonly"):
         report.error(where, f"подписан сценарий выпавшей ветви ({claim.get('queue_reason')})")
 
@@ -379,6 +380,186 @@ def check_capability(spec_dir, locate):
     return report
 
 
+
+RAISED = {"spec", "implementation", "rebase"}
+DECISION_KINDS = {"fork", "rule"}
+TITLE_WORDS = 8
+UNOBSERVABLE = ("вызывается", "вызывает метод", "вызов")
+VAGUE_WORDS = ("быстро", "корректно", "правильно", "как раньше", "как сейчас", "и т.д.", "и т.п.", "при необходимости",
+               "соответствующ", "нормально", "вовремя")
+VAGUE = re.compile(r"(?<!\w)(" + "|".join(re.escape(word) for word in VAGUE_WORDS) + r")\w*", re.IGNORECASE)
+TASK_ID = re.compile(r"^[SDA]-(\d+)-")
+MATRIX_FILE = "matrix-candidate.yaml"
+
+
+def norm(value):
+    return approvals.flat(value).lower()
+
+
+def draft_title(report, where, item, required=True):
+    if required or item.get("title"):
+        check_title(report, where, item)
+    title = approvals.flat(item.get("title"))
+    if len(title.split()) > TITLE_WORDS:
+        report.warn(where, f"название длиннее {TITLE_WORDS} слов: «{title}»")
+    if title.endswith("."):
+        report.warn(where, f"название с точкой: «{title}»")
+
+
+def check_enum(report, where, item, field, allowed, label):
+    if item.get(field) not in (None, "") and item[field] not in allowed:
+        report.error(where, f"{label} {item[field]!r}, допустимо: {', '.join(sorted(allowed))}")
+
+
+def draft_ids(report, draft):
+    ids = {}
+    for kind, name in approvals.DRAFT_FILES.items():
+        for item in draft[kind]:
+            item_id = item.get("id")
+            if not item_id:
+                report.error(name, f"пункт без id: «{approvals.flat(item.get('title'))}»")
+            elif item_id in ids:
+                report.error(f"{name}:{item_id}", f"id {item_id} уже есть в {ids[item_id]}")
+            else:
+                ids[item_id] = name
+    return ids
+
+
+def draft_scenario(report, scenario, ids, decisions, foreign):
+    where = f"scenarios.yaml:{scenario.get('id')}"
+    require(report, where, scenario, ["given", "when", "then", "kind", "risk"])
+    draft_title(report, where, scenario)
+    check_enum(report, where, scenario, "kind", set(draft_pack.KIND_WORDS), "вид")
+    check_enum(report, where, scenario, "risk", RISKS, "риск")
+    check_enum(report, where, scenario, "source", set(draft_pack.SOURCE_WORDS), "источник")
+    check_branch(report, where, scenario, ids, decisions, ("scenarios.yaml", "decisions.yaml"))
+    for field in ("negative_of", "superseded_by"):
+        if scenario.get(field) and ids.get(scenario[field]) != "scenarios.yaml" and not foreign(scenario[field]):
+            report.error(where, f"{field}: сценария {scenario[field]} нет в scenarios.yaml")
+    for linked in scenario.get("decisions") or []:
+        if linked not in decisions:
+            report.error(where, f"decisions: развилки {linked} нет в decisions.yaml")
+    if norm(scenario.get("then")).startswith(UNOBSERVABLE):
+        report.warn(where, "then начинается с вызова: это не исход, видимый снаружи (ответ, документ, внешний вызов, алерт)")
+    for field in ("given", "when", "then"):
+        for word in dict.fromkeys(match.group(0).lower() for match in VAGUE.finditer(approvals.flat(scenario.get(field)))):
+            report.warn(where, f"{field}: расплывчатое «{word}» — два человека прочтут по-разному")
+
+
+def draft_decision(report, decision, ids, foreign, dependents):
+    where = f"decisions.yaml:{decision.get('id')}"
+    require(report, where, decision, ["question"])
+    draft_title(report, where, decision)
+    check_enum(report, where, decision, "raised", RAISED, "raised")
+    check_enum(report, where, decision, "kind", DECISION_KINDS, "вид")
+    options = {option.get("id") for option in decision.get("options") or []}
+    if len(options) < 2:
+        report.error(where, f"вариантов {len(options)}, у развилки их не меньше двух")
+    for field in ("recommendation", "implemented"):
+        if decision.get(field) not in (None, "") and decision[field] not in options:
+            report.error(where, f"{field}: варианта {decision[field]!r} среди вариантов нет")
+    for field, target in (("scenarios", "scenarios.yaml"), ("assumptions", "assumptions.yaml")):
+        for linked in decision.get(field) or []:
+            if ids.get(linked) != target:
+                report.error(where, f"{field}: пункта {linked} нет в {target}")
+    if decision.get("supersedes") and ids.get(decision["supersedes"]) != "decisions.yaml" and not foreign(decision["supersedes"]):
+        report.error(where, f"supersedes: развилки {decision['supersedes']} нет в decisions.yaml")
+    if dependents and not decision.get("blocking"):
+        report.warn(where, f"от неё через requires зависят {', '.join(dependents)}, а blocking не true")
+    if (decision.get("raised") or "spec") == "spec" and decision.get("recommendation") in (None, ""):
+        report.warn(where, "нет recommendation у развилки raised: spec")
+
+
+def draft_assumption(report, assumption):
+    where = f"assumptions.yaml:{assumption.get('id')}"
+    require(report, where, assumption, ["assumption", "system", "status", "severity"])
+    draft_title(report, where, assumption, required=False)
+    check_enum(report, where, assumption, "status", ASSUMPTION_STATUSES, "статус")
+    check_enum(report, where, assumption, "severity", RISKS, "важность")
+
+
+def exclusive(first, second):
+    """Сценарии разных ветвей одной развилки или связанные `exclusive_with` не бывают верны вместе."""
+    one, other = first.get("requires") or {}, second.get("requires") or {}
+    return (second.get("id") in (first.get("exclusive_with") or []) or first.get("id") in (second.get("exclusive_with") or [])
+            or (one.get("decision") and one.get("decision") == other.get("decision") and one.get("option") != other.get("option")))
+
+
+def draft_scenario_set(report, scenarios, change):
+    by_id = {scenario.get("id"): scenario for scenario in scenarios}
+    for scenario in scenarios:
+        for other in scenario.get("exclusive_with") or []:
+            if other in by_id and scenario.get("id") not in (by_id[other].get("exclusive_with") or []):
+                report.warn(f"scenarios.yaml:{scenario.get('id')}", f"exclusive_with не взаимен: {other} не исключает {scenario.get('id')}; в очереди пара и так взаимна")
+    negated = {scenario["negative_of"] for scenario in scenarios if scenario.get("negative_of")}
+    covered_rules = {by_id[item_id].get("rule") for item_id in negated if item_id in by_id and by_id[item_id].get("rule")}
+    for scenario in scenarios:
+        if (scenario.get("kind") == "new" and not scenario.get("negative_of") and scenario.get("id") not in negated
+                and not (scenario.get("rule") and scenario["rule"] in covered_rules)):
+            report.error(f"scenarios.yaml:{scenario.get('id')}", "new без негативного брата: ни один сценарий не ссылается на него через negative_of")
+    guards, touches = sum(scenario.get("kind") == "guard" for scenario in scenarios), change.get("touches") or []
+    if touches and not guards:
+        report.error("change.yaml", f"touches: пунктов {len(touches)}, а guard-сценариев нет")
+    elif guards < len(touches):
+        report.warn("change.yaml", f"touches: пунктов {len(touches)}, а guard-сценариев {guards}")
+    for number, first in enumerate(scenarios):
+        for second in scenarios[number + 1:]:
+            same = (norm(first.get("given")), norm(first.get("when"))) == (norm(second.get("given")), norm(second.get("when")))
+            if same and norm(first.get("then")) != norm(second.get("then")) and not exclusive(first, second):
+                report.error(f"scenarios.yaml:{first.get('id')}", f"противоречие или недостающая ветвь: у {second.get('id')} те же given и when, "
+                                                                   "а then другой; разведи их exclusive_with или requires")
+
+
+def draft_matrix(report, data, ids):
+    if not isinstance(data, dict):
+        report.error(MATRIX_FILE, "ожидается словарь с dimensions и cells")
+        return
+    for cell in archive.normalize_matrix(data)["cells"]:
+        where = f"{MATRIX_FILE}:{cell['cell']}"
+        if "na" in cell:
+            if cell["na"] in ("n/a", True) and not cell.get("note"):
+                report.error(where, "n/a без причины")
+            continue
+        scenarios = [item for item in cell["scenarios"] if item]
+        if not scenarios:
+            report.error(where, "ни сценария, ни n/a с причиной")
+        for item in scenarios:
+            if ids.get(item) != "scenarios.yaml":
+                report.error(where, f"сценария {item} нет в scenarios.yaml")
+
+
+def check_draft(spec_dir):
+    """Черновик до подписи, только по YAML: без пакета и git. Ссылки на пункты чужих задач (другой номер в id) —
+    на capability, их здесь не проверить."""
+    report, spec_dir = Report(), Path(spec_dir)
+    try:
+        draft = gate.load_spec(spec_dir)
+        matrix = (yaml.safe_load((spec_dir / MATRIX_FILE).read_text()) or {}) if (spec_dir / MATRIX_FILE).exists() else None
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        report.error(str(spec_dir), str(error))
+        return report
+    task = re.sub(r"\D", "", str(draft["change"].get("task") or ""))
+
+    def foreign(item_id):
+        match = TASK_ID.match(str(item_id))
+        return bool(task and match and match.group(1) != task)
+
+    ids = draft_ids(report, draft)
+    decisions = {decision.get("id"): decision for decision in draft["decision"]}
+    dependents = {}
+    for scenario in draft["scenario"]:
+        dependents.setdefault((scenario.get("requires") or {}).get("decision"), []).append(scenario.get("id"))
+        draft_scenario(report, scenario, ids, decisions, foreign)
+    for decision in draft["decision"]:
+        draft_decision(report, decision, ids, foreign, dependents.get(decision.get("id"), []))
+    for assumption in draft["assumption"]:
+        draft_assumption(report, assumption)
+    draft_scenario_set(report, draft["scenario"], draft["change"])
+    if matrix is not None:
+        draft_matrix(report, matrix, ids)
+    return report
+
+
 def stale_items(root, inputs, since, to="HEAD"):
     changed = set(git(root, "diff", "--name-only", since, to).split())
     stale = []
@@ -416,7 +597,7 @@ def capability_main(args):
 
 
 def main(argv=None, prog=None):
-    parser = argparse.ArgumentParser(prog=prog, description="Проверка пакета review-pack перед сборкой страницы")
+    parser = argparse.ArgumentParser(prog=prog, description="Проверка пакета review-pack перед сборкой страницы и черновика спеки до подписи")
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check", help="проверить файлы пакета против проверяемого коммита")
     check.add_argument("--inputs", required=True)
@@ -428,16 +609,22 @@ def main(argv=None, prog=None):
     stale.add_argument("--inputs", required=True)
     stale.add_argument("--since", help="коммит, по которому собран пакет; по умолчанию head из pack.json")
     stale.add_argument("--to", default="HEAD")
+    draft = commands.add_parser("draft", help="черновик спеки до подписи: ссылки, ветви, негативные братья, guard, противоречия, матрица")
+    draft.add_argument("--spec", required=True, help="каталог черновика spec/changes/KO-<n>")
     capability = commands.add_parser("capability", help="сценарии spec/<capability>/: у каждого есть тест, и он найден в worktree")
     capability.add_argument("--spec", required=True, help="каталог spec/<capability>")
     capability.add_argument("--repo", default=".", help="worktree с тестами")
     capability.add_argument("--repo-extra", default="", help="соседние worktree для тестов: префикс=путь через запятую, как у task-pack")
     config.add_argument(capability)
-    for command in (check, stale, capability):
+    for command in (check, stale, draft, capability):
         command.add_argument("--json", action="store_true", help="результат JSON в stdout вместо текста")
     args = parser.parse_args(argv)
     if args.command == "capability":
         return capability_main(args)
+    if args.command == "draft":
+        report = check_draft(args.spec)
+        print(report.json() if args.json else report.text("Черновик в порядке"))
+        return 1 if report.errors else 0
     root = config.repo_root()
 
     if args.command == "check":
