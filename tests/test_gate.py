@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -187,6 +188,66 @@ class GateTests(unittest.TestCase):
 
         self.assertEqual(out.getvalue().splitlines(), ["Вердикт: concerns, долг 1, под waiver 1", "Тесты high-сценариев без подписи (1):",
                                                        "  S-1-1  Админ возвращает продажу — waiver: тест позже"])
+
+
+    def add_low_assumption(self, **fields):
+        self.draft["assumption"].append({"id": "A-1-2", "title": "Фронт читает новое поле", "assumption": "фронт читает refundedAt",
+                                         "severity": "low", "status": "confirmed", "verify_by": "docs", **fields})
+
+    def test_passing_verify_command_is_reported_ok_and_adds_no_debt(self):
+        self.draft["assumption"][0]["verify"] = {"command": "printf 'count\\n0\\n'", "expect": "0"}
+
+        code, result = self.run_gate("--verify")
+
+        self.assertEqual((code, result["verdict"]), (0, "pass"))
+        self.assertEqual([(check["id"], check["ok"], check["tail"]) for check in result["verified"]], [("A-1-1", True, "count\n0")])
+
+    def test_high_assumption_whose_expect_is_missing_is_debt_despite_confirmed_and_accepted_risk(self):
+        self.draft["assumption"][0].update(verify={"command": "echo 5", "expect": "0"}, verify_by="accept-risk")
+
+        code, result = self.run_gate("--verify")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            gate.main(["--spec", str(self.spec), "--verify"])
+
+        self.assertEqual((code, result["verdict"]), (1, "fail"))
+        self.assertEqual(result["debt"]["assumptions_high"],
+                         [{"id": "A-1-1", "title": "Касса меняет Status", "status": "confirmed", "verify": "failed"}])
+        self.assertIn("  A-1-1  не прошла: 5", out.getvalue())
+
+    def test_failed_verify_of_not_high_assumption_is_only_reported(self):
+        self.add_low_assumption(verify={"command": "exit 3"})
+
+        code, result = self.run_gate("--verify")
+
+        self.assertEqual((code, result["verdict"]), (0, "pass"))
+        self.assertEqual([(check["id"], check["ok"], check["tail"]) for check in result["verified"]], [("A-1-2", False, "код завершения 3")])
+
+    def test_verify_command_over_timeout_fails_without_command_error(self):
+        self.draft["assumption"][0]["verify"] = {"command": "sleep 5"}
+
+        with mock.patch.object(gate, "VERIFY_TIMEOUT", 0.2):
+            code, result = self.run_gate("--verify")
+
+        self.assertEqual(code, 1)
+        self.assertEqual([(check["id"], check["ok"], check["tail"]) for check in result["verified"]], [("A-1-1", False, "таймаут 0.2 с")])
+        self.assertLess(result["verified"][0]["took"], 5)
+        self.assertEqual(self.ids(result, "assumptions_high"), ["A-1-1"])
+
+    def test_without_verify_flag_commands_are_not_run(self):
+        marker = Path(self.directory.name) / "ran"
+        self.draft["assumption"][0]["verify"] = {"command": f"touch {marker}"}
+
+        code, result = self.run_gate()
+
+        self.assertEqual(code, 0)
+        self.assertNotIn("verified", result)
+        self.assertFalse(marker.exists())
+
+    def test_verify_does_not_change_signature_hash(self):
+        assumption = dict(ASSUMPTIONS[0])
+
+        self.assertEqual(approvals.item_hash("assumption", {**assumption, "verify": {"command": "true", "expect": "0"}}),
+                         approvals.item_hash("assumption", assumption))
 
 
 if __name__ == "__main__":

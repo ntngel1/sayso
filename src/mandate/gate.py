@@ -1,13 +1,17 @@
 import argparse
 import json
 from pathlib import Path
+import subprocess
 import sys
+import time
 
 import yaml
 
-from mandate import approvals, pins, task_pack, triage
+from mandate import approvals, config, pins, task_pack, triage
+from mandate.mutations import stop_process
 
 WAIVERS_FILE = "waivers.yaml"
+VERIFY_TIMEOUT = 60
 CATEGORIES = {
     "forks": "Развилки без действующей подписи",
     "unsigned": "Сценарии без действующей подписи",
@@ -61,17 +65,62 @@ def provisional(draft, signed):
             for entry in [approvals.current_signature(signed, kind, item)] if entry and entry.get("provisional")]
 
 
-def assumptions_high(draft, signed):
-    """Принятый риск закрывает допущение только подписью `approved` по текущему тексту."""
+def assumptions_high(draft, signed, failed=()):
+    """Принятый риск закрывает допущение только подписью `approved` по текущему тексту; проваленная проверка `verify` сильнее и статуса, и подписи."""
     debt = []
     for assumption in draft["assumption"]:
-        if assumption.get("severity") != "high" or assumption.get("status") == "confirmed":
+        if assumption.get("severity") != "high":
+            continue
+        if assumption.get("id") in failed:
+            debt.append(point(assumption, status=assumption.get("status"), verify="failed"))
+            continue
+        if assumption.get("status") == "confirmed":
             continue
         verdict = (approvals.current_signature(signed, "assumption", assumption) or {}).get("verdict")
         if verdict == "rejected" or (verdict == "approved" and assumption.get("verify_by") == "accept-risk"):
             continue
         debt.append(point(assumption, status=assumption.get("status")))
     return debt
+
+
+def run_check(command, expect, cwd):
+    """Команда — в своей группе процессов: по таймауту гасится вся группа, иначе потомки держат вывод открытым."""
+    try:
+        with subprocess.Popen(["/bin/sh", "-c", command], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, errors="replace", start_new_session=True) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=VERIFY_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                stop_process(process)
+                return False, f"таймаут {VERIFY_TIMEOUT} с"
+    except OSError as error:
+        return False, str(error)
+    ok = process.returncode == 0 and (expect is None or str(expect) in stdout)
+    tail = "\n".join((stdout + stderr).splitlines()[-3:])
+    if not ok and not tail.strip():
+        tail = f"код завершения {process.returncode}" if process.returncode else f"в stdout нет «{expect}»"
+    return ok, tail
+
+
+def verify(draft, cwd):
+    checks = []
+    for assumption in draft["assumption"]:
+        spec = assumption.get("verify")
+        if spec is None:
+            continue
+        if not isinstance(spec, dict) or not isinstance(spec.get("command"), str) or not spec["command"].strip():
+            raise ValueError(f"assumptions.yaml:{assumption.get('id')}: verify без command")
+        started = time.monotonic()
+        ok, tail = run_check(spec["command"], spec.get("expect"), cwd)
+        checks.append({"id": assumption.get("id"), "ok": ok, "took": round(time.monotonic() - started, 1), "tail": tail})
+    return checks
+
+
+def verify_dir(spec_dir):
+    try:
+        return config.repo_root()
+    except (OSError, subprocess.CalledProcessError):
+        return spec_dir
 
 
 def unpinned_high(draft, signed, states, pinned):
@@ -115,13 +164,13 @@ def load_waivers(path):
     return {waiver["id"]: approvals.flat(waiver["reason"]) for waiver in waivers}
 
 
-def debt(spec_dir, compare=None, mutations=None):
+def debt(spec_dir, compare=None, mutations=None, failed=()):
     draft = load_spec(spec_dir)
     signed = {entry.get("id"): entry for entry in read_list(spec_dir / "approvals.yaml")}
     states = task_pack.branch_states(draft, signed, task_pack.exclusive_pairs(draft["scenario"]))
     return {"forks": forks(draft, signed), "unsigned": unsigned(draft, signed, states), "provisional": provisional(draft, signed),
             "hidden": hidden(compare) if compare else [], "survived": survived(mutations) if mutations else [],
-            "assumptions_high": assumptions_high(draft, signed),
+            "assumptions_high": assumptions_high(draft, signed, failed),
             "unpinned_high": unpinned_high(draft, signed, states, read_list(spec_dir / pins.PINS_FILE))}
 
 
@@ -140,12 +189,16 @@ def report(result):
         if items:
             lines.append(f"{CATEGORIES[category]} ({len(items)}):")
             for item in items:
-                text = ", ".join(part for part in (item.get("status") if category == "survived" else "", triage.class_text(item), item["title"]) if part)
+                text = ", ".join(part for part in (item.get("status") if category == "survived" else "", triage.class_text(item),
+                                                   "проверка не прошла" if item.get("verify") == "failed" else "", item["title"]) if part)
                 waiver = f" — waiver: {reasons[item['id']]}" if item["id"] in reasons else ""
                 lines.append(f"  {item['id']}  {text}{waiver}")
     if result.get("triaged"):
         lines.append(f"Выжившие мутации с классом, не долг ({len(result['triaged'])}):")
         lines += [f"  {item['id']}  {item['status']}, {triage.class_text(item)}, {item['title']}" for item in result["triaged"]]
+    if result.get("verified"):
+        lines.append(f"Проверки допущений ({len(result['verified'])}):")
+        lines += [f"  {check['id']}  {'ok' if check['ok'] else 'не прошла: ' + check['tail'].splitlines()[0]}" for check in result["verified"]]
     return "\n".join(lines)
 
 
@@ -154,13 +207,18 @@ def main(argv=None, prog=None):
     parser.add_argument("--spec", required=True, help="каталог спеки изменения spec/changes/KO-<n>; waiver — в waivers.yaml рядом с approvals.yaml")
     parser.add_argument("--compare", help="compare.yaml сверки: утверждения hidden и решения new")
     parser.add_argument("--mutations", help="результаты мутаций: mutations.json или каталоги с ними через запятую")
+    parser.add_argument("--verify", action="store_true", help=f"выполнить verify.command допущений из корня репозитория, таймаут {VERIFY_TIMEOUT} с на команду")
     parser.add_argument("--out", help="записать вердикт JSON в файл")
     parser.add_argument("--json", action="store_true", help="вердикт JSON в stdout вместо текста")
     parser.add_argument("--fail-on", choices=("fail", "concerns"), default="fail", help="с какого вердикта код 1; по умолчанию fail")
     args = parser.parse_args(argv)
     spec_dir = Path(args.spec)
     try:
-        result = verdict(debt(spec_dir, args.compare, args.mutations), load_waivers(spec_dir / WAIVERS_FILE))
+        checks = verify(load_spec(spec_dir), verify_dir(spec_dir)) if args.verify else None
+        failed = {check["id"] for check in checks or [] if not check["ok"]}
+        result = verdict(debt(spec_dir, args.compare, args.mutations, failed), load_waivers(spec_dir / WAIVERS_FILE))
+        if checks is not None:
+            result["verified"] = checks
         if args.mutations:
             result["triaged"] = triaged(args.mutations)
     except (OSError, ValueError, yaml.YAMLError) as error:
