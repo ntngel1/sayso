@@ -374,6 +374,24 @@ class TimingTests(unittest.TestCase):
 
 class StaleRejectedPinTests(TaskFixture):
 
+    def test_approved_pin_whose_tests_changed_is_queued_even_if_not_high(self):
+        self.sign(self.closed_forks())
+        test = self.build_task()["pin:S-1-2"]["pin"]["tests"][0]
+        approved = {"scenario": "S-1-2", "test": pin_pack.test_key(test), "body_hash": "000000000000", "by": "anna", "at": "2026-11-01T10:00",
+                    "verdict": "approved"}
+        (self.spec / "pins.yaml").write_text(yaml.safe_dump([approved], allow_unicode=True))
+
+        item = self.build_task()["pin:S-1-2"]
+
+        self.assertEqual((item["risk"], item["queue"], item["section"], item["pin_reason"]["kind"]), ("medium", True, "tests", "changed"))
+
+    def test_unsigned_pin_that_is_not_high_stays_out_of_queue(self):
+        self.sign(self.closed_forks())
+
+        item = self.build_task()["pin:S-1-2"]
+
+        self.assertEqual((item["risk"], item["queue"], item["section"]), ("medium", False, "optional"))
+
     def test_rejected_pin_whose_tests_changed_is_queued_even_if_not_high(self):
         self.sign(self.closed_forks())
         test = self.build_task()["pin:S-1-2"]["pin"]["tests"][0]
@@ -1279,6 +1297,22 @@ class RebuildTests(TaskFixture):
         decisions = {item["id"]: item for item in json.loads((self.pack / "decisions.json").read_text())["items"]}
         self.assertEqual((code, decisions["D-1-1"].get("readonly")), (0, True))
         self.assertIn("Возврат", (self.pack / "data.json").read_text())
+
+    def test_rebuild_marks_signatures_of_changed_tests_stale_without_signing_new_ones(self):
+        self.build_task()
+        self.sign(self.closed_forks())
+        test = json.loads((self.pack / "claims.json").read_text())
+        test = next(item for item in test["items"] if item["id"] == "pin:S-1-2")["pin"]["tests"][0]
+        old = {"scenario": "S-1-2", "test": pin_pack.test_key(test), "body_hash": "000000000000", "by": "anna", "at": "2026-11-01T10:00",
+               "verdict": "approved"}
+        (self.spec / "pins.yaml").write_text(yaml.safe_dump([old], allow_unicode=True, sort_keys=False))
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = rebuild.main([str(self.pack)])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(yaml.safe_load((self.spec / "pins.yaml").read_text()), [{**old, "stale": True}])
+        self.assertIn("помечено stale в pins.yaml — 1", out.getvalue())
 
     def test_rebuild_without_saved_arguments_explains_what_to_do(self):
         self.pack.mkdir()

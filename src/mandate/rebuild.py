@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from mandate import page, task_pack
+from mandate import page, pins, task_pack
 
 OPTIONAL = (("repo_extra", "--repo-extra"), ("mutations", "--mutations"), ("verify", "--verify"),
             ("rework_done", "--rework-done"), ("config", "--config"))
@@ -49,6 +49,9 @@ def main(argv=None, prog=None):
     code = task_pack.main(task_args(saved, head), prog="mandate task-pack")
     if code:
         return code
+    marked = pins.mark_stale_file(pack, saved["spec"])
+    if marked:
+        print(f"Подписи тестов устарели, тело изменилось: помечено stale в {pins.PINS_FILE} — {marked}")
     # page берёт репозиторий из текущего каталога
     with contextlib.chdir(saved["repo"]):
         return page.main(page_args(saved, pack, head), prog="mandate page")

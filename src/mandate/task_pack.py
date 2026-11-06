@@ -257,7 +257,7 @@ def pin_status(claim, pinned):
                           f"{previous.get('by')} {previous.get('at')}", "pin_reason": {"kind": "changed", "at": previous.get("at")}}
     else:
         stale = {"pin_reason": {"kind": "first"}}
-    queued = claim.get("risk") == "high" or rejected is not None
+    queued = claim.get("risk") == "high" or previous is not None
     return {"section": "tests" if queued else "optional", "queue": queued, **stale}
 
 
@@ -619,7 +619,7 @@ def main(argv=None, prog=None):
                 for section in SECTIONS}
     spec_items = [item for item in items if item["phase"] == "spec"]
     tests = [item for item in items if item["phase"] == "tests"]
-    print(f"Пакет {out}: к подписи {len(queued)} — развилки {sections['forks']}, high-тесты {sections['tests']}, переподписи {sections['resign']}, "
+    print(f"Пакет {out}: к подписи {len(queued)} — развилки {sections['forks']}, тесты {sections['tests']}, переподписи {sections['resign']}, "
           f"проверка {sections['verify']}")
     print(f"Спека: подписано {sum(1 for item in spec_items if item.get('readonly'))} из {len(spec_items)}; "
           f"тесты: сценариев {len(tests)}, подписано {sum(1 for item in tests if item.get('readonly'))}, не high без подписи {sections['optional']}, "

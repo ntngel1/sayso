@@ -19,6 +19,7 @@ MAX_BODY = 2 * 1024 * 1024
 DEFAULT_REGISTRY = Path(os.environ.get("REVIEW_PACK_HOME", Path.home() / ".review-pack")) / "packs.json"
 PACKS_PAGE = Path(__file__).parent / "templates" / "packs_template.html"
 WATCH_SECONDS = 5
+REBUILD_FAILURE = "rebuild-failure.json"
 
 
 def load_registry(registry):
@@ -203,7 +204,8 @@ def make_handler(registry, port, extra_hosts=()):
                 self.send_data(inputs / "data.json")
             elif rest == "/api/state":
                 verdicts = rounds.read_complete_json(inputs / "verdicts.json") or {}
-                self.send_json(200, {"reviewPack": True, "pack": name, "verdicts": verdicts, "rounds": rounds.load_rounds(inputs)})
+                self.send_json(200, {"reviewPack": True, "pack": name, "verdicts": verdicts, "rounds": rounds.load_rounds(inputs),
+                                     "build": build_status(inputs)})
             else:
                 self.send_json(404, {"error": "не найдено"})
 
@@ -256,6 +258,18 @@ def make_handler(registry, port, extra_hosts=()):
     return Handler
 
 
+def build_status(inputs):
+    """Отстал ли пакет от головы worktree и чем кончилась последняя пересборка --watch."""
+    saved_path = inputs / "pack.yaml"
+    if not saved_path.exists():
+        return None
+    repo = (yaml.safe_load(saved_path.read_text()) or {}).get("repo")
+    built = (rounds.read_complete_json(inputs / "pack.json") or {}).get("head", "")
+    head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() if repo else ""
+    failure = rounds.read_complete_json(inputs / REBUILD_FAILURE) or {}
+    return {"built": built, "head": head, "behind": bool(built and head and not head.startswith(built)), "error": failure.get("error")}
+
+
 def watched_state(saved):
     """Что пересобирает пакет: время изменения файлов спеки, журнала и результатов мутаций и HEAD репозитория."""
     paths = [path for path in Path(saved["spec"]).glob("*") if path.is_file()] + [Path(saved["journal"])]
@@ -277,6 +291,11 @@ def watch_once(registry, seen, run=subprocess.run):
             result = run([sys.executable, "-m", "mandate.cli", "rebuild", pack["inputs"]], capture_output=True, text=True)
             tail = (result.stderr or result.stdout or "").strip().splitlines()[-1:] or [""]
             print(f"{name}: пересборка {'готова' if result.returncode == 0 else 'упала: ' + tail[0]}", flush=True)
+            failure = Path(pack["inputs"]) / REBUILD_FAILURE
+            if result.returncode == 0:
+                failure.unlink(missing_ok=True)
+            else:
+                rounds.write_json(failure, {"head": state[1], "error": tail[0]})
             state = watched_state(saved)
         seen[name] = state
 

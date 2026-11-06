@@ -122,6 +122,19 @@ def current_bodies(pack, prefix):
     return bodies
 
 
+def mark_stale_file(pack, spec_dir):
+    """Помечает в pins.yaml подписи тестов, чьё тело в пакете изменилось; новых подписей не ставит. Возвращает, сколько пометил."""
+    path = Path(spec_dir) / PINS_FILE
+    if not path.exists():
+        return 0
+    entries = yaml.safe_load(path.read_text()) or []
+    marked = mark_stale(entries, current_bodies(pack, approvals.PIN_PREFIX))
+    added = sum(1 for entry in marked if entry.get("stale")) - sum(1 for entry in entries if entry.get("stale"))
+    if marked != entries:
+        path.write_text(yaml.safe_dump(marked, allow_unicode=True, sort_keys=False, width=1000))
+    return added
+
+
 def mark_stale(entries, bodies):
     """Подпись, чей тест изменился после неё, остаётся для истории с `stale: true`; тело вернулось — подпись снова действует.
     Тест, которого нет в пакете, не трогаем: сверить не с чем."""

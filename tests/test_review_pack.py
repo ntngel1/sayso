@@ -603,6 +603,29 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.calls, [["rebuild", str(self.inputs.resolve())]] * 2)
         self.assertEqual(out.getvalue().count("pack: пересборка готова"), 2)
 
+    def test_failed_rebuild_is_remembered_for_the_page_until_next_success(self):
+        failing = lambda args, **kwargs: subprocess.CompletedProcess(args, 1, "", "Страница не собрана: исправь пакет\n")
+        base = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
+        (self.inputs / "pack.json").write_text(json.dumps({"head": base}))
+        seen = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            serve.watch_once(self.registry, seen, failing)
+            subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "next"], cwd=self.repo, check=True)
+            serve.watch_once(self.registry, seen, failing)
+            failed = serve.build_status(self.inputs)
+            path = self.spec / "scenarios.yaml"
+            os.utime(path, (path.stat().st_atime, path.stat().st_mtime + 10))
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+
+        self.assertEqual((failed["behind"], failed["error"]), (True, "Страница не собрана: исправь пакет"))
+        self.assertIsNone(serve.build_status(self.inputs)["error"])
+
+    def test_pack_built_on_current_head_is_not_behind(self):
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
+        (self.inputs / "pack.json").write_text(json.dumps({"head": head[:9]}))
+
+        self.assertEqual(serve.build_status(self.inputs), {"built": head[:9], "head": head, "behind": False, "error": None})
+
 
 class ValidateTests(unittest.TestCase):
 
