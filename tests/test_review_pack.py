@@ -453,6 +453,21 @@ class RegistryTests(unittest.TestCase):
 
         self.assertEqual((summary["answers"], summary["draft"]), (0, 0))
 
+    def test_summary_keeps_an_answer_on_a_draft_scenario_open_despite_an_old_accept_until_the_owner_rates_it_again(self):
+        inputs = self.root / "pr1"
+        rounds.write_json(inputs / "pack.json", {"title": "Черновик", "draft": True})
+        rounds.write_json(inputs / "claims.json", {"head": "abc", "items": [{"id": "S-1", "claim": "ответ 200"}, {"id": "S-2", "claim": "ответ 404"}]})
+        rounds.create_round(inputs, [{"id": "S-1", "verdict": "bad"}, {"id": "S-2", "verdict": "bad"}], "abc")
+        rounds.write_json(inputs / "rounds" / "1-response.json", {"round": 1, "items": [
+            {"id": "S-1", "status": "fixed", "text": "поправил"}, {"id": "S-2", "status": "fixed", "text": "поправил"}]})
+        rounds.write_json(inputs / "verdicts.json", {
+            "S-1": {"v": "bad", "sent": 1, "reply": {"round": 1, "v": "accept"}},
+            "S-2": {"v": "bad", "choice": "bad", "note": "всё ещё не так", "history": [{"round": 1, "v": "bad", "sent": 1}]}})
+
+        summary = serve.pack_summary("pr1", inputs)
+
+        self.assertEqual((summary["answers"], summary["draft"]), (1, 1))
+
 
 class ServeTests(unittest.TestCase):
 
@@ -538,6 +553,15 @@ class ServeTests(unittest.TestCase):
         self.assertNotIn("sent", saved["c2"])
         self.assertNotIn("sent", saved["c3"])
         self.assertEqual((batch[0], json.loads(batch[1])["round"]), (200, 3))
+
+    def test_question_after_an_answer_follows_up_the_answer_round(self):
+        rounds.write_json(self.inputs / "claims.json", {"head": "abc", "items": [{"id": "c1", "claim": "ответ 200"}]})
+
+        self.call("PUT", "/p/pr1/api/verdicts", {"c1": {"v": "ask", "choice": "ask", "note": "а при 404?", "ask_now": True,
+                                                        "history": [{"round": 3, "v": "bad", "note": "не так", "sent": 3}]}})
+
+        asked = json.loads((self.inputs / "rounds" / "1-request.json").read_text())["items"][0]
+        self.assertEqual((asked["verdict"], asked["followup_of"]), ("ask", 3))
 
     def test_task_question_goes_out_as_its_own_round_with_pack_title_and_follow_up_link(self):
         (self.inputs / "pack.json").write_text(json.dumps({"title": "KO-1 · Возврат", "head": "abc"}))

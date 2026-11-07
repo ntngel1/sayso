@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { itemState, unsentIn } = require(path.join(__dirname, '../../src/sayso/templates/page_state.js'));
+const { itemState, unsentIn, followupOf } = require(path.join(__dirname, '../../src/sayso/templates/page_state.js'));
 
 const scenario = (claim = {}, extra = {}) => ({ id: 'S-1-1', kind: 'claim', claim: { mode: 'draft', queue: true, ...claim }, ...extra });
 const decision = (fields = {}, extra = {}) => ({ id: 'D-1-1', kind: 'decision', decision: { mode: 'draft', queue: true, options: [{ id: 'a' }, { id: 'b' }], ...fields }, ...extra });
@@ -22,7 +22,7 @@ const cases = [
     { status: 'awaiting_answer', reason: 'пачка 3 у агента' }],
   ['asked question awaits an answer', scenario(), { v: 'ask', note: 'почему?', sent: 4 }, [round(4, [{ id: 'S-1-1', verdict: 'ask' }])], {},
     { status: 'awaiting_answer', reason: 'вопрос задан' }],
-  ['answer without reply is answered and queued', scenario({ queue: false }), { v: 'bad', sent: 3 },
+  ['answer without reply is answered and queued', scenario({ queue: false, mode: 'review' }), { v: 'bad', sent: 3 },
     [round(3, [{ id: 'S-1-1', verdict: 'bad' }], [{ id: 'S-1-1', status: 'fixed', text: 'ok' }])], {}, { status: 'answered', queue: true }],
   ['fixed answer on a fork is a notice and keeps the choice sent', decision(), { v: 'bad', choice: 'opt1', sent: 3 },
     [round(3, [{ id: 'D-1-1', verdict: 'bad' }], [{ id: 'D-1-1', status: 'fixed', text: 'Выбор принят' }])], {}, { status: 'sent', reason: '✓', queue: false }],
@@ -30,8 +30,17 @@ const cases = [
     [round(3, [{ id: 'D-1-1', verdict: 'ok' }], [{ id: 'D-1-1', status: 'answered' }])], {}, { status: 'sent', queue: false }],
   ['needs-owner answer on a fork is answered', decision(), { v: 'bad', choice: 'opt1', sent: 3 },
     [round(3, [{ id: 'D-1-1', verdict: 'bad' }], [{ id: 'D-1-1', status: 'needs-owner' }])], {}, { status: 'answered', queue: true }],
-  ['fixed answer on a scenario stays answered', scenario(), { v: 'bad', sent: 3 },
-    [round(3, [{ id: 'S-1-1', verdict: 'bad' }], [{ id: 'S-1-1', status: 'fixed' }])], {}, { status: 'answered', queue: true }],
+  ['fixed answer on a draft scenario returns it to the queue for a new verdict', scenario({ queue: false }), { v: 'bad', note: 'не так', sent: 3 },
+    [round(3, [{ id: 'S-1-1', verdict: 'bad' }], [{ id: 'S-1-1', status: 'fixed' }])], {}, { status: 'unsigned', reason: 'ответ получен — оцени заново', queue: true }],
+  ['disagree answer on a draft assumption returns it to the queue too', { id: 'A-1-1', kind: 'assumption', assumption: { mode: 'draft' } }, { v: 'bad', sent: 3 },
+    [round(3, [{ id: 'A-1-1', verdict: 'bad' }], [{ id: 'A-1-1', status: 'disagree' }])], {}, { status: 'unsigned', reason: 'ответ получен — оцени заново', queue: true }],
+  ['old accepted reply on a draft scenario without history asks for a new verdict', scenario(), { v: 'bad', sent: 6, reply: { round: 6, v: 'accept' } },
+    [round(6, [{ id: 'S-1-1', verdict: 'bad' }], [{ id: 'S-1-1', status: 'fixed' }])], {}, { status: 'unsigned', reason: 'ответ получен — оцени заново', queue: true }],
+  ['verdict after an answer on a draft scenario is a plain unsent verdict', scenario(),
+    { v: 'ok', choice: 'ok', history: [{ round: 6, v: 'bad', sent: 6, reply: { round: 6, v: 'accept' } }] },
+    [round(6, [{ id: 'S-1-1', verdict: 'bad' }], [{ id: 'S-1-1', status: 'fixed' }])], {}, { status: 'unsent', queue: false }],
+  ['sent verdict after an answer on a draft scenario is sent', scenario(), { v: 'ok', choice: 'ok', sent: 7, history: [{ round: 6, v: 'bad', sent: 6 }] },
+    [round(6, [{ id: 'S-1-1', verdict: 'bad' }], [{ id: 'S-1-1', status: 'fixed' }])], {}, { status: 'sent', queue: false }],
   ['answer to a question returns a scenario to the choice', scenario({ queue: false }), { v: 'ask', choice: 'ask', note: 'почему?', sent: 4 },
     [round(4, [{ id: 'S-1-1', verdict: 'ask' }], [{ id: 'S-1-1', status: 'answered', text: 'потому что' }])], {},
     { status: 'unsigned', reason: 'ответ получен — реши', queue: true }],
@@ -46,8 +55,9 @@ const cases = [
     [round(4, [{ id: 'S-1-1', verdict: 'ask' }], [{ id: 'S-1-1', status: 'answered' }])], {}, { status: 'sent' }],
   ['accepted answer on a fork is done', decision(), { v: 'bad', choice: 'opt1', sent: 3, reply: { round: 3, v: 'accept' } },
     [round(3, [{ id: 'D-1-1', verdict: 'bad' }], [{ id: 'D-1-1', status: 'fixed' }])], {}, { status: 'sent' }],
-  ['accepted answer on a scenario asks for a new signature', scenario(), { v: 'bad', sent: 3, reply: { round: 3, v: 'accept' } },
-    [round(3, [{ id: 'S-1-1', verdict: 'bad' }], [{ id: 'S-1-1', status: 'fixed' }])], {}, { status: 'unsigned', queue: true }],
+  ['accepted answer on a pin asks for a new signature', scenario({ mode: 'pin' }), { v: 'bad', sent: 3, reply: { round: 3, v: 'accept' } },
+    [round(3, [{ id: 'S-1-1', verdict: 'bad' }], [{ id: 'S-1-1', status: 'fixed' }])], {},
+    { status: 'unsigned', reason: 'ответ принят — подпиши обновлённый текст', resign: true, queue: true }],
   ['rejected answer not sent yet is unsent', decision(), { v: 'bad', choice: 'opt1', sent: 3, reply: { round: 3, v: 'reject', note: 'нет' } },
     [round(3, [{ id: 'D-1-1', verdict: 'bad' }], [{ id: 'D-1-1', status: 'answered' }])], {}, { status: 'unsent' }],
   ['rechoice after an answer drops the old answer', decision(), { v: 'ok', choice: 'opt0', history: [{ round: 3, v: 'bad' }] },
@@ -103,4 +113,14 @@ test('send counter counts every unsent verdict whatever its kind', () => {
     [scenario(), null]
   ];
   assert.equal(unsentIn(verdicts.map(([item, verdict]) => itemState(item, verdict, []))), 5);
+});
+
+test('repeated error after an answer on a draft scenario follows up the answer round', () => {
+  assert.deepEqual(followupOf(scenario(), { v: 'bad', note: 'всё ещё не так', history: [{ round: 6, v: 'bad', sent: 6 }] }), { followup_of: 6 });
+});
+
+test('verdict without an answer before it or on a fork is not a follow-up', () => {
+  assert.deepEqual(followupOf(scenario(), { v: 'bad', note: 'не так' }), {});
+  assert.deepEqual(followupOf(scenario(), { v: 'bad', history: [{ round: 0, v: 'ok', choice: 'group' }] }), {});
+  assert.deepEqual(followupOf(decision(), { v: 'bad', choice: 'opt1', history: [{ round: 3, v: 'ok' }] }), {});
 });

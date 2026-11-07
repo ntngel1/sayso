@@ -20,7 +20,12 @@ function waitingIn(id, rounds) {
 
 const replyIn = (answer, verdict) => answer && verdict?.reply?.round === answer.round ? verdict.reply : null;
 const NOTICE_STATUSES = ['fixed', 'answered'];
-const isNotice = (item, answer) => item?.kind === 'decision' && NOTICE_STATUSES.includes(answer?.status);
+const draftItem = item => !!item && item.kind !== 'decision' && (item.mode || (item.claim || item.assumption || {}).mode) === 'draft';
+const isNotice = (item, answer) => !!answer && (draftItem(item) || item?.kind === 'decision' && NOTICE_STATUSES.includes(answer.status));
+const followupOf = (item, verdict) => {
+  const last = verdict?.history?.at(-1);
+  return draftItem(item) && last?.round && !last.stale ? { followup_of: last.round } : {};
+};
 
 const PIN_REASON = reason => reason.kind === 'rejected' ? 'прежняя подпись: не про это'
   : reason.kind === 'changed' ? `тесты изменились после подписи ${stateDayMonth(reason.at)}` : 'первый раз';
@@ -58,9 +63,10 @@ function itemState(item, verdict, rounds, context = {}) {
       source.pin_reason ? { detail: PIN_REASON(source.pin_reason) } : {});
   const reply = replyIn(answer, v), waiting = waitingIn(item.id, rounds);
   const mode = item.mode || source.mode;
+  if (answer && draftItem(item)) return result('unsigned', answer.question ? 'ответ получен — реши' : 'ответ получен — оцени заново');
   if (answer && !reply && !answer.question && !isNotice(item, answer)) return result('answered', 'ответ');
   if (answer?.question && !reply && v.v === 'ask') return result('unsigned', 'ответ получен — реши');
-  if ((mode === 'draft' || mode === 'pin') && item.kind !== 'decision' && ['ask', 'bad'].includes(v.v) && reply?.v === 'accept')
+  if (mode === 'pin' && item.kind !== 'decision' && ['ask', 'bad'].includes(v.v) && reply?.v === 'accept')
     return result('unsigned', 'ответ принят — подпиши обновлённый текст', { resign: true });
   if (mode === 'draft' && v.choice === 'group' && !item.guard && !source.group) return result('unsigned', 'групповая подпись снята', { resign: true });
   if (reply) return reply.v === 'reject' && !reply.sent ? result('unsent', 'не так — уйдёт в пачку') : result('sent', '✓');
@@ -91,4 +97,4 @@ const scopeLeft = scope => (scope?.non_goals || []).filter(entry => !entry.amend
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
 
-if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isNotice, isOpen, unsentIn, scopeState, scopeLeft, OPEN_STATUSES, JUDGE_WORDS };
+if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, OPEN_STATUSES, JUDGE_WORDS };

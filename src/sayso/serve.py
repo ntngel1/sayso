@@ -59,15 +59,17 @@ def pack_summary(name, inputs):
     for item in history:
         for asked in item["request"].get("items", []):
             latest_round_of[asked["id"]] = item
+    packed = approvals.packed_items(inputs)
     answers = 0
     for item_id, item in latest_round_of.items():
         answered = item["response"] and any(answer.get("id") == item_id for answer in item["response"].get("items", []))
         verdict = verdicts.get(item_id, {})
-        handled = (verdict.get("reply") or {}).get("round") == item["round"] or ((verdict.get("history") or [{}])[-1].get("round") or 0) >= item["round"]
-        if answered and not handled:
+        replied = (verdict.get("reply") or {}).get("round") == item["round"] and not draft_item(meta, packed.get(item_id))
+        if answered and not (replied or chosen_after(verdict, item["round"])):
             answers += 1
     draft = sum(1 for item_id, verdict in verdicts.items()
-                if (verdict.get("v") in ("bad", "ask") and not verdict.get("sent") and item_id not in latest_round_of)
+                if (verdict.get("v") in ("bad", "ask") and not verdict.get("sent")
+                    and (item_id not in latest_round_of or chosen_after(verdict, latest_round_of[item_id]["round"])))
                 or ((verdict.get("reply") or {}).get("v") == "reject" and not verdict["reply"].get("sent")))
     in_progress = next((item for item in history if item["response"] is None), None)
     sent_at = [rounds.read_complete_json(path) for path in rounds.rounds_dir(inputs).glob("*-request.json")]
@@ -82,6 +84,15 @@ def pack_summary(name, inputs):
         "sent": max((request.get("created", "") for request in sent_at if request), default=None),
         "available": (inputs / "page.html").exists(),
     }
+
+
+def chosen_after(verdict, round_number):
+    return ((verdict.get("history") or [{}])[-1].get("round") or 0) >= round_number
+
+
+def draft_item(meta, item):
+    """Ответ сценарию или допущению черновика не принимают: его закрывает только новая оценка, старый `reply` не в счёт."""
+    return item is not None and "decision" not in item and (item.get("mode") or ("draft" if meta.get("draft") else "")) == "draft"
 
 
 def kept_choice(item, verdict):

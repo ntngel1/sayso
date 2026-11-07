@@ -107,11 +107,17 @@ def stamp(previous, verdicts, packed, head):
 
 
 def question_item(item_id, item, verdict):
-    """Пункт раунда-вопроса из пакета: то же, что страница кладёт в пачку."""
+    """Пункт раунда-вопроса из пакета: то же, что страница кладёт в пачку. Вопрос после ответа агента — `followup_of`
+    с раундом этого ответа, как повторная «Ошибка» в пачке."""
     kind = "decision" if "decision" in item else "assumption" if "assumption" in item and "claim" not in item else "claim"
     return {"id": item_id, "kind": kind, "title": item.get("title") or "", "text": item.get("claim") or item.get("decision") or item.get("assumption") or "",
             "code": item.get("code", []), "verdict": "ask", "choice": "ask", "choiceText": verdict.get("choiceText") or "Вопрос",
-            "note": (verdict.get("note") or "").strip()}
+            "note": (verdict.get("note") or "").strip(), **followup(verdict)}
+
+
+def followup(verdict):
+    last = (verdict.get("history") or [{}])[-1]
+    return {"followup_of": last["round"]} if last.get("round") and not last.get("stale") else {}
 
 
 def send_questions(inputs, verdicts, head):
@@ -254,7 +260,8 @@ def chosen_signature(kind, item, verdict, alternatives_of):
 
 def awaits_resign(kind, verdict):
     """Принятый ответ на «Ошибку» или «Вопрос» обновил текст пункта: прежняя оценка относится к старому тексту.
-    У развилки «Ошибка» — выбор варианта, он остаётся подписью."""
+    Принимает ответ только pin в пакете задачи; в черновике ответ возвращает пункт к оценке, а `reply` из старых данных
+    уходит в `history` при новой оценке. У развилки «Ошибка» — выбор варианта, он остаётся подписью."""
     return kind != "decision" and verdict.get("v") in ("ask", "bad") and (verdict.get("reply") or {}).get("v") == "accept"
 
 
