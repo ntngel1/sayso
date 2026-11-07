@@ -1448,7 +1448,7 @@ class BranchTests(TaskFixture):
     def queue(self, items):
         return [item["id"] for item in sorted((item for item in items.values() if item["queue"]), key=lambda item: item["order"])]
 
-    def test_validator_rejects_unknown_option_and_signed_scenario_of_dropped_branch(self):
+    def test_validator_rejects_unknown_option_and_warns_on_signed_scenario_of_dropped_branch(self):
         self.sign([*self.closed_forks(chosen="a"), self.signature("S-1-3", verdict="approved")])
         self.build_task()
         claims = json.loads((self.pack / "claims.json").read_text())
@@ -1457,10 +1457,12 @@ class BranchTests(TaskFixture):
                 claim["requires"] = {"decision": "D-1-1", "option": "z"}
         rounds.write_json(self.pack / "claims.json", claims)
 
-        errors = validate.validate(self.root, self.pack, "HEAD", self.head).errors
+        report = validate.validate(self.root, self.pack, "HEAD", self.head)
 
-        self.assertIn("claims.json:S-1-3: подписан сценарий выпавшей ветви (выпал: D-1-1 = a)", errors)
-        self.assertIn("claims.json:S-1-4: requires: в D-1-1 нет варианта 'z'", errors)
+        self.assertIn("claims.json:S-1-3: подписан сценарий выпавшей ветви (выпал: D-1-1 = a): подпись была до выбора развилки, "
+                      "сценарий вне ветви и не проверяется", report.warnings)
+        self.assertNotIn("S-1-3", " ".join(report.errors))
+        self.assertIn("claims.json:S-1-4: requires: в D-1-1 нет варианта 'z'", report.errors)
 
     def test_rule_verdict_is_signed_via_rule_and_verdict_on_dropped_scenario_is_skipped(self):
         self.sign(self.closed_forks(chosen="a"))

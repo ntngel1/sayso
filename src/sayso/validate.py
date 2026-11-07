@@ -164,7 +164,7 @@ def test_matcher(tests):
 
 def check_branch(report, where, claim, ids, decisions, files=("claims.json", "decisions.json")):
     """Ветви сценария: `requires` и `rule` — на существующую развилку и вариант, `exclusive_with` — на сценарий;
-    подписанный сценарий выпавшей ветви — противоречие подписей. `files` — где лежат сценарии и развилки."""
+    подписанный сценарий выпавшей ветви — предупреждение: подпись могла быть до выбора развилки. `files` — где лежат сценарии и развилки."""
     scenarios, forks = files
     requires = claim.get("requires") or {}
     if requires:
@@ -179,7 +179,7 @@ def check_branch(report, where, claim, ids, decisions, files=("claims.json", "de
         if ids.get(other) != scenarios:
             report.error(where, f"exclusive_with: сценария {other} нет в {scenarios}")
     if claim.get("queue_state") == "dropped" and claim.get("readonly"):
-        report.error(where, f"подписан сценарий выпавшей ветви ({claim.get('queue_reason')})")
+        report.warn(where, f"подписан сценарий выпавшей ветви ({claim.get('queue_reason')}): подпись была до выбора развилки, сценарий вне ветви и не проверяется")
 
 
 def pin_meta(inputs):
