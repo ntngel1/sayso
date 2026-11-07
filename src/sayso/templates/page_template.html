@@ -537,7 +537,7 @@ function needsReading(id) {
   const answer = answerOf(id);
   if (!answer) return false;
   const round = server.rounds.find(r => r.round === answer.round), asked = round?.request.items.find(i => i.id === id);
-  return round?.request.kind === 'question' || asked?.verdict === 'ask' || asked?.kind === 'product' || id.startsWith('task:') || OWNER_STATUSES.includes(answer.status)
+  return round?.request.kind === 'question' || asked?.verdict === 'ask' || asked?.kind === 'product' || id.startsWith('task:') || id.startsWith(SCOPE_PREFIX) || OWNER_STATUSES.includes(answer.status)
     || isNotice(entryById[id], answer);
 }
 const unreadAnswer = id => !!answerKey(id) && !readAnswers.has(answerKey(id)) && needsReading(id);
@@ -901,6 +901,55 @@ function productAct(id, act) {
   else if (act === 'reopen') setProduct(id, { status: 'open', resolution: null, closed_at: null });
   refreshQueue();
 }
+const SCOPE = DATA.scope;
+const scopeKey = index => SCOPE_PREFIX + index;
+const scopeEntries = () => SCOPE?.non_goals || [];
+const scopeOf = entry => scopeState(entry, verdicts[scopeKey(entry.index)], server.rounds, SCOPE?.amendments);
+const scopeDrafts = {};
+let scopeOpen = null;
+const scopeButton = () => scopeEntries().length ? `<button type="button" class="linkish" data-phase="scope" aria-pressed="${filter.phase === 'scope'}">Рамки · ${scopeLeft(SCOPE)}</button>` : '';
+function scopeThreadHtml(state) {
+  if (!state.round) return '';
+  const answer = state.answer;
+  return `<div class="thread"><div class="msg you"><span class="who">Ты · раунд ${state.round}</span><span>Снять из рамок, добавляем: ${esc(state.what)}</span></div>
+    ${answer ? `<div class="msg agent ${answer.status}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}</span><span class="txt">${answerText(answer.text)}</span>${actionsHtml(answer)}</div>`
+      : state.status === 'sent' ? '<div class="msg agent wait"><span class="who">Агент</span><span>решение отправлено, ждёт ответа…</span></div>' : ''}</div>`;
+}
+function scopeCardHtml(entry) {
+  const state = scopeOf(entry), amendment = (SCOPE.amendments || []).find(a => a.id === entry.amendment);
+  const form = !state.canSend ? '' : scopeOpen === entry.index
+    ? `<div class="note-box"><label for="scope-what">Что добавляем в задачу</label><textarea id="scope-what" data-scope-what="${entry.index}" placeholder="Обязательно: это агент впишет в поправку дословно">${esc(scopeDrafts[entry.index] || '')}</textarea>
+      <span><button type="button" class="c-send" data-scope-send="${entry.index}">Отправить агенту</button> <button type="button" class="linkish" data-scope-cancel>отмена</button> <span class="hint"><span class="k">⌘↵</span></span></span></div>`
+    : `<div class="p-actions"><button type="button" class="c-opt" data-scope-open="${entry.index}">Снять из рамок</button></div>`;
+  return `<section class="p-card ${state.status === 'amended' ? 'closed' : ''}" data-scope-card="${entry.index}">
+    <div class="p-head"><b>Пункт ${entry.index}</b><span class="p-status ${state.status === 'in_scope' ? '' : 'open'}">${esc(state.reason)}</span></div>
+    <p class="para">${richText(entry.text)}</p>
+    ${amendment ? `<p class="para"><span class="lbl">Поправка ${esc(amendment.id)}:</span> ${esc(amendment.what)}</p>` : ''}
+    ${scopeThreadHtml(state)}${form}</section>`;
+}
+function scopeView() {
+  $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Рамки — что намеренно не делаем</h2></div>
+    ${scopeEntries().map(scopeCardHtml).join('') || '<p class="empty">В change.yaml нет non_goals.</p>'}</div>`;
+  $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Пункты non_goals из change.yaml: расширять рамку агенту нельзя. «Снять из рамок» — твоё решение: уходит агенту сразу отдельным раундом, агент вписывает поправку в change.yaml и готовит дельту спеки. После пересборки пакета пункт помечен поправкой. Номер пункта — индекс в non_goals, с нуля.</p></div>`;
+}
+function openScope(index) {
+  scopeOpen = index;
+  filter.phase = null;
+  setPhase('scope');
+  $('scope-what')?.focus();
+}
+function sendScope(index) {
+  const entry = scopeEntries().find(x => x.index === index), what = (scopeDrafts[index] || '').trim();
+  if (!entry || !what || !scopeOf(entry).canSend) return false;
+  const key = scopeKey(index);
+  verdicts[key] = { what, index, non_goal: entry.text, asked_at: new Date().toISOString().slice(0, 16), ask_now: true };
+  scopeOpen = null;
+  delete scopeDrafts[index];
+  clearTimeout(server.saveTimer);
+  refreshQueue();
+  pushVerdicts().then(() => { if (verdicts[key]) delete verdicts[key].ask_now; refreshQueue(); });
+  return true;
+}
 function setPhase(phase) {
   filter.phase = phase && phase !== filter.phase ? phase : null;
   currentId = null;
@@ -927,7 +976,7 @@ function askNow(id) {
   pushVerdicts();
   return true;
 }
-const roundInProgress = () => server.rounds.find(r => !r.response && r.request.kind !== 'question');
+const roundInProgress = () => server.rounds.find(r => !r.response && !['question', 'amendment'].includes(r.request.kind));
 
 const pickedOption = choice => /^(alt|opt)/.test(choice || '');
 const confirmedItems = () => unsentEntries().filter(e => !replyOf(e.id) && vOf(e.id) === 'ok');
@@ -1109,9 +1158,9 @@ function renderQueueShell() {
 
 function refreshQueue() {
   if (life.signal.aborted) return;
-  const typing = document.activeElement?.id === 'task-question' ? document.activeElement.selectionStart : null;
+  const typing = ['task-question', 'scope-what'].includes(document.activeElement?.id) ? [document.activeElement.id, document.activeElement.selectionStart] : null;
   renderQueue();
-  if (typing !== null) { const box = $('task-question'); box?.focus(); box?.setSelectionRange(typing, typing); }
+  if (typing) { const box = $(typing[0]); box?.focus(); box?.setSelectionRange(typing[1], typing[1]); }
 }
 function renderQueue() {
   regroup();
@@ -1126,11 +1175,13 @@ function renderQueue() {
   if (entryById[currentId]) markRead(currentId);
   if (filter.phase === 'taskq') taskKeys().forEach(markRead);
   if (filter.phase === 'product') PRODUCT.forEach(q => markRead(productKey(q.id)));
+  if (filter.phase === 'scope') scopeEntries().forEach(x => markRead(scopeKey(x.index)));
   codeBar(visible);
   codeNav(visible);
   if (filter.phase === 'product') { productView(); return; }
   if (filter.phase === 'taskq') { taskView(); return; }
   if (filter.phase === 'decided') { decidedView(); return; }
+  if (filter.phase === 'scope') { scopeView(); return; }
   const e = entryById[currentId];
   if (!e && DATA.task && !filter.phase) { $('detail').innerHTML = '<p class="empty">В этом фильтре нечего открыть. Подписанное — в «Все» и «Итог».</p>'; $('code-pane').innerHTML = ''; return; }
   if (!e) { $('detail').innerHTML = '<p class="empty">Под фильтр ничего не попало. <button type="button" class="linkish" data-clear>Сбросить фильтр</button></p>'; return; }
@@ -1291,6 +1342,7 @@ const ITEM_ID = /\b[SDA]-\d+-R?\d+\b/g;
 const answerText = text => withRefs(String(text || ''), [...new Set(String(text || '').match(ITEM_ID) || [])], esc);
 const actionsHtml = (answer, source = '') => (answer.actions || []).length ? `<div class="answer-actions">${answer.actions.map(a => a.kind === 'choose'
   ? `<button type="button" class="c-opt" data-act-choose="${esc(a.id)}" data-act-choice="${esc(a.choice)}" data-act-source="${esc(source)}">${esc(a.label || `Выбрать в ${a.id} вариант ${a.choice}`)}</button>`
+  : a.kind === 'amend' ? `<button type="button" class="c-opt" data-act-amend="${esc(a.index)}">${esc(a.label || `Снять из рамок пункт ${a.index}`)}</button>`
   : `<button type="button" class="c-opt" data-ref="${esc(a.id)}">${esc(a.label || `Открыть ${a.id}`)}</button>`).join('')}</div>` : '';
 function chooseFor(id, choice, source) {
   const e = entryById[id], index = (e?.decision?.options || []).findIndex(o => o.id === choice);
@@ -1367,7 +1419,7 @@ function codeBar(visible) {
   if (DATA.task) { taskBar(); return; }
   const c = counts();
   $('bar').innerHTML = `${backHtml()}<b>${esc(PAGE_TITLE)}</b><span class="mono">${DATA.head.slice(0, 7)}</span>
-    ${buildHtml()}${unreadHtml()}<span class="push">${c.done} / ${c.total}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}
+    ${scopeButton()}${buildHtml()}${unreadHtml()}<span class="push">${c.done} / ${c.total}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}
     ${batchHtml()}`;
 }
 
@@ -1428,10 +1480,10 @@ function causePaneHtml(d) {
 }
 function unreadHtml() {
   const cards = entries.filter(e => stateOf(e).status === 'answered' || unreadAnswer(e.id)).map(e => e.id), task = taskKeys().filter(unreadAnswer);
-  const product = PRODUCT.map(q => productKey(q.id)).filter(unreadAnswer);
-  const total = cards.length + task.length + product.length;
+  const product = PRODUCT.map(q => productKey(q.id)).filter(unreadAnswer), scope = scopeEntries().map(x => scopeKey(x.index)).filter(unreadAnswer);
+  const total = cards.length + task.length + product.length + scope.length;
   if (!total) return '';
-  const target = cards.length ? `data-ref="${esc(cards[0])}"` : task.length ? 'data-phase="taskq"' : 'data-phase="product"';
+  const target = cards.length ? `data-ref="${esc(cards[0])}"` : task.length ? 'data-phase="taskq"' : product.length ? 'data-phase="product"' : 'data-phase="scope"';
   return `<button type="button" class="linkish unread-link" ${target}>Ответы · ${total}</button>`;
 }
 const toSign = () => groupMembers().filter(m => !reviewed(m.id) && !groupUnchecked.has(m.id));
@@ -1539,6 +1591,7 @@ function codeDetail(e, visible) {
 /* навигация и ответы */
 function selectEntry(id) {
   if (!entryById[id]) return;
+  if (!DATA.task) filter.phase = null;
   currentId = id;
   codeTab = 0;
   store.set('current', id);
@@ -1628,7 +1681,10 @@ function openEntry(id) {
     filter.phase = null;
     if (!listed(e)) filter.view = 'all';
     else if (filter.view === 'queue' && !visibleEntries().includes(e)) sitting.open = true;
-  } else if (!inGuardBlock(e) && !visibleEntries().includes(e)) clearFilters();
+  } else {
+    filter.phase = null;
+    if (!inGuardBlock(e) && !visibleEntries().includes(e)) clearFilters();
+  }
   currentId = id;
   codeTab = 0;
   store.set('current', id);
@@ -1716,6 +1772,10 @@ listen('click', e => {
   if ((el = hit('[data-view]'))) { setView(el.dataset.view); return; }
   if (hit('[data-evidence]')) { acceptByEvidence(); return; }
   if ((el = hit('[data-act-choose]'))) { chooseFor(el.dataset.actChoose, el.dataset.actChoice, el.dataset.actSource); return; }
+  if ((el = hit('[data-act-amend]'))) { openScope(Number(el.dataset.actAmend)); return; }
+  if ((el = hit('[data-scope-open]'))) { openScope(Number(el.dataset.scopeOpen)); return; }
+  if (hit('[data-scope-cancel]')) { scopeOpen = null; refreshQueue(); return; }
+  if ((el = hit('[data-scope-send]'))) { if (!sendScope(Number(el.dataset.scopeSend))) $('scope-what')?.focus(); return; }
   if ((el = hit('[data-ungroup]'))) { ungroup(el.dataset.ungroup); return; }
   if ((el = hit('[data-rule-sign]'))) { signRule(el.dataset.ruleSign); return; }
   if (hit('[data-task-ask]')) { if (askTask(taskDraft)) { taskDraft = ''; setPhase('taskq'); } else $('task-question')?.focus(); return; }
@@ -1754,6 +1814,7 @@ listen('input', e => {
   const replyId = e.target.dataset?.noteReply;
   if (replyId && replyOf(replyId)) { replyOf(replyId).note = e.target.value; saveVerdicts(); return; }
   if (e.target.id === 'task-question') { taskDraft = e.target.value; return; }
+  if (e.target.dataset?.scopeWhat !== undefined) { scopeDrafts[e.target.dataset.scopeWhat] = e.target.value; return; }
   const productNote = e.target.dataset?.productNote;
   if (productNote) { setProduct(productNote, { note: e.target.value }); if (DATA.task) taskBar(); return; }
   const id = e.target.dataset?.note;
@@ -1778,6 +1839,7 @@ listen('keydown', e => {
   if (e.target.closest('input, textarea, select')) {
     if (e.key === 'Escape') e.target.blur();
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.dataset.productNote) { e.preventDefault(); productAsk(e.target.dataset.productNote); return; }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'scope-what') { e.preventDefault(); sendScope(Number(e.target.dataset.scopeWhat)); return; }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'task-question') { e.preventDefault(); if (askTask(taskDraft)) { taskDraft = ''; setPhase('taskq'); } return; }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'note') { e.preventDefault(); e.target.blur(); if (!askNow(e.target.dataset.note)) nextUnreviewed(); }
     return;

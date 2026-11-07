@@ -10,6 +10,8 @@ import time
 STATUSES = {"fixed", "answered", "disagree", "needs-owner"}
 CLAIM_TTL_SECONDS = 2 * 3600
 REQUEST = re.compile(r"^(\d+)-request\.json$")
+OWN_ROUNDS = {"question", "amendment"}
+SCOPE_FILE = "scope.json"
 
 
 def rounds_dir(inputs):
@@ -52,13 +54,14 @@ def open_rounds(inputs):
 
 
 def pending_round(inputs):
-    """Пачка замечаний без ответа; вопросы с карточек — отдельные раунды и пачку не держат."""
-    return next((item for item in open_rounds(inputs) if item["request"].get("kind") != "question"), None)
+    """Пачка замечаний без ответа; вопросы с карточек и поправки рамок — отдельные раунды и пачку не держат."""
+    return next((item for item in open_rounds(inputs) if item["request"].get("kind") not in OWN_ROUNDS), None)
 
 
 def create_round(inputs, items, head, confirmed=None, kind=None):
-    """`kind: question` — вопрос с карточки: уходит сразу отдельным раундом, даже если пачка или другие вопросы ещё без ответа."""
-    if kind != "question" and pending_round(inputs):
+    """`kind: question` — вопрос с карточки, `kind: amendment` — снятие пункта рамок: уходят сразу отдельным раундом,
+    даже если пачка или другие вопросы ещё без ответа."""
+    if kind not in OWN_ROUNDS and pending_round(inputs):
         raise ValueError("предыдущая пачка ещё без ответа")
     if not items and not confirmed:
         raise ValueError("пачка пустая")
@@ -90,7 +93,7 @@ def release_round(inputs, number):
 
 
 PACK_ITEMS = ("claims.json", "decisions.json", "assumptions.json")
-ACTIONS = {"choose", "open"}
+ACTIONS = {"choose", "open", "amend"}
 
 
 def pack_items(inputs):
@@ -101,13 +104,21 @@ def pack_items(inputs):
     return items
 
 
-def check_actions(item, items):
-    """Действия ответа: `open` — пункт есть в пакете, `choose` — ещё и вариант есть среди вариантов развилки."""
+def pack_scope(inputs):
+    return read_complete_json(Path(inputs) / SCOPE_FILE)
+
+
+def check_actions(item, items, scope=None):
+    """Действия ответа: `open` — пункт есть в пакете, `choose` — ещё и вариант есть среди вариантов развилки,
+    `amend` — пункт с таким индексом есть в рамках пакета (`scope` — scope.json)."""
     problems = []
     for action in item.get("actions") or []:
         target = items.get(action.get("id"))
         if action.get("kind") not in ACTIONS:
             problems.append(f"{item['id']}: действие {action.get('kind')!r}, ожидается одно из {sorted(ACTIONS)}")
+        elif action["kind"] == "amend":
+            if action.get("index") not in {entry.get("index") for entry in (scope or {}).get("non_goals") or []}:
+                problems.append(f"{item['id']}: действие amend на пункт рамок {action.get('index')!r}, а такого в scope.json пакета нет")
         elif target is None:
             problems.append(f"{item['id']}: действие на {action.get('id')}, а такого пункта в пакете нет")
         elif action["kind"] == "choose" and action.get("choice") not in {option.get("id") for option in target.get("options") or []}:
@@ -115,8 +126,8 @@ def check_actions(item, items):
     return problems
 
 
-def check_response(request, response, items=None):
-    """`items` — пункты пакета для проверки действий ответа; без них действия не проверяются."""
+def check_response(request, response, items=None, scope=None):
+    """`items` — пункты пакета для проверки действий ответа; без них действия не проверяются. `scope` — рамки для `amend`."""
     problems = []
     asked = [item["id"] for item in request.get("items", [])]
     answered = {}
@@ -131,7 +142,7 @@ def check_response(request, response, items=None):
         if item.get("status") == "fixed" and not item.get("commits"):
             problems.append(f"{item['id']}: исправлено, но не указан коммит")
         if items is not None:
-            problems += check_actions(item, items)
+            problems += check_actions(item, items, scope)
         answered[item["id"]] = item
     problems += [f"{item_id}: нет ответа" for item_id in asked if item_id not in answered]
     return problems
@@ -181,7 +192,8 @@ def main(argv=None, prog=None):
     if not response_path.exists():
         print(f"Нет ответа: {response_path}")
         return 1
-    problems = check_response(json.loads(request_path.read_text()), json.loads(response_path.read_text()), pack_items(args.inputs))
+    problems = check_response(json.loads(request_path.read_text()), json.loads(response_path.read_text()), pack_items(args.inputs),
+                              pack_scope(args.inputs))
     print("\n".join(problems) if problems else f"Ответ на пачку {args.round} в порядке")
     return 1 if problems else 0
 

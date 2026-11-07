@@ -261,6 +261,7 @@ def main(argv=None, prog=None):
         "decided": (rounds.read_complete_json(inputs / "decided.json") or {}) if task else {},
         "product": (rounds.read_complete_json(inputs / approvals.PRODUCT_PACK) or {}).get("items", []) if task else [],
         "taskLock": {key: task_meta.get(key) for key in ("tests_locked", "open_forks", "open_reworks")} if task else None,
+        "scope": rounds.pack_scope(inputs) if args.draft else None,
     }
     templates = Path(__file__).parent / "templates"
     page = ((templates / "page_template.html").read_text()

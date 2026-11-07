@@ -496,6 +496,123 @@ class DraftValidateTests(DraftFixture):
         self.assertIn("claims.json:S-1-2: нет полей code", errors)
 
 
+class ScopeTests(DraftFixture):
+
+    def write_change(self, amendments=None):
+        change = {"task": "KO-1", "goal": "Админ возвращает продажу", "repos": ["online"],
+                  "non_goals": ["Партнёрский API", "Письма о возврате", "Пушкинская карта"],
+                  **({"amendments": amendments} if amendments is not None else {})}
+        (self.draft / "change.yaml").write_text(yaml.safe_dump(change, allow_unicode=True))
+
+    def owner_round(self, what="Шлём письмо о частичном возврате", index=1, kind="amendment"):
+        return rounds.create_round(self.pack, [{"id": f"scope:{index}", "kind": "amendment", "non_goal": "Письма о возврате",
+                                                "index": index, "what": what}], self.head, kind=kind)
+
+    def amendment(self, **fields):
+        return {"id": "AM-1-1", "at": "2026-11-07", "by": "agent", "what": "Шлём письмо о частичном возврате",
+                "removes_non_goals": [1], "round": 1, **fields}
+
+    def messages(self, report):
+        return [*report.errors, *report.warnings]
+
+    def page_data(self):
+        out = self.pack / "page.html"
+        subprocess.run([sys.executable, "-m", "sayso.page", "--inputs", str(self.pack), "--head", self.head, "--title", "Черновик",
+                        "--out", str(out), "--draft"], cwd=self.root, capture_output=True, text=True, check=True)
+        return json.loads((self.pack / "data.json").read_text())
+
+    def test_draft_pack_writes_scope_with_indexes_and_amendment_of_removed_item(self):
+        self.write_change([{"id": "AM-1-1", "at": datetime(2026, 11, 7).date(), "by": "kirill", "what": "Письма шлём", "removes_non_goals": [1]}])
+
+        self.convert()
+
+        scope = json.loads((self.pack / "scope.json").read_text())
+        self.assertEqual(scope["head"], self.head)
+        self.assertEqual(scope["non_goals"], [{"index": 0, "text": "Партнёрский API", "amendment": None},
+                                              {"index": 1, "text": "Письма о возврате", "amendment": "AM-1-1"},
+                                              {"index": 2, "text": "Пушкинская карта", "amendment": None}])
+        self.assertEqual(scope["amendments"], [{"id": "AM-1-1", "at": "2026-11-07", "by": "kirill", "what": "Письма шлём", "removes_non_goals": [1]}])
+
+    def test_draft_page_puts_scope_into_data(self):
+        self.write_change()
+        self.convert()
+
+        self.assertEqual([entry["text"] for entry in self.page_data()["scope"]["non_goals"]], ["Партнёрский API", "Письма о возврате", "Пушкинская карта"])
+
+    def test_draft_page_without_scope_file_has_null_scope(self):
+        self.convert()
+        (self.pack / "scope.json").unlink()
+
+        self.assertIsNone(self.page_data()["scope"])
+
+    def test_amendment_with_owner_round_and_same_what_passes(self):
+        self.write_change([self.amendment(what="Шлём письмо\n о частичном возврате")])
+        self.owner_round()
+
+        self.assertEqual(self.messages(validate.check_draft(self.draft, self.pack)), [])
+
+    def test_amendment_with_round_without_owner_item_is_an_error(self):
+        self.write_change([self.amendment(round=2)])
+        self.owner_round(what="Другое")
+        rounds.create_round(self.pack, [{"id": "task:1", "note": "Шлём письмо о частичном возврате"}], self.head, kind="question")
+
+        errors = validate.check_draft(self.draft, self.pack).errors
+
+        self.assertIn("change.yaml:AM-1-1: поправка AM-1-1 без решения владельца в раунде 2", errors)
+
+    def test_amendment_removing_more_than_owner_removed_is_an_error(self):
+        self.write_change([self.amendment(removes_non_goals=[1, 2])])
+        self.owner_round()
+
+        self.assertIn("change.yaml:AM-1-1: снимает пункты [2], а владелец в раунде 1 снял [1]", validate.check_draft(self.draft, self.pack).errors)
+
+    def test_amendment_without_round_is_a_warning(self):
+        self.write_change([{key: value for key, value in self.amendment(by="kirill").items() if key != "round"}])
+
+        report = validate.check_draft(self.draft)
+
+        self.assertEqual(report.errors, [])
+        self.assertIn("change.yaml:AM-1-1: поправка без раунда: проверь, что её вписал владелец", report.warnings)
+
+    def test_amendment_with_unknown_index_missing_fields_or_repeated_id_is_an_error(self):
+        self.write_change([self.amendment(removes_non_goals=[3]), {"id": "AM-1-1", "removes_non_goals": [0]}])
+
+        errors = validate.check_draft(self.draft).errors
+
+        self.assertIn("change.yaml:AM-1-1: removes_non_goals: [3], ожидаются индексы non_goals от 0 до 2", errors)
+        self.assertIn("change.yaml:AM-1-1: нет полей at, what", errors)
+        self.assertIn("change.yaml:AM-1-1: id AM-1-1 уже есть в amendments", errors)
+
+    def test_draft_without_pack_skips_round_check(self):
+        self.write_change([self.amendment(round=9)])
+
+        self.assertEqual(self.messages(validate.check_draft(self.draft)), [])
+
+    def test_non_goals_without_amendments_give_no_messages(self):
+        self.write_change()
+
+        self.assertNotIn("change.yaml", " ".join(self.messages(validate.check_draft(self.draft))))
+
+    def test_draft_pack_refuses_amendment_without_owner_round(self):
+        self.write_change([self.amendment()])
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = draft_pack.main(["--draft", str(self.draft), "--out", str(self.pack), "--head", self.head])
+
+        self.assertEqual(code, 1)
+        self.assertIn("поправка AM-1-1 без решения владельца в раунде 1", out.getvalue())
+
+    def test_draft_page_check_finds_amendment_without_owner_round(self):
+        self.write_change([self.amendment()])
+        self.owner_round()
+        self.convert()
+        (self.pack / "rounds" / "1-request.json").unlink()
+
+        errors = validate.validate(self.root, self.pack, "HEAD", self.head, draft=True).errors
+
+        self.assertIn("change.yaml:AM-1-1: поправка AM-1-1 без решения владельца в раунде 1", errors)
+
+
 class ApproveTests(DraftFixture):
 
     def setUp(self):
@@ -798,3 +915,30 @@ class GuardHookTests(unittest.TestCase):
 
     def test_other_files_pass(self):
         self.assertEqual(self.run_guard("Write", "/repo/spec/changes/KO-1/scenarios.yaml"), (0, None))
+
+    def run_change(self, cwd, tool_input):
+        event = {"hook_event_name": "PreToolUse", "tool_name": "Edit", "cwd": str(cwd),
+                 "tool_input": {"file_path": str(cwd / "spec/changes/KO-1/change.yaml"), **tool_input}}
+        result = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(event), capture_output=True, text=True)
+        return json.loads(result.stdout) if result.stdout.strip() else None
+
+    def test_amendment_in_change_without_owner_round_is_denied(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            rounds.create_round(cwd / "local/review-pack/KO-1", [{"id": "task:1"}], "abc", kind="question")
+
+            output = self.run_change(cwd, {"old_string": "amendments: []", "new_string": "amendments:\n  - id: AM-1-1\n    removes_non_goals: [1]"})
+
+        self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("пусть владелец снимет пункт на странице (Рамки)", output["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_amendment_in_change_with_owner_round_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            rounds.create_round(cwd / "local/review-pack/KO-1", [{"id": "scope:1", "what": "письма"}], "abc", kind="amendment")
+
+            self.assertIsNone(self.run_change(cwd, {"content": "amendments:\n  - removes_non_goals: [1]\n"}))
+
+    def test_change_edit_without_amendment_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(self.run_change(Path(tmp), {"old_string": "goal: a", "new_string": "goal: b"}))

@@ -16,6 +16,7 @@ VERIFY_PREFIX = "verify:"
 VERIFY_FILE = "verify-verdicts.yaml"
 PRODUCT_PREFIX = "product:"
 TASK_PREFIX = "task:"
+SCOPE_PREFIX = "scope:"
 PRODUCT_FILE = "product-questions.yaml"
 PRODUCT_PACK = "product.json"
 TASK_FILE = "task.json"
@@ -115,12 +116,18 @@ def question_item(item_id, item, verdict):
 
 def send_questions(inputs, verdicts, head):
     """Вердикт «Вопрос» с флагом `ask_now` и непустым текстом уходит агенту сразу отдельным раундом; флаг заменяется на `sent`.
-    Возвращает {id: номер раунда} — страница узнаёт из ответа сервера, что вопрос ушёл."""
+    Снятие пункта рамок `scope:<index>` — так же, раундом `amendment`. Возвращает {id: номер раунда} — страница узнаёт
+    из ответа сервера, что вопрос ушёл."""
     packed, sent = packed_items(inputs), {}
     title = (rounds.read_complete_json(Path(inputs) / "pack.json") or {}).get("title", "")
     products = {item["id"]: item for item in (rounds.read_complete_json(Path(inputs) / PRODUCT_PACK) or {}).get("items", [])}
     for item_id, verdict in verdicts.items():
         if not isinstance(verdict, dict) or not verdict.pop("ask_now", False):
+            continue
+        if item_id.startswith(SCOPE_PREFIX):
+            item = amendment_item(item_id, verdict, inputs)
+            if item:
+                verdict["sent"] = sent[item_id] = rounds.create_round(inputs, [item], head, kind="amendment")
             continue
         if not (verdict.get("note") or "").strip():
             continue
@@ -132,6 +139,18 @@ def send_questions(inputs, verdicts, head):
             item = task_question(item_id, title, verdict) if item_id.startswith(TASK_PREFIX) else question_item(item_id, packed.get(item_id, {}), verdict)
         verdict["sent"] = sent[item_id] = rounds.create_round(inputs, [item], head, kind="question")
     return sent
+
+
+def amendment_item(item_id, verdict, inputs):
+    """Пункт раунда `amendment`: владелец снимает пункт non_goals и пишет, что добавляем в задачу. Пока прошлая
+    отправка по тому же пункту без ответа, новой нет."""
+    what = flat(verdict.get("what"))
+    index = int(item_id[len(SCOPE_PREFIX):]) if item_id[len(SCOPE_PREFIX):].isdigit() else None
+    scope = {entry.get("index"): entry for entry in (rounds.pack_scope(inputs) or {}).get("non_goals") or []}
+    waiting = any(asked.get("id") == item_id for item in rounds.open_rounds(inputs) for asked in item["request"].get("items", []))
+    if not what or index not in scope or waiting:
+        return None
+    return {"id": item_id, "kind": "amendment", "non_goal": scope[index].get("text", ""), "index": index, "what": what}
 
 
 def product_question(item_id, product, verdict):
@@ -278,7 +297,7 @@ def build(pack, draft, by, previous=(), now=None):
     владелец видел другой текст. Групповая подпись «Что не ломаем» действует только на guard-сценарий.
     Пункт пакета задачи, показанный только для чтения, уже подписан — его оценка не трогается; pin-оценки — в pins.yaml."""
     verdicts = {key: value for key, value in (rounds.read_complete_json(Path(pack) / "verdicts.json") or {}).items()
-                if not key.startswith((PIN_PREFIX, VERIFY_PREFIX, PRODUCT_PREFIX, TASK_PREFIX))}
+                if not key.startswith((PIN_PREFIX, VERIFY_PREFIX, PRODUCT_PREFIX, TASK_PREFIX, SCOPE_PREFIX))}
     rechosen = {key[len(PRODUCT_PREFIX):] for key, value in (rounds.read_complete_json(Path(pack) / "verdicts.json") or {}).items()
                 if key.startswith(PRODUCT_PREFIX) and isinstance(value, dict) and value.get("resolution") == "rechosen"}
     packed = packed_items(pack)

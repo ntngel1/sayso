@@ -819,7 +819,7 @@ class GroupSigningTests(TaskFixture):
         self.assertEqual(rounds.check_response(request, answer({"kind": "choose", "id": "D-1-2", "choice": "z"}, {"kind": "open", "id": "S-9"},
                                                                {"kind": "drop", "id": "S-1-1"}), items),
                          ["D-1-1: в D-1-2 нет варианта 'z'", "D-1-1: действие на S-9, а такого пункта в пакете нет",
-                          "D-1-1: действие 'drop', ожидается одно из ['choose', 'open']"])
+                          "D-1-1: действие 'drop', ожидается одно из ['amend', 'choose', 'open']"])
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
     def test_answer_shows_action_buttons_and_links_item_ids(self):

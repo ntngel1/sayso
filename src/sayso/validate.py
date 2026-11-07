@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from sayso import adapters, approvals, archive, config, draft_pack, gate, pins, task_pack
+from sayso import adapters, approvals, archive, config, draft_pack, gate, pins, rounds, task_pack
 
 DEFAULT_TEST_PATH = re.compile(r"(^|/)tests?/")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
@@ -336,6 +336,9 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
 
     if pin:
         pins.check(report, [claim for claim in claims if "pin" in claim], Path(pin["spec"]) / pins.PINS_FILE)
+    scope = rounds.pack_scope(inputs) if draft else None
+    if scope and scope.get("amendments"):
+        check_amendments(report, [entry.get("text") for entry in scope.get("non_goals") or []], scope["amendments"], inputs)
     tree.report_foreign(report)
     return report
 
@@ -558,6 +561,51 @@ def draft_abandoned(report, change):
         report.error("change.yaml", "abandoned без reason: почему брошено?")
 
 
+def listed(value):
+    return value if isinstance(value, list) else []
+
+
+def check_amendments(report, non_goals, amendments, pack=None):
+    """Поправки рамок: поля, индексы non_goals, уникальные id. Поправка с `round` — только по решению владельца в раунде
+    `amendment` пакета; без каталога пакета раунды не проверяются. Поправка без `round` — ручная, только предупреждение."""
+    if not isinstance(amendments, list):
+        report.error("change.yaml", "amendments: ожидается список поправок")
+        return
+    seen = set()
+    for amendment in amendments:
+        if not isinstance(amendment, dict):
+            report.error("change.yaml", f"amendments: поправка {amendment!r} не словарь")
+            continue
+        where = f"change.yaml:{amendment.get('id') or 'amendments'}"
+        require(report, where, amendment, ("id", "at", "what", "removes_non_goals"))
+        if amendment.get("id") in seen:
+            report.error(where, f"id {amendment['id']} уже есть в amendments")
+        seen.add(amendment.get("id"))
+        indexes = listed(amendment.get("removes_non_goals"))
+        unknown = [index for index in indexes if type(index) is not int or not 0 <= index < len(non_goals)]
+        if unknown or "removes_non_goals" in amendment and not isinstance(amendment["removes_non_goals"], list):
+            report.error(where, f"removes_non_goals: {amendment['removes_non_goals']!r}, ожидаются индексы non_goals от 0 до {len(non_goals) - 1}")
+        if "round" not in amendment:
+            report.warn(where, "поправка без раунда: проверь, что её вписал владелец")
+        elif pack is not None:
+            amendment_round(report, where, amendment, indexes, pack)
+
+
+def amendment_round(report, where, amendment, indexes, pack):
+    """Раунд `amendment` с пунктом, чей `what` совпадает с поправкой; снимать можно только пункты, снятые владельцем в нём."""
+    number = amendment["round"]
+    request = (rounds.read_complete_json(rounds.rounds_dir(pack) / f"{number}-request.json") if type(number) is int else None) or {}
+    what = approvals.flat(amendment.get("what"))
+    decided = [item for item in request.get("items") or [] if request.get("kind") == "amendment" and approvals.flat(item.get("what")) == what]
+    if not decided:
+        report.error(where, f"поправка {amendment.get('id')} без решения владельца в раунде {number}")
+        return
+    owner = {item.get("index") for item in decided}
+    extra = [index for index in indexes if index not in owner]
+    if extra:
+        report.error(where, f"снимает пункты {extra}, а владелец в раунде {number} снял {sorted(owner)}")
+
+
 def draft_matrix(report, data, ids):
     if not isinstance(data, dict):
         report.error(MATRIX_FILE, "ожидается словарь с dimensions и cells")
@@ -576,9 +624,9 @@ def draft_matrix(report, data, ids):
                 report.error(where, f"сценария {item} нет в scenarios.yaml")
 
 
-def check_draft(spec_dir):
-    """Черновик до подписи, только по YAML: без пакета и git. Ссылки на пункты чужих задач (другой номер в id) —
-    на capability, их здесь не проверить."""
+def check_draft(spec_dir, pack=None):
+    """Черновик до подписи, только по YAML: без git. Ссылки на пункты чужих задач (другой номер в id) —
+    на capability, их здесь не проверить. `pack` — каталог пакета с раундами: по нему сверяются поправки рамок."""
     report, spec_dir = Report(), Path(spec_dir)
     try:
         draft = gate.load_spec(spec_dir)
@@ -607,6 +655,8 @@ def check_draft(spec_dir):
     draft_scenario_set(report, draft["scenario"], draft["change"])
     draft_mode(report, draft)
     draft_abandoned(report, draft["change"])
+    if "amendments" in draft["change"]:
+        check_amendments(report, listed(draft["change"].get("non_goals")), draft["change"]["amendments"], pack)
     if matrix is not None:
         draft_matrix(report, matrix, ids)
     return report

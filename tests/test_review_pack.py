@@ -316,6 +316,21 @@ class RoundsTests(unittest.TestCase):
         self.assertEqual((first, second), (1, 2))
         self.assertEqual(rounds.pending_round(self.inputs)["round"], 2)
 
+    def test_amendment_round_goes_out_while_batch_is_unanswered(self):
+        rounds.create_round(self.inputs, [{"id": "c1"}], "abc")
+
+        number = rounds.create_round(self.inputs, [{"id": "scope:4", "kind": "amendment", "index": 4, "what": "письма"}], "abc", kind="amendment")
+
+        self.assertEqual((number, rounds.pending_round(self.inputs)["round"]), (2, 1))
+
+    def test_amend_action_is_checked_against_pack_scope(self):
+        request = {"items": [{"id": "c1"}]}
+        answer = lambda index: {"items": [{"id": "c1", "status": "answered", "text": "это вне рамок", "actions": [{"kind": "amend", "index": index}]}]}
+        scope = {"non_goals": [{"index": 0, "text": "партнёры"}, {"index": 4, "text": "письма"}]}
+
+        self.assertEqual(rounds.check_response(request, answer(4), {}, scope), [])
+        self.assertEqual(rounds.check_response(request, answer(5), {}, scope), ["c1: действие amend на пункт рамок 5, а такого в scope.json пакета нет"])
+
     def test_refuses_empty_round(self):
         with self.assertRaises(ValueError):
             rounds.create_round(self.inputs, [], "abc", [])
@@ -547,6 +562,20 @@ class ServeTests(unittest.TestCase):
         self.assertFalse((self.inputs / "rounds" / "3-request.json").exists())
         response = {"round": 1, "items": [{"id": "product:D-1", "status": "answered", "text": "Шлёт Kinoplan."}]}
         self.assertEqual(rounds.check_response(first, response), [])
+
+    def test_scope_decision_goes_out_as_amendment_round_once_until_answered(self):
+        rounds.write_json(self.inputs / "scope.json", {"head": "abc", "amendments": [], "non_goals": [{"index": 4, "text": "Письма", "amendment": None}]})
+        rounds.create_round(self.inputs, [{"id": "c1"}], "abc")
+        decision = {"what": "Шлём письмо", "index": 4, "ask_now": True}
+
+        status, data, _ = self.call("PUT", "/p/pr1/api/verdicts", {"scope:4": decision})
+        again = json.loads(self.call("PUT", "/p/pr1/api/verdicts", {"scope:4": decision})[1])
+
+        request = json.loads((self.inputs / "rounds" / "2-request.json").read_text())
+        self.assertEqual((status, json.loads(data)["questions"], again["questions"]), (200, {"scope:4": 2}, {}))
+        self.assertEqual((request["kind"], request["items"]), ("amendment", [{"id": "scope:4", "kind": "amendment", "non_goal": "Письма", "index": 4,
+                                                                              "what": "Шлём письмо"}]))
+        self.assertFalse((self.inputs / "rounds" / "3-request.json").exists())
 
     def test_pending_hands_out_open_rounds_one_by_one(self):
         rounds.create_round(self.inputs, [{"id": "c1"}], "abc", kind="question")

@@ -69,7 +69,26 @@ function itemState(item, verdict, rounds, context = {}) {
   return v.sent ? result('sent', '✓') : result('unsent', '✓ · не отправлено');
 }
 
+const SCOPE_PREFIX = 'scope:';
+function scopeState(entry, verdict, rounds, amendments) {
+  const id = SCOPE_PREFIX + entry.index, latest = roundsWith(id, rounds).at(-1);
+  const answer = latest?.response?.items?.find(i => i.id === id);
+  const asked = latest?.request.items.find(i => i.id === id);
+  const result = (status, reason, canSend) => ({ status, reason, canSend, round: latest?.round ?? null, what: asked?.what || verdict?.what || '',
+    answer: answer ? { round: latest.round, ...answer } : null });
+  if (entry.amendment) {
+    const amendment = (amendments || []).find(a => a.id === entry.amendment);
+    return result('amended', `снято поправкой ${entry.amendment}${amendment?.round ? ` (раунд ${amendment.round})` : ''}`, false);
+  }
+  if (latest && !latest.response) return result('sent', `отправлено агенту, раунд ${latest.round}`, false);
+  if (verdict?.ask_now) return result('sending', 'отправляется…', false);
+  if (answer?.status === 'fixed') return result('answered', `агент вписал поправку, раунд ${latest.round} — пакет ещё не пересобран`, false);
+  if (answer) return result('answered', `ответ агента, раунд ${latest.round}`, true);
+  return result('in_scope', 'в рамке', true);
+}
+const scopeLeft = scope => (scope?.non_goals || []).filter(entry => !entry.amendment).length;
+
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
 
-if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isNotice, isOpen, unsentIn, OPEN_STATUSES, JUDGE_WORDS };
+if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isNotice, isOpen, unsentIn, scopeState, scopeLeft, OPEN_STATUSES, JUDGE_WORDS };

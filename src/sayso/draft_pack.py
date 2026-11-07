@@ -311,6 +311,18 @@ def mark_branches(draft, signed, claims):
             claim["queue_state"], claim["queue_reason"] = states[claim["id"]]
 
 
+def scope_of(change, head):
+    """Рамки для страницы: пункты non_goals по индексу и поправка, которая пункт сняла. Даты YAML — строками."""
+    amendments = json.loads(json.dumps(change.get("amendments") or [], ensure_ascii=False, default=str))
+    removed = {}
+    for amendment in (entry for entry in amendments if isinstance(entry, dict)):
+        for index in validate.listed(amendment.get("removes_non_goals")):
+            removed.setdefault(index, amendment.get("id"))
+    return {"head": head, "amendments": amendments,
+            "non_goals": [{"index": index, "text": approvals.flat(text), "amendment": removed.get(index)}
+                          for index, text in enumerate(change.get("non_goals") or [])]}
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Черновик спеки в пакет консоли: сценарии — утверждения, развилки — решения")
     parser.add_argument("--draft", required=True, help="каталог черновика: change.yaml, scenarios.yaml, decisions.yaml, assumptions.yaml")
@@ -322,7 +334,7 @@ def main(argv=None, prog=None):
                         help="только пункты без подписи в approvals.yaml черновика или подписанные по прежнему тексту")
     parser.add_argument("--force", action="store_true", help="собрать пакет, даже если проверка черновика нашла ошибки")
     args = parser.parse_args(argv)
-    report = validate.check_draft(args.draft)
+    report = validate.check_draft(args.draft, args.out)
     if report.errors or report.warnings:
         print(report.text())
     if report.errors and not args.force:
@@ -336,9 +348,10 @@ def main(argv=None, prog=None):
     out = Path(args.out)
     files = convert(draft, args.head, signed if args.unsigned else None)
     mark_branches(draft, signed, files["claims.json"]["items"])
+    change = draft["change"]
+    files[rounds.SCOPE_FILE] = scope_of(change, args.head)
     for name, data in files.items():
         rounds.write_json(out / name, data)
-    change = draft["change"]
     title = args.title or f"Черновик спеки {change.get('task', '')}".strip()
     total = sum(len(files[name]["items"]) for name in ("claims.json", "decisions.json", "assumptions.json"))
     summary = {"title": title, "subtitle": args.subtitle if args.subtitle is not None else approvals.flat(change.get("goal")),
