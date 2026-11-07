@@ -417,6 +417,16 @@ class RegistryTests(unittest.TestCase):
 
         self.assertEqual((summary["answers"], summary["draft"], summary["done"], summary["total"], summary["round"]), (1, 1, 4, 5, None))
 
+    def test_summary_drops_an_answered_question_once_the_owner_chose_after_it(self):
+        inputs = self.root / "pr1"
+        rounds.create_round(inputs, [{"id": "c1", "verdict": "ask"}], "abc", kind="question")
+        rounds.write_json(inputs / "rounds" / "1-response.json", {"round": 1, "items": [{"id": "c1", "status": "answered", "text": "потому что"}]})
+        rounds.write_json(inputs / "verdicts.json", {"c1": {"v": "ok", "choice": "ok", "history": [{"round": 1, "v": "ask", "note": "почему?", "sent": 1}]}})
+
+        summary = serve.pack_summary("pr1", inputs)
+
+        self.assertEqual((summary["answers"], summary["draft"]), (0, 0))
+
 
 class ServeTests(unittest.TestCase):
 

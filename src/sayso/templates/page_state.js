@@ -9,7 +9,8 @@ function roundsWith(id, rounds) {
 function answerIn(id, verdict, rounds) {
   const latest = roundsWith(id, rounds).at(-1);
   const answer = latest?.response?.items?.find(i => i.id === id);
-  return answer && latest.round > (verdict?.history?.at(-1)?.round ?? 0) ? { round: latest.round, ...answer } : null;
+  const question = latest?.request.kind === 'question' || latest?.request.items.find(i => i.id === id)?.verdict === 'ask';
+  return answer && latest.round > (verdict?.history?.at(-1)?.round ?? 0) ? { round: latest.round, ...answer, question } : null;
 }
 
 function waitingIn(id, rounds) {
@@ -57,7 +58,8 @@ function itemState(item, verdict, rounds, context = {}) {
       source.pin_reason ? { detail: PIN_REASON(source.pin_reason) } : {});
   const reply = replyIn(answer, v), waiting = waitingIn(item.id, rounds);
   const mode = item.mode || source.mode;
-  if (answer && !reply && !isNotice(item, answer)) return result('answered', 'ответ');
+  if (answer && !reply && !answer.question && !isNotice(item, answer)) return result('answered', 'ответ');
+  if (answer?.question && !reply && v.v === 'ask') return result('unsigned', 'ответ получен — реши');
   if ((mode === 'draft' || mode === 'pin') && item.kind !== 'decision' && ['ask', 'bad'].includes(v.v) && reply?.v === 'accept')
     return result('unsigned', 'ответ принят — подпиши обновлённый текст', { resign: true });
   if (mode === 'draft' && v.choice === 'group' && !item.guard && !source.group) return result('unsigned', 'групповая подпись снята', { resign: true });

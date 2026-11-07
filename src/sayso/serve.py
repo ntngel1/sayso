@@ -62,7 +62,9 @@ def pack_summary(name, inputs):
     answers = 0
     for item_id, item in latest_round_of.items():
         answered = item["response"] and any(answer.get("id") == item_id for answer in item["response"].get("items", []))
-        if answered and (verdicts.get(item_id, {}).get("reply") or {}).get("round") != item["round"]:
+        verdict = verdicts.get(item_id, {})
+        handled = (verdict.get("reply") or {}).get("round") == item["round"] or ((verdict.get("history") or [{}])[-1].get("round") or 0) >= item["round"]
+        if answered and not handled:
             answers += 1
     draft = sum(1 for item_id, verdict in verdicts.items()
                 if (verdict.get("v") in ("bad", "ask") and not verdict.get("sent") and item_id not in latest_round_of)
