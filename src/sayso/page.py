@@ -63,17 +63,18 @@ def module_of(path, module_dirs=()):
 def excerpt(ref, read_file, added):
     match = CODE_REF.match(ref)
     path = match.group(1)
-    if not match.group(2):
-        return {"ref": ref, "path": path, "lines": []}
-    first = int(match.group(2))
-    last = int(match.group(3) or first)
     source = read_file(path)
     if source is None:
-        return {"ref": ref, "path": path, "lines": []}
+        return {"ref": ref, "path": path, "lines": [], "missing": True}
     lines = source.split("\n")
+    marked = added.get(path, set())
+    if not match.group(2):
+        return {"ref": ref, "path": path, "focus": [0, 0], "whole": True,
+                "lines": [[n, lines[n - 1], n in marked] for n in range(1, min(len(lines), EXCERPT_MAX) + 1)]}
+    first = int(match.group(2))
+    last = int(match.group(3) or first)
     start = max(1, first - EXCERPT_BEFORE)
     end = min(len(lines), max(last, first) + EXCERPT_AFTER, start + EXCERPT_MAX - 1)
-    marked = added.get(path, set())
     return {"ref": ref, "path": path, "focus": [first, last],
             "lines": [[n, lines[n - 1], n in marked] for n in range(start, end + 1)]}
 

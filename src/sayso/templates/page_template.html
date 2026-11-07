@@ -223,6 +223,7 @@ p.resign { color: var(--accent); font-weight: 600; }
 .c-body .code > span > b { width: 60px; padding-right: 18px; }
 .c-body .code > span.f { box-shadow: inset 3px 0 0 var(--focus-mark); }
 .c-empty { padding: 24px; color: var(--muted); }
+.c-note { padding: 10px 16px 0; font-size: 13px; color: var(--muted); }
 .c-side { display: flex; flex-direction: column; min-width: 0; }
 .c-side-body { padding: 22px 24px; display: flex; flex-direction: column; gap: 14px; flex: 1; }
 .c-meta { font-size: 12px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -1319,7 +1320,7 @@ function highlightLines(x) {
 }
 function codeLines(x) {
   if (!x?.lines?.length) return '';
-  const [f1, f2] = x.focus;
+  const [f1, f2] = x.focus || [0, 0];
   const html = highlightLines(x);
   const kind = { check: 'chk', setup: 'prep' };
   return x.lines.map(([n], i) => `<span class="${x.kinds ? kind[x.kinds[i]] || '' : n >= f1 && n <= f2 ? 'f' : ''}"><b>${n}</b>${html[i] || ' '}</span>`).join('');
@@ -1546,6 +1547,13 @@ function branchHtml(e) {
   if (c.exclusive_with?.length) lines.push(`<span class="lbl">Взаимоисключающий с</span> ${c.exclusive_with.map(id => entryById[id] ? idLink(id) : esc(id)).join(', ')}`);
   return lines.map(line => `<p class="para">${line}</p>`).join('');
 }
+function codeBody(x) {
+  if (x.missing) return `<div class="c-empty">Файла нет в коммите ${esc(x.path)}</div>`;
+  if (!x.lines?.length) return '<div class="c-empty">Нет строк для показа</div>';
+  const file = REPO ? `<a href="${esc(codeHref(x.ref))}" target="_blank" rel="noopener">файла</a>` : 'файла';
+  const note = x.whole ? `<div class="c-note">Ссылка на файл без строки — показано начало ${file}</div>` : '';
+  return `${note}<pre class="code">${codeLines(x)}</pre>`;
+}
 function codeDetail(e, visible) {
   $('view-queue').firstElementChild.classList.toggle('pane-main', e.kind === 'group');
   if (e.kind === 'group') { groupDetail(e); return; }
@@ -1564,7 +1572,7 @@ function codeDetail(e, visible) {
   const testHead = test ? `<div class="c-test-head"><b>Тест ${tests.indexOf(test) + 1} из ${tests.length} · ${esc(test.module)} · ${esc(test.suite.split('.').pop())}</b><span>«${esc(test.name)}»</span></div>` : '';
   $('code-pane').innerHTML = ex.length
     ? `<div class="c-tabs" role="tablist">${ex.map((x, n) => `<button type="button" class="c-tab" role="tab" data-codetab="${n}" aria-selected="${n === codeTab}">${esc(tabLabel(x, n))}</button>`).join('')}</div>
-       <div class="c-body">${testHead}<pre class="code">${codeLines(ex[codeTab])}</pre></div>`
+       <div class="c-body">${testHead}${codeBody(ex[codeTab])}</div>`
     : e.decision?.cause ? causePaneHtml(e.decision) : `<div class="c-empty">У этого пункта нет ссылок на код.</div>`;
   $('detail').innerHTML = `<div class="c-side-body">
       <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${!DATA.task && flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>

@@ -200,8 +200,19 @@ class PageHunksTests(unittest.TestCase):
         self.assertEqual((numbers[0], numbers[-1]), (51 - page.EXCERPT_BEFORE, 51 + page.EXCERPT_AFTER))
         self.assertEqual([n for n, _, add in result["lines"] if add], [51, 52])
 
-    def test_excerpt_without_line_has_no_code(self):
-        self.assertEqual(page.excerpt("app/A.kt", lambda path: "x", {})["lines"], [])
+    def test_excerpt_without_line_shows_file_start(self):
+        source = "\n".join(f"line {n}" for n in range(1, 101))
+
+        result = page.excerpt("app/A.kt", lambda path: source, {})
+
+        self.assertTrue(result["whole"])
+        self.assertEqual(result["focus"], [0, 0])
+        self.assertEqual([n for n, _, _ in result["lines"]], list(range(1, page.EXCERPT_MAX + 1)))
+
+    def test_excerpt_of_missing_file_is_marked_missing(self):
+        result = page.excerpt("app/A.kt:5", lambda path: None, {})
+
+        self.assertEqual((result["lines"], result["missing"]), ([], True))
 
 
 class PageQueueTests(unittest.TestCase):
