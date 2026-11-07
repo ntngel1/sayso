@@ -176,6 +176,31 @@ class TaskPackTests(TaskFixture):
         self.assertEqual(json.loads((self.pack / "pack.json").read_text())["total"], 4)
 
 
+    def write_non_goals(self):
+        self.write("spec/changes/KO-1/change.yaml", "task: KO-1\ngoal: Админ возвращает продажу\nrepos: [online]\n"
+                   "non_goals: [Партнёрский API, Письма о возврате]\n")
+
+    def test_task_pack_writes_scope_with_non_goals_by_index(self):
+        self.write_non_goals()
+
+        self.build_task()
+
+        scope = json.loads((self.pack / "scope.json").read_text())
+        self.assertEqual(scope, {"head": self.head, "amendments": [],
+                                 "non_goals": [{"index": 0, "text": "Партнёрский API", "amendment": None},
+                                               {"index": 1, "text": "Письма о возврате", "amendment": None}]})
+
+    def test_task_page_puts_scope_into_data(self):
+        self.write_non_goals()
+        self.build_task()
+        out = self.pack / "page.html"
+
+        subprocess.run([sys.executable, "-m", "sayso.page", "--inputs", str(self.pack), "--head", self.head, "--title", "KO-1",
+                        "--out", str(out)], cwd=self.root, capture_output=True, text=True, check=True)
+
+        data = json.loads((out.parent / "data.json").read_text())
+        self.assertEqual([entry["text"] for entry in data["scope"]["non_goals"]], ["Партнёрский API", "Письма о возврате"])
+
 class VerdictHashTests(TaskFixture):
 
     def test_same_choice_with_longer_history_is_stamped_again(self):
@@ -247,7 +272,7 @@ console.log(JSON.stringify([staleVerdict("resign", {{ v: "ok" }}), staleVerdict(
         script = f"""const DATA = {{ task: true }};
 const filter = {{ phase: null }};
 const entries = [{{ id: "pin:S-1", queue: false, phase: "tests" }}, {{ id: "D-35", queue: true, phase: "spec" }}, {{ id: "D-1", readonly: true, phase: "spec" }}];
-const reviewed = id => id === "D-1", answerOf = () => null, isGuard = () => false, inGroup = () => false;
+const reviewed = id => id === "D-1", answerOf = () => null, isGuard = () => false, inGroup = () => false, fixedBlock = null, inFixed = () => false;
 const stateOf = e => ({{ queue: !e.readonly && !reviewed(e.id) && !!e.queue }});
 let currentId = "pin:S-1";
 {source}
@@ -570,7 +595,7 @@ const paragraphsHtml = () => '', signedTextHtml = () => '', paragraphs = () => [
 const filter = {{ view: "queue", phase: null }}, verdicts = {{}}, currentId = "S-6169-1";
 const signed = new Set(["S-6169-1", "S-6169-3"]), unread = new Set(["S-6169-5"]);
 const reviewed = id => signed.has(id), unreadAnswer = id => unread.has(id), waitingRound = () => null, answerOf = () => null;
-const inGroup = () => false, groupMembers = () => [], inQueue = e => !signed.has(e.id) && e.phase !== "tests", entryById = {{}};
+const inGroup = () => false, groupMembers = () => [], fixedBlock = null, inFixed = () => false, inQueue = e => !signed.has(e.id) && e.phase !== "tests", entryById = {{}};
 const stateOf = e => signed.has(e.id) ? {{ status: "sent", reason: "✓" }} : unread.has(e.id) ? {{ status: "answered", reason: "ответ" }} : itemState(e, null, []);
 const pinMode = e => e.id.startsWith("pin:"), dayMonth = date => date ? date.slice(8, 10) + "." + date.slice(5, 7) : "";
 {nav}
@@ -949,7 +974,7 @@ class EvidenceTests(TaskFixture):
 const esc = s => String(s ?? ''), verdicts = {{}}, saveVerdicts = () => {{}}, refreshQueue = () => {{}};
 const entryById = {{}}, stateOf = e => itemState(e, verdicts[e.id], []);
 const sourceOf = e => e.claim || {{}}, pinMode = e => e.id.startsWith("pin:"), inQueue = e => !!e.claim.queue, reviewed = id => !!verdicts[id];
-const unreadAnswer = () => false, waitingRound = () => null, dayMonth = d => d, groupMembers = () => [];
+const unreadAnswer = () => false, waitingRound = () => null, dayMonth = d => d, groupMembers = () => [], fixedBlock = null;
 const pin = (id, proof, queue = true) => ({{ id, claim: {{ queue, evidence_of: proof, pin_reason: {{ kind: "first" }}, pin: {{ reds: [{{ how: "assert" }}] }} }} }});
 const entries = [pin("pin:S-1", {{ red: true, mutation: "killed", enough: true }}), pin("pin:S-2", {{ red: true, mutation: "none", enough: false }}),
   pin("pin:S-3", {{ red: false, mutation: "none", enough: false }}), pin("pin:S-4", {{ red: true, mutation: "killed", enough: true }}, false)];
@@ -1052,7 +1077,7 @@ class JudgeTests(TaskFixture):
 const esc = s => String(s ?? ''), verdicts = {{}}, saveVerdicts = () => {{}}, refreshQueue = () => {{}};
 const entryById = {{}}, stateOf = e => itemState(e, verdicts[e.id], []);
 const sourceOf = e => e.claim || {{}}, pinMode = e => e.id.startsWith("pin:"), inQueue = e => !!e.claim.queue, reviewed = id => !!verdicts[id];
-const unreadAnswer = () => false, waitingRound = () => null, dayMonth = d => d, groupMembers = () => [];
+const unreadAnswer = () => false, waitingRound = () => null, dayMonth = d => d, groupMembers = () => [], fixedBlock = null;
 const pin = (id, proof) => ({{ id, claim: {{ queue: true, evidence_of: proof, pin_reason: {{ kind: "first" }}, pin: {{ reds: [{{ how: "assert" }}] }} }} }});
 const entries = [pin("pin:S-1", {{ red: true, mutation: "none", enough: true, judge: "protects", judge_why: "ассерт ловит" }}),
   pin("pin:S-2", {{ red: true, mutation: "none", enough: false, judge: "does_not_protect", judge_why: "нет ассерта на текст" }}),

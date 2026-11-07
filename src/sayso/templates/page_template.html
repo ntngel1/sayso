@@ -523,8 +523,8 @@ const inGroup = e => !!sourceOf(e).group && !ungroupedIds.has(e.id);
 const groupMembers = () => entries.filter(inGroup);
 const FIXED_ID = 'fixed';
 const FIXED_STATUSES = ['fixed', 'answered'];
-const fixedBlock = DATA.draft && !DATA.task ? { id: FIXED_ID, kind: 'fixed', title: 'Исправлено агентом', text: '', flows: [], modules: [], code: [], excerpts: [], tier: 0, base: -1 } : null;
-if (fixedBlock) entries.unshift(fixedBlock);
+const fixedBlock = entries.some(draftItem) ? { id: FIXED_ID, kind: 'fixed', title: 'Исправлено агентом', text: '', flows: [], modules: [], code: [], excerpts: [], tier: 0, base: -1, claim: { queue_flow: FIXED_ID } } : null;
+if (fixedBlock) { entries.unshift(fixedBlock); flowTitle[FIXED_ID] = fixedBlock.title; }
 const unfixedKeys = new Set(store.get('unfixed') || []);
 const fixedUnchecked = new Set();
 const inFixed = e => {
@@ -701,7 +701,7 @@ const pressed = (e, o) => {
 /* ---------- очередь ---------- */
 const filter = { group: null, flow: null, module: null, phase: null, view: store.get('view') || 'queue', hideDone: !!store.get('hideDone') };
 let currentId = store.get('current');
-const inQueue = e => e.kind === 'group' ? !reviewed(e.id) : stateOf(e).queue;
+const inQueue = e => e.kind === 'group' || e === fixedBlock ? !reviewed(e.id) : !inFixed(e) && stateOf(e).queue;
 const firstOpen = () => (DATA.task ? entries.find(inQueue) : entries.find(e => !isGuard(e) && !inFixed(e) && !reviewed(e.id)) || entries[0])?.id;
 if (!entryById[currentId] || (DATA.task && !inQueue(entryById[currentId]))) currentId = firstOpen();
 let codeTab = 0;
@@ -722,8 +722,8 @@ const flowName = flow => flow ? flowTitle[flow] || flow : 'Общее';
 const navIds = visible => visible.map(e => e.id);
 const VIEWS = [['queue', 'К подписи'], ['all', 'Все'], ['tests', 'Тесты'], ['check', 'Проверка']];
 const seenInQueue = new Set();
-const listed = (e, view = filter.view) => view === 'all' ? true : view === 'tests' ? e.phase === 'tests' : view === 'check' ? e.phase === 'check'
-  : !(inGroup(e) && !answerOf(e.id)) && (inQueue(e) || seenInQueue.has(e.id));
+const listed = (e, view = filter.view) => e === fixedBlock ? ['queue', 'all'].includes(view) && !reviewed(e.id) : view === 'all' ? true : view === 'tests' ? e.phase === 'tests' : view === 'check' ? e.phase === 'check'
+  : !(inGroup(e) && !answerOf(e.id)) && !inFixed(e) && (inQueue(e) || seenInQueue.has(e.id));
 const stepId = (ids, current, delta, ok) => {
   for (let n = ids.indexOf(current) + delta; n >= 0 && n < ids.length; n += delta) if (ok(ids[n])) return ids[n];
   return null;
@@ -731,6 +731,7 @@ const stepId = (ids, current, delta, ok) => {
 const shortId = id => id.replace(/^(?:pin:)?((?:verify:)?[SDA])-\d+-/, '$1-');
 function rowStatus(e) {
   if (e.kind === 'group') { const left = groupMembers().filter(m => !reviewed(m.id)).length; return left ? { text: `группа · ${left}`, cls: 'todo' } : { text: '✓', cls: 'done' }; }
+  if (e === fixedBlock) { const n = fixedMembers().length; return n ? { text: `исправлено · ${n}`, cls: 'answer' } : { text: '✓', cls: 'done' }; }
   const state = stateOf(e);
   const decision = state.status === 'waits_decision' && entryById[sourceOf(e).requires?.decision] ? sourceOf(e).requires.decision : null;
   return { text: state.reason, cls: ROW_CLASS[state.status] || 'done', title: state.detail || '', ref: decision };
@@ -772,7 +773,7 @@ function taskBar() {
   const screens = [['decided', 'Итог', DECIDED.count || 0], ['product', 'Продукту', productOpen().length, !PRODUCT.length], ['taskq', 'Вопросы по задаче', taskKeys().length]];
   $('bar').innerHTML = `<b>${esc(PAGE_TITLE)}</b><span class="mono">${esc(DATA.head.slice(0, 9))}</span>
     <label class="sit">заход <input type="number" min="1" inputmode="numeric" id="sitting" value="${sitting.size}" aria-label="Карточек в заходе"></label>
-    <span class="t-screens push">${screens.map(([key, name, n, off]) => `<button type="button" class="linkish" data-phase="${key}" aria-pressed="${filter.phase === key}"${off ? ' disabled' : ''}>${name} · ${n}</button>`).join('')}</span>
+    <span class="t-screens push">${screens.map(([key, name, n, off]) => `<button type="button" class="linkish" data-phase="${key}" aria-pressed="${filter.phase === key}"${off ? ' disabled' : ''}>${name} · ${n}</button>`).join('')}${scopeButton()}</span>
     ${buildHtml()}${unreadHtml()}${batchHtml()}<a class="back-small" href="/">все проверки${server.others ? ` (${server.others})` : ''}</a>`;
   $('view-queue').firstElementChild.classList.toggle('screen', !!filter.phase);
   taskFilters();

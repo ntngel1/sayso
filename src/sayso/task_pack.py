@@ -579,6 +579,7 @@ def main(argv=None, prog=None):
     out = Path(args.out)
     for name, data in files.items():
         rounds.write_json(out / name, data)
+    rounds.write_json(out / rounds.SCOPE_FILE, draft_pack.scope_of(spec["change"], head))
     products = product_items(spec, signed, {record["id"]: record for record in read_yaml(spec_dir / approvals.PRODUCT_FILE)})
     rounds.write_json(out / approvals.PRODUCT_PACK, {"head": head, "items": products})
     rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve()),
