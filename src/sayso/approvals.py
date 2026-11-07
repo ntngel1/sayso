@@ -245,8 +245,8 @@ def chosen_signature(kind, item, verdict, alternatives_of):
         return None
     if kind != "decision":
         signed = {"verdict": "approved" if verdict["v"] == "ok" else "rejected", "note": note}
-        if verdict.get("via") == "rule":
-            return {**signed, "chosen_via": "rule"}
+        if verdict.get("via") in ("rule", "fixed"):
+            return {**signed, "chosen_via": verdict["via"]}
         return {**signed, "chosen_via": "group"} if choice == "group" else signed
     if choice == "own":
         return {"chosen": "own", "own": (verdict.get("note") or "").strip(), "chosen_via": "manual"}

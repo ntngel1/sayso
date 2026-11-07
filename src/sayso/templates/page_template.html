@@ -273,6 +273,8 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .edit del { color: var(--muted); text-decoration: line-through; opacity: .8; }
 .edit ins { color: var(--accent); text-decoration: none; font-weight: 500; }
 .edit .d-same { color: var(--muted); }
+.fx-diff del { background: var(--del); text-decoration: line-through; }
+.fx-diff ins { background: var(--add); text-decoration: none; }
 .edit .d-none { color: var(--faint); font-style: italic; }
 .c-summary { margin: 0; font-size: 20px; line-height: 1.45; font-weight: 500; }
 .c-title-small { margin: -6px 0 0; font-size: 12.5px; color: var(--muted); }
@@ -479,7 +481,7 @@ const sourceOf = e => e.claim || e.decision || e.assumption || {};
 const modeOf = e => sourceOf(e).mode || (DATA.pin ? 'pin' : DATA.draft ? 'draft' : 'review');
 const draftMode = e => !!e && modeOf(e) === 'draft';
 const pinMode = e => !!e && modeOf(e) === 'pin';
-const KIND = { claim: DATA.draft || DATA.pin || DATA.task ? 'сценарий' : 'утверждение', assumption: 'допущение', mutation: 'мутация', weakening: 'ослабление тестов', decision: 'решение', guards: 'текущее поведение' };
+const KIND = { claim: DATA.draft || DATA.pin || DATA.task ? 'сценарий' : 'утверждение', assumption: 'допущение', mutation: 'мутация', weakening: 'ослабление тестов', decision: 'решение', guards: 'текущее поведение', fixed: 'исправлено агентом' };
 const EVIDENCE = { 'route-test': 'Покрыто route-тестом', 'unit-test': 'Покрыто unit-тестом', 'live-smoke': 'Проверено вживую', none: 'Без проверки', assumption: 'Держится на допущении' };
 const STATUS = { confirmed: 'Подтверждено данными', contradicted: 'Опровергнуто данными', unverified: 'Не проверено' };
 const MCLASS = { equivalent: 'эквивалентная', diagnostic: 'диагностическая', runner: 'сбой прогона', real: 'тест не защищает' };
@@ -519,9 +521,20 @@ const ungroupedIds = new Set(store.get('ungrouped') || []);
 const groupUnchecked = new Set();
 const inGroup = e => !!sourceOf(e).group && !ungroupedIds.has(e.id);
 const groupMembers = () => entries.filter(inGroup);
+const FIXED_ID = 'fixed';
+const FIXED_STATUSES = ['fixed', 'answered'];
+const fixedBlock = DATA.draft && !DATA.task ? { id: FIXED_ID, kind: 'fixed', title: 'Исправлено агентом', text: '', flows: [], modules: [], code: [], excerpts: [], tier: 0, base: -1 } : null;
+if (fixedBlock) entries.unshift(fixedBlock);
+const unfixedKeys = new Set(store.get('unfixed') || []);
+const fixedUnchecked = new Set();
+const inFixed = e => {
+  const answer = fixedBlock && draftItem(e) && verdicts[e.id] ? answerOf(e.id) : null;
+  return !!answer && FIXED_STATUSES.includes(answer.status) && !answer.question && !unfixedKeys.has(answerKey(e.id));
+};
+const fixedMembers = () => entries.filter(inFixed);
 entries.forEach(e => { e.flowKeys = e.flows.length ? e.flows : ['—']; });
 const entryById = Object.fromEntries(entries.map(e => [e.id, e]));
-const counted = entries.filter(e => (DATA.task ? !e.readonly : !(e.kind === 'decision' && e.base === 4)) && e !== guardBlock);
+const counted = entries.filter(e => (DATA.task ? !e.readonly : !(e.kind === 'decision' && e.base === 4)) && e !== guardBlock && e !== fixedBlock);
 const codeHref = ref => { const m = String(ref).match(/^(.+?)(?::(\d+(?:-\d+)?))?$/); return `${REPO}${m[1]}?at=${DATA.head}${m[2] ? '#' + m[2] : ''}`; };
 const vOf = id => verdicts[id]?.v;
 const lastRechoice = id => verdicts[id]?.history?.at(-1);
@@ -558,10 +571,10 @@ const chosenOption = id => {
   return index ? entryById[id]?.decision?.options?.[index[1]]?.id : undefined;
 };
 const stateOf = e => itemState(e, verdicts[e.id], server.rounds, { rechoosing: rechoosing(e.id), grouped: inGroup(e), chosen: chosenOption(sourceOf(e).requires?.decision) });
-const reviewed = id => id === GROUP_ID ? groupMembers().every(m => reviewed(m.id)) : id === GUARD_ID ? guards.every(g => reviewed(g.id)) : entryById[id] ? !isOpen(stateOf(entryById[id])) : !!vOf(id);
+const reviewed = id => id === FIXED_ID ? !fixedMembers().length : id === GROUP_ID ? groupMembers().every(m => reviewed(m.id)) : id === GUARD_ID ? guards.every(g => reviewed(g.id)) : entryById[id] ? !isOpen(stateOf(entryById[id])) : !!vOf(id);
 const MARK = { signed_readonly: 'ok', answered: 'answer', awaiting_answer: 'wait' };
 const markOf = id => {
-  if (id === GUARD_ID) return reviewed(id) ? 'ok' : undefined;
+  if (id === GUARD_ID || id === FIXED_ID) return reviewed(id) ? 'ok' : undefined;
   const state = stateOf(entryById[id]);
   if (state.resign) return 'resign';
   if (MARK[state.status]) return MARK[state.status];
@@ -655,6 +668,7 @@ const CLOSED = ['signed_readonly', 'waits_decision', 'dropped'];
 function optionsOf(e) {
   if (e.kind === 'guards') return [{ key: 'group', v: 'ok', title: 'Текущее поведение сохраняется' }];
   if (e.kind === 'group') return [{ key: 'groupsign', v: 'ok', title: 'Подтверждаю все отмеченные' }];
+  if (e.kind === 'fixed') return [{ key: 'fixedsign', v: 'ok', title: 'Подтверждаю все исправления' }];
   const state = stateOf(e);
   if (CLOSED.includes(state.status)) return [];
   if (replyable(e) && !state.resign && state.status !== 'stale') return [
@@ -688,7 +702,7 @@ const pressed = (e, o) => {
 const filter = { group: null, flow: null, module: null, phase: null, view: store.get('view') || 'queue', hideDone: !!store.get('hideDone') };
 let currentId = store.get('current');
 const inQueue = e => e.kind === 'group' ? !reviewed(e.id) : stateOf(e).queue;
-const firstOpen = () => (DATA.task ? entries.find(inQueue) : entries.find(e => !isGuard(e) && !reviewed(e.id)) || entries[0])?.id;
+const firstOpen = () => (DATA.task ? entries.find(inQueue) : entries.find(e => !isGuard(e) && !inFixed(e) && !reviewed(e.id)) || entries[0])?.id;
 if (!entryById[currentId] || (DATA.task && !inQueue(entryById[currentId]))) currentId = firstOpen();
 let codeTab = 0;
 let codeShown = false;
@@ -700,7 +714,7 @@ const SITTING = 35;
 const sitting = { size: Number(store.get('sitting')) || SITTING, open: false };
 const folded = () => DATA.task && filter.view === 'queue' && !filter.phase && !sitting.open;
 const queueRows = () => entries.filter(e => listed(e));
-const visibleEntries = () => DATA.task ? (folded() ? queueRows().slice(0, sitting.size) : queueRows()) : entries.filter(e => inGuardBlock(e) ? e.id === currentId : ((!filter.flow || e.flowKeys.includes(filter.flow)) && (!filter.module || e.modules.includes(filter.module))
+const visibleEntries = () => DATA.task ? (folded() ? queueRows().slice(0, sitting.size) : queueRows()) : entries.filter(e => e === fixedBlock && reviewed(e.id) ? false : inGuardBlock(e) || inFixed(e) ? e.id === currentId : ((!filter.flow || e.flowKeys.includes(filter.flow)) && (!filter.module || e.modules.includes(filter.module))
   && (filter.group === null || e.group === filter.group) && (!filter.hideDone || !reviewed(e.id) || e.id === currentId)))
   .sort((a, b) => a.group - b.group);
 const queueFlowOf = e => sourceOf(e).queue_flow ?? '';
@@ -1099,8 +1113,8 @@ async function connect() {
   } catch (err) { state = null; }
   if (!state?.reviewPack) { showNoServer(); return; }
   Object.assign(verdicts, state.verdicts || {});
-  demoteStale();
   server.rounds = state.rounds || [];
+  demoteStale();
   server.pack = state.pack || null;
   server.build = state.build || null;
   await syncOthers();
@@ -1121,7 +1135,7 @@ const staleVerdict = (id, v) => {
 };
 function demoteStale() {
   Object.entries(verdicts).forEach(([id, v]) => {
-    if (!staleVerdict(id, v)) return;
+    if (!staleVerdict(id, v) || (draftItem(entryById[id]) && answerOf(id))) return;
     verdicts[id] = { history: [...(v.history || []), { round: v.sent || 0, v: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '', sent: v.sent, reply: v.reply, stale: true }] };
   });
 }
@@ -1166,7 +1180,7 @@ function refreshQueue() {
 function renderQueue() {
   regroup();
   if (DATA.task) entries.filter(inQueue).forEach(e => seenInQueue.add(e.id));
-  const answers = entries.filter(e => e.group === 0).length;
+  const answers = entries.filter(e => e.group === 0 && e !== fixedBlock).length;
   document.title = (answers ? `(${answers}) ` : '') + PAGE_TITLE;
   const visible = visibleEntries();
   if (visible.length && !visible.some(e => e.id === currentId)) {
@@ -1174,6 +1188,7 @@ function renderQueue() {
     store.set('current', currentId);
   }
   if (entryById[currentId]) markRead(currentId);
+  if (currentId === FIXED_ID) fixedMembers().forEach(m => markRead(m.id));
   if (filter.phase === 'taskq') taskKeys().forEach(markRead);
   if (filter.phase === 'product') PRODUCT.forEach(q => markRead(productKey(q.id)));
   if (filter.phase === 'scope') scopeEntries().forEach(x => markRead(scopeKey(x.index)));
@@ -1376,6 +1391,7 @@ function threadHtml(e) {
 function rechoiceHtml(e, cls) {
   const v = verdicts[e.id];
   if (canRechoose(e)) return `<p class="${cls}">Прошлый выбор: ${esc(v.choiceText || VLABEL[v.v] || '')}${v.sent ? ` (пачка ${v.sent})` : ''}, ответ агента отклонён. Выбери вариант заново или опиши, что не так в ответе.</p>`;
+  if (inFixed(e)) return `<p class="${cls}">Исправление — в блоке <button type="button" class="linkish" data-ref="${FIXED_ID}">«Исправлено агентом»</button>; здесь можно оценить пункт отдельно.</p>`;
   if (answeredItem(e.id)) return `<p class="${cls}">${answerOf(e.id).question ? `Агент ответил на вопрос — выбери ${e.kind === 'decision' ? 'вариант' : 'оценку'} или задай новый вопрос`
     : 'Агент ответил — оцени пункт заново или задай вопрос'}.</p>`;
   const last = !answerOf(e.id) && lastRechoice(e.id);
@@ -1486,7 +1502,7 @@ function unreadHtml() {
   const product = PRODUCT.map(q => productKey(q.id)).filter(unreadAnswer), scope = scopeEntries().map(x => scopeKey(x.index)).filter(unreadAnswer);
   const total = cards.length + task.length + product.length + scope.length;
   if (!total) return '';
-  const target = cards.length ? `data-ref="${esc(cards[0])}"` : task.length ? 'data-phase="taskq"' : product.length ? 'data-phase="product"' : 'data-phase="scope"';
+  const target = cards.length ? `data-ref="${esc(inFixed(entryById[cards[0]]) ? FIXED_ID : cards[0])}"` : task.length ? 'data-phase="taskq"' : product.length ? 'data-phase="product"' : 'data-phase="scope"';
   return `<button type="button" class="linkish unread-link" ${target}>Ответы · ${total}</button>`;
 }
 const toSign = () => groupMembers().filter(m => !reviewed(m.id) && !groupUnchecked.has(m.id));
@@ -1513,6 +1529,41 @@ function groupDetail(e) {
       <p class="c-desc">Новые сценарии без высокого риска и текущее поведение (guard) подписываются одной подписью. Сними отметку, чтобы оставить сценарий без подписи, или открой его отдельной карточкой.</p>
       <p class="c-desc">Подписано ${members.length - left.length} из ${members.length}</p>
       <div class="c-options">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${esc(o.title)} · ${toSign().length}`)}</div></div>`;
+}
+const fixedToSign = () => fixedMembers().filter(m => !fixedUnchecked.has(m.id));
+function signFixed() {
+  fixedToSign().forEach(m => {
+    const { reply, sent, history, ...v } = verdicts[m.id];
+    verdicts[m.id] = { ...v, note: '', clarify: false, v: 'ok', choice: 'ok', choiceText: 'Верно', via: 'fixed', history: historyWith(m.id, answerOf(m.id).round) };
+  });
+  saveVerdicts();
+  refreshQueue();
+}
+function unfix(id) {
+  unfixedKeys.add(answerKey(id));
+  store.set('unfixed', [...unfixedKeys]);
+  selectEntry(id);
+}
+const diffOpsHtml = ops => ops.map(([kind, text]) => kind === '=' ? esc(text) : kind === '-' ? `<del>${esc(text)}</del>` : `<ins>${esc(text)}</ins>`).join('');
+function fixedRowHtml(m) {
+  const answer = answerOf(m.id), asked = server.rounds.find(r => r.round === answer.round)?.request.items.find(i => i.id === m.id) || {};
+  const you = [asked.choiceText || VLABEL[asked.verdict], asked.note].filter(Boolean).join(' — ');
+  const diff = (asked.text || '') === m.text ? '<p class="c-desc">текст пункта не изменился: правка в документации или другом пункте</p>'
+    : `<p class="c-desc fx-diff">${diffOpsHtml(wordDiff(asked.text || '', m.text))}</p>`;
+  return `<div class="g-row"><input type="checkbox" data-fixed-check="${esc(m.id)}" ${fixedUnchecked.has(m.id) ? '' : 'checked'} aria-label="${esc(m.id)}">
+    <div class="g-text"><span class="mono">${esc(m.id)}</span><span class="g-sum">${richText(sourceOf(m).summary || titleOf(m))}</span>
+      <span class="g-title">Ты: ${esc(you)}</span><span class="g-title">Агент: ${answerText(answer.text)}</span>${diff}</div>
+    <span class="g-state"></span><button type="button" class="linkish" data-unfix="${esc(m.id)}">открыть отдельно</button></div>`;
+}
+function fixedDetail(e) {
+  const members = fixedMembers(), picked = fixedToSign().length;
+  $('code-pane').innerHTML = `<div class="c-body p-list-view">${members.map(fixedRowHtml).join('')}</div>`;
+  $('detail').innerHTML = `<div class="c-side-body"><div class="c-meta"><span class="badge">${esc(KIND.fixed)}</span></div>
+      <h1>Исправлено агентом · ${members.length}</h1>
+      <p class="c-desc">Агент исправил пункты по твоим замечаниям. Подтверждение подписывает новый текст каждого отмеченного пункта; сними отметку или открой пункт отдельно, если исправление не устраивает.</p>
+      <p class="c-desc">Отмечено ${picked} из ${members.length}</p>
+      <div class="c-options">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${esc(o.title)} · ${picked}`)}</div></div>
+    <div class="c-foot"><span><span class="k">j k</span> пункт</span><span><span class="k">1</span> подтвердить отмеченные</span><span><span class="k">s</span> отправить агенту</span></div>`;
 }
 const ruleScenarios = e => (e.decision?.rule_scenarios || []).map(id => entryById[id]).filter(Boolean);
 const ruleToSign = e => ruleScenarios(e).filter(s => !vOf(s.id) && ['unsigned', 'stale'].includes(stateOf(s).status));
@@ -1559,6 +1610,7 @@ function codeBody(x) {
 function codeDetail(e, visible) {
   $('view-queue').firstElementChild.classList.toggle('pane-main', e.kind === 'group');
   if (e.kind === 'group') { groupDetail(e); return; }
+  if (e.kind === 'fixed') { fixedDetail(e); return; }
   if (e.kind === 'guards') {
     $('code-pane').innerHTML = `<div class="c-body">${guardTableHtml()}</div>`;
     $('detail').innerHTML = `<div class="c-side-body">${guardHead(e, 'c-desc', 'c-opt')}</div>
@@ -1623,6 +1675,7 @@ function choose(key) {
   if (!o) return;
   if (e.kind === 'guards') { toggleGuards(); return; }
   if (e.kind === 'group') { signGroup(); return; }
+  if (e.kind === 'fixed') { signFixed(); return; }
   const answer = (replyable(e) || answeredItem(e.id)) && answerOf(e.id);
   if (answer && !REPLY_KEYS.includes(key)) { rechoose(e.id, o, answer.round); return; }
   if (answer) {
@@ -1671,7 +1724,7 @@ function rechoose(id, o, round) {
 }
 
 function undoRechoice(id) {
-  const { history, ...v } = verdicts[id];
+  const { history, via, ...v } = verdicts[id];
   const { round, ...last } = history.at(-1);
   verdicts[id] = { ...v, ...last, ...(history.length > 1 ? { history: history.slice(0, -1) } : {}) };
 }
@@ -1727,7 +1780,7 @@ function paletteActions() {
 function renderPalette() {
   const q = $('p-q').value.toLowerCase().trim();
   const hit = s => !q || s.toLowerCase().includes(q);
-  const unreviewed = list => list.filter(e => e !== guardBlock && !reviewed(e.id)).length;
+  const unreviewed = list => list.filter(e => e !== guardBlock && e !== fixedBlock && !reviewed(e.id)).length;
   const groups = [{ type: 'group', k: null, title: 'Все пункты', n: unreviewed(entries) },
     ...GROUPS.map((g, k) => ({ type: 'group', k, title: g.name, n: unreviewed(entries.filter(e => e.group === k)) }))].filter(x => hit(x.title));
   const flowItems = flows.map(f => ({ type: 'flow', id: f.id, title: f.title, n: unreviewed(entries.filter(e => e.flowKeys.includes(f.id))) })).filter(x => hit(x.title));
@@ -1787,6 +1840,7 @@ listen('click', e => {
   if (hit('[data-scope-cancel]')) { scopeOpen = null; refreshQueue(); return; }
   if ((el = hit('[data-scope-send]'))) { if (!sendScope(Number(el.dataset.scopeSend))) $('scope-what')?.focus(); return; }
   if ((el = hit('[data-ungroup]'))) { ungroup(el.dataset.ungroup); return; }
+  if ((el = hit('[data-unfix]'))) { unfix(el.dataset.unfix); return; }
   if ((el = hit('[data-rule-sign]'))) { signRule(el.dataset.ruleSign); return; }
   if (hit('[data-task-ask]')) { if (askTask(taskDraft)) { taskDraft = ''; setPhase('taskq'); } else $('task-question')?.focus(); return; }
   if ((el = hit('[data-task-reask]'))) {
@@ -1816,6 +1870,8 @@ listen('change', e => {
   }
   const member = e.target.dataset?.groupCheck;
   if (member) { if (e.target.checked) groupUnchecked.delete(member); else groupUnchecked.add(member); refreshQueue(); return; }
+  const fixed = e.target.dataset?.fixedCheck;
+  if (fixed) { if (e.target.checked) fixedUnchecked.delete(fixed); else fixedUnchecked.add(fixed); refreshQueue(); return; }
   const id = e.target.dataset?.clarify;
   if (id && verdicts[id]) { verdicts[id].clarify = e.target.checked; saveVerdicts(); refreshQueue(); }
 });

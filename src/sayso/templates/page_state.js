@@ -94,7 +94,23 @@ function scopeState(entry, verdict, rounds, amendments) {
 }
 const scopeLeft = scope => (scope?.non_goals || []).filter(entry => !entry.amendment).length;
 
+function wordDiff(a, b) {
+  const x = String(a).split(/(\s+)/).filter(Boolean), y = String(b).split(/(\s+)/).filter(Boolean);
+  const common = Array.from({ length: x.length + 1 }, () => new Array(y.length + 1).fill(0));
+  for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--)
+    common[i][j] = x[i] === y[j] ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1]);
+  const ops = [];
+  const push = (kind, token) => { const last = ops.at(-1); if (last?.[0] === kind) last[1] += token; else ops.push([kind, token]); };
+  let i = 0, j = 0;
+  while (i < x.length || j < y.length) {
+    if (i < x.length && j < y.length && x[i] === y[j]) { push('=', x[i++]); j++; }
+    else if (i < x.length && (j === y.length || common[i + 1][j] >= common[i][j + 1])) push('-', x[i++]);
+    else push('+', y[j++]);
+  }
+  return ops;
+}
+
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
 
-if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, OPEN_STATUSES, JUDGE_WORDS };
+if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, wordDiff, OPEN_STATUSES, JUDGE_WORDS };

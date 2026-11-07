@@ -669,6 +669,13 @@ class ApproveTests(DraftFixture):
         self.assertEqual((signed["S-1-1"]["verdict"], signed["S-1-1"]["rechosen"]), ("approved", True))
         self.assertNotIn("note", signed["S-1-1"])
 
+    def test_confirmation_from_fixed_block_is_approved_via_fixed_and_marked_rechosen(self):
+        signed, _ = self.sign({"S-1-1": {"v": "ok", "choice": "ok", "choiceText": "Верно", "note": "", "clarify": False, "via": "fixed",
+                                         "history": [{"round": 2, "v": "bad", "choice": "bad", "choiceText": "Ошибка", "note": "не 403, а 401", "sent": 2}]}})
+
+        self.assertEqual((signed["S-1-1"]["verdict"], signed["S-1-1"]["chosen_via"], signed["S-1-1"]["rechosen"]), ("approved", "fixed", True))
+        self.assertNotIn("note", signed["S-1-1"])
+
     def test_new_note_after_accepted_answer_is_signed(self):
         signed, _ = self.sign({"S-1-1": {"v": "ok", "choice": "ok", "choiceText": "Верно", "note": "проверить на стенде", "clarify": False,
                                          "history": [{"round": 2, "v": "ask", "choice": "ask", "choiceText": "Вопрос", "note": "почему 200?",
