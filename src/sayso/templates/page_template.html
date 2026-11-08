@@ -288,6 +288,7 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .p-top h2 { font-size: 18px; margin-right: auto; }
 .p-card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
 .p-card.closed .p-status { color: var(--ink); }
+.p-card.lifted .para.ng { text-decoration: line-through; color: var(--muted); }
 .p-reopen { align-self: flex-start; font-size: 12.5px; color: var(--muted) !important; }
 .p-head { display: flex; gap: 12px; justify-content: space-between; align-items: baseline; flex-wrap: wrap; }
 .p-status { font-size: 12.5px; color: var(--muted); }
@@ -923,7 +924,19 @@ const scopeEntries = () => SCOPE?.non_goals || [];
 const scopeOf = entry => scopeState(entry, verdicts[scopeKey(entry.index)], server.rounds, SCOPE?.amendments);
 const scopeDrafts = {};
 let scopeOpen = null;
-const scopeButton = () => scopeEntries().length ? `<button type="button" class="linkish" data-phase="scope" aria-pressed="${filter.phase === 'scope'}">Рамки · ${scopeLeft(SCOPE)}</button>` : '';
+const scopeButton = () => scopeEntries().length ? `<button type="button" class="linkish" data-phase="scope" aria-pressed="${filter.phase === 'scope'}">Рамки · ${scopeLeft(SCOPE)}${scopeLifted(SCOPE) ? ` · снято ${scopeLifted(SCOPE)}` : ''}</button>` : '';
+const amendmentOf = entry => (SCOPE?.amendments || []).find(a => a.id === entry.amendment);
+const scopeFormHtml = index => `<div class="note-box"><label for="scope-what">Что добавляем в задачу</label><textarea id="scope-what" data-scope-what="${index}" placeholder="Обязательно: это агент впишет в поправку дословно">${esc(scopeDrafts[index] || '')}</textarea>
+  <span><button type="button" class="c-send" data-scope-send="${index}">Отправить агенту</button> <button type="button" class="linkish" data-scope-cancel>отмена</button> <span class="hint"><span class="k">⌘↵</span></span></span></div>`;
+function amendInlineHtml(answer) {
+  return (answer.actions || []).filter(a => a.kind === 'amend').map(a => {
+    const entry = scopeEntries().find(x => x.index === Number(a.index));
+    if (!entry) return '';
+    const state = scopeOf(entry);
+    if (scopeOpen === entry.index && state.canSend) return scopeFormHtml(entry.index);
+    return state.status === 'in_scope' ? '' : `<p class="c-desc">Рамки, пункт ${entry.index}: ${esc(state.reason)} · <button type="button" class="linkish" data-phase="scope">открыть Рамки</button></p>`;
+  }).join('');
+}
 function scopeThreadHtml(state) {
   if (!state.round) return '';
   const answer = state.answer;
@@ -932,26 +945,41 @@ function scopeThreadHtml(state) {
       : state.status === 'sent' ? '<div class="msg agent wait"><span class="who">Агент</span><span>решение отправлено, ждёт ответа…</span></div>' : ''}</div>`;
 }
 function scopeCardHtml(entry) {
-  const state = scopeOf(entry), amendment = (SCOPE.amendments || []).find(a => a.id === entry.amendment);
-  const form = !state.canSend ? '' : scopeOpen === entry.index
-    ? `<div class="note-box"><label for="scope-what">Что добавляем в задачу</label><textarea id="scope-what" data-scope-what="${entry.index}" placeholder="Обязательно: это агент впишет в поправку дословно">${esc(scopeDrafts[entry.index] || '')}</textarea>
-      <span><button type="button" class="c-send" data-scope-send="${entry.index}">Отправить агенту</button> <button type="button" class="linkish" data-scope-cancel>отмена</button> <span class="hint"><span class="k">⌘↵</span></span></span></div>`
+  const state = scopeOf(entry);
+  const form = !state.canSend ? '' : scopeOpen === entry.index ? scopeFormHtml(entry.index)
     : `<div class="p-actions"><button type="button" class="c-opt" data-scope-open="${entry.index}">Снять из рамок</button></div>`;
-  return `<section class="p-card ${state.status === 'amended' ? 'closed' : ''}" data-scope-card="${entry.index}">
+  return `<section class="p-card" data-scope-card="${entry.index}">
     <div class="p-head"><b>Пункт ${entry.index}</b><span class="p-status ${state.status === 'in_scope' ? '' : 'open'}">${esc(state.reason)}</span></div>
     <p class="para">${richText(entry.text)}</p>
-    ${amendment ? `<p class="para"><span class="lbl">Поправка ${esc(amendment.id)}:</span> ${esc(amendment.what)}</p>` : ''}
     ${scopeThreadHtml(state)}${form}</section>`;
 }
+function liftedCardHtml(entry) {
+  const amendment = amendmentOf(entry);
+  return `<section class="p-card lifted" data-scope-card="${entry.index}">
+    <div class="p-head"><b>Пункт ${entry.index}</b></div>
+    <p class="para ng">${richText(entry.text)}</p>
+    <p class="para"><span class="lbl">Добавляем в задачу:</span> ${esc(amendment?.what || '')}</p>
+    <p class="c-desc">${esc([`Поправка ${entry.amendment}`, amendment?.round ? `раунд ${amendment.round}` : '', amendment?.at || ''].filter(Boolean).join(' · '))}</p>
+    ${scopeThreadHtml(scopeOf(entry))}</section>`;
+}
 function scopeView() {
+  const kept = scopeEntries().filter(x => !x.amendment), lifted = scopeEntries().filter(x => x.amendment);
   $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Рамки — что намеренно не делаем</h2></div>
-    ${scopeEntries().map(scopeCardHtml).join('') || '<p class="empty">В change.yaml нет non_goals.</p>'}</div>`;
-  $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Пункты non_goals из change.yaml: расширять рамку агенту нельзя. «Снять из рамок» — твоё решение: уходит агенту сразу отдельным раундом, агент вписывает поправку в change.yaml и готовит дельту спеки. После пересборки пакета пункт помечен поправкой. Номер пункта — индекс в non_goals, с нуля.</p></div>`;
+    ${scopeEntries().length ? `<h3 class="label">В рамке · ${kept.length}</h3>${kept.map(scopeCardHtml).join('')}` : '<p class="empty">В change.yaml нет non_goals.</p>'}
+    ${lifted.length ? `<h3 class="label">Снято из рамок · ${lifted.length}</h3>${lifted.map(liftedCardHtml).join('')}` : ''}</div>`;
+  const amendments = (SCOPE?.amendments || []).map(a => `<li>${esc(a.id)} — ${esc(a.what)} (${esc([`пункт ${(a.removes_non_goals || []).join(', ')}`, a.round ? `раунд ${a.round}` : ''].filter(Boolean).join(', '))})</li>`).join('');
+  $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Пункты non_goals из change.yaml: расширять рамку агенту нельзя. «Снять из рамок» — твоё решение: уходит агенту сразу отдельным раундом, агент вписывает поправку в change.yaml и готовит дельту спеки. После пересборки пакета пункт уходит в «Снято из рамок». Номер пункта — индекс в non_goals, с нуля.</p>
+    ${amendments ? `<p class="c-desc">Поправки:</p><ul class="c-desc">${amendments}</ul>` : ''}</div>`;
 }
 function openScope(index) {
   scopeOpen = index;
   filter.phase = null;
   setPhase('scope');
+  $('scope-what')?.focus();
+}
+function openScopeInline(index) {
+  scopeOpen = index;
+  refreshQueue();
   $('scope-what')?.focus();
 }
 function sendScope(index) {
@@ -1357,7 +1385,12 @@ function optionButtons(e, cls, label) {
 
 const ITEM_ID = /\b[SDA]-\d+-R?\d+\b/g;
 const answerText = text => withRefs(String(text || ''), [...new Set(String(text || '').match(ITEM_ID) || [])], esc);
-const actionsHtml = (answer, source = '') => (answer.actions || []).length ? `<div class="answer-actions">${answer.actions.map(a => a.kind === 'choose'
+const amendable = index => {
+  const entry = scopeEntries().find(x => x.index === Number(index));
+  return !entry || (scopeOf(entry).canSend && scopeOpen !== entry.index);
+};
+const shownActions = answer => (answer.actions || []).filter(a => a.kind !== 'amend' || amendable(a.index));
+const actionsHtml = (answer, source = '') => shownActions(answer).length ? `<div class="answer-actions">${shownActions(answer).map(a => a.kind === 'choose'
   ? `<button type="button" class="c-opt" data-act-choose="${esc(a.id)}" data-act-choice="${esc(a.choice)}" data-act-source="${esc(source)}">${esc(a.label || `Выбрать в ${a.id} вариант ${a.choice}`)}</button>`
   : a.kind === 'amend' ? `<button type="button" class="c-opt" data-act-amend="${esc(a.index)}">${esc(a.label || `Снять из рамок пункт ${a.index}`)}</button>`
   : `<button type="button" class="c-opt" data-ref="${esc(a.id)}">${esc(a.label || `Открыть ${a.id}`)}</button>`).join('')}</div>` : '';
@@ -1378,13 +1411,14 @@ function threadHtml(e) {
   const rounds = server.rounds.filter(r => r.request.items.some(i => i.id === e.id));
   if (!rounds.length) return '';
   const diffHtml = text => `<pre class="code diffview">${String(text).split('\n').map(l => `<span class="${l.startsWith('@@') ? 'h' : l.startsWith('+') ? 'a' : l.startsWith('-') ? 'd' : ''}">${esc(l) || ' '}</span>`).join('')}</pre>`;
+  const amendRound = rounds.findLast(r => (r.response?.items?.find(i => i.id === e.id)?.actions || []).some(a => a.kind === 'amend'));
   const hint = rounds.length >= 3 ? '<p class="c-desc thread-hint">Третий обмен по пункту: дальше — замечание пачкой или развилка.</p>' : '';
   return `<div class="thread">${rounds.map(r => {
     const asked = r.request.items.find(i => i.id === e.id);
     const what = asked.followup_of && !asked.verdict ? 'Не так' : pickedOption(asked.choice) ? `Как должно быть: ${asked.choiceText}` : asked.choice === 'own' ? 'Своё решение' : VLABEL[asked.verdict] || '';
     const answer = r.response?.items?.find(i => i.id === e.id);
     return `<div class="msg you"><span class="who">Ты · ${r.request.kind === 'question' ? 'вопрос' : `пачка ${r.round}`}</span><span>${esc([what, asked.note].filter(Boolean).join(' — '))}</span></div>
-      ${answer ? `<div class="msg agent ${answer.status}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}${answer.commits?.length ? ` · <span class="mono">${answer.commits.map(c => esc(String(c).slice(0, 9))).join(', ')}</span>` : ''}</span><span class="txt">${answerText(answer.text)}</span>${answer.diff ? diffHtml(answer.diff) : ''}${actionsHtml(answer, e.id)}</div>`
+      ${answer ? `<div class="msg agent ${answer.status}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}${answer.commits?.length ? ` · <span class="mono">${answer.commits.map(c => esc(String(c).slice(0, 9))).join(', ')}</span>` : ''}</span><span class="txt">${answerText(answer.text)}</span>${answer.diff ? diffHtml(answer.diff) : ''}${actionsHtml(answer, e.id)}${r === amendRound ? amendInlineHtml(answer) : ''}</div>`
         : r.response ? '' : `<div class="msg agent wait"><span class="who">Агент</span><span>${r.request.kind === 'question' ? 'вопрос отправлен, ждёт ответа…' : 'разбирает пачку…'}</span></div>`}`;
   }).join('')}${hint}</div>`;
 }
@@ -1836,7 +1870,7 @@ listen('click', e => {
   if ((el = hit('[data-view]'))) { setView(el.dataset.view); return; }
   if (hit('[data-evidence]')) { acceptByEvidence(); return; }
   if ((el = hit('[data-act-choose]'))) { chooseFor(el.dataset.actChoose, el.dataset.actChoice, el.dataset.actSource); return; }
-  if ((el = hit('[data-act-amend]'))) { openScope(Number(el.dataset.actAmend)); return; }
+  if ((el = hit('[data-act-amend]'))) { openScopeInline(Number(el.dataset.actAmend)); return; }
   if ((el = hit('[data-scope-open]'))) { openScope(Number(el.dataset.scopeOpen)); return; }
   if (hit('[data-scope-cancel]')) { scopeOpen = null; refreshQueue(); return; }
   if ((el = hit('[data-scope-send]'))) { if (!sendScope(Number(el.dataset.scopeSend))) $('scope-what')?.focus(); return; }

@@ -93,6 +93,7 @@ function scopeState(entry, verdict, rounds, amendments) {
   return result('in_scope', 'в рамке', true);
 }
 const scopeLeft = scope => (scope?.non_goals || []).filter(entry => !entry.amendment).length;
+const scopeLifted = scope => (scope?.non_goals || []).filter(entry => entry.amendment).length;
 
 function wordDiff(a, b) {
   const x = String(a).split(/(\s+)/).filter(Boolean), y = String(b).split(/(\s+)/).filter(Boolean);
@@ -113,4 +114,4 @@ function wordDiff(a, b) {
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
 
-if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, wordDiff, OPEN_STATUSES, JUDGE_WORDS };
+if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, OPEN_STATUSES, JUDGE_WORDS };

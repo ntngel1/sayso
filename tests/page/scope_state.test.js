@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { scopeState, scopeLeft } = require(path.join(__dirname, '../../src/sayso/templates/page_state.js'));
+const { scopeState, scopeLeft, scopeLifted } = require(path.join(__dirname, '../../src/sayso/templates/page_state.js'));
 
 const entry = (amendment = null) => ({ index: 4, text: 'Письма о частичном возврате', amendment });
 const asked = { id: 'scope:4', kind: 'amendment', index: 4, non_goal: 'Письма о частичном возврате', what: 'Шлём письмо о частичном возврате' };
@@ -37,4 +37,9 @@ test('agent answer is shown with its round', () => {
 test('scope counter counts items not removed by an amendment', () => {
   assert.equal(scopeLeft({ non_goals: [entry(), entry('AM-1-1'), { index: 5, amendment: null }] }), 2);
   assert.equal(scopeLeft(null), 0);
+});
+
+test('lifted counter counts items removed by an amendment', () => {
+  assert.equal(scopeLifted({ non_goals: [entry(), entry('AM-1-1'), { index: 5, amendment: null }] }), 1);
+  assert.equal(scopeLifted(null), 0);
 });
