@@ -246,7 +246,7 @@ def convert(draft, head, signed=None):
             "claim": f"Дано {approvals.flat(scenario.get('given'))} / Когда {approvals.flat(scenario.get('when'))} / Тогда {approvals.flat(scenario.get('then'))}",
             **{key: approvals.flat(scenario.get(key)) for key in ("given", "when", "then")},
             "code": code, "evidence": {"level": "none", "refs": []}, "risk": scenario.get("risk"),
-            "assumptions": linked, "note": scenario_note(scenario, by_id), **summary_of(scenario),
+            "assumptions": linked, "decisions": list(scenario.get("decisions") or []), "note": scenario_note(scenario, by_id), **summary_of(scenario),
             "facts": scenario_facts(scenario, by_id, negatives.get(scenario["id"], [])),
             **({"guard": {"tests": test_names(scenario)}} if scenario.get("kind") == "guard" else {}),
             **({"replaced": replaced_of(scenario, draft.get("capability_scenarios") or {})} if scenario.get("replaces") else {}),

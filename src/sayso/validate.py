@@ -19,6 +19,8 @@ ASSUMPTION_STATUSES = {"confirmed", "contradicted", "unverified"}
 SOURCES = {"owner", "docs", "agent"}
 MUTATION_STATUSES = {"killed", "survived", "broken", "no-tests"}
 TITLE_LIMIT = 60
+VARIANT_MENTION = re.compile(r"(D-\d+-\d+)(?:\s*=\s*|\s+)\(?[a-z]\)?(?![\w-])|вариант\w*\s+\(?[a-z]\)?\s+(?:(?:развилки|по|в)\s+)?(D-\d+-\d+)")
+MENTION_FIELDS = ("summary", "claim", "given", "when", "then")
 PACK_FILES = ["tour.json", "claims.json", "assumptions.json", "decisions.json", "tests.json", "mutations.json"]
 
 
@@ -182,6 +184,26 @@ def check_branch(report, where, claim, ids, decisions, files=("claims.json", "de
         report.warn(where, f"подписан сценарий выпавшей ветви ({claim.get('queue_reason')}): подпись была до выбора развилки, сценарий вне ветви и не проверяется")
 
 
+def variant_mentions(claim):
+    text = " ".join(approvals.flat(claim.get(field)) for field in MENTION_FIELDS)
+    return list(dict.fromkeys(match.group(1) or match.group(2) for match in VARIANT_MENTION.finditer(text)))
+
+
+def check_variant_mentions(report, where, claim, decisions, signed_known=True):
+    """Буква варианта в тексте сценария: развилка должна быть в зависимостях, а вариант — выбран.
+    Развилки чужих задач не проверяются: зависимость от них не объявить. Нерешённая развилка из `requires` не предупреждается:
+    сценарий и так ждёт выбора. `signed_known` — в decisions есть подписи (пакет), у черновика YAML их нет."""
+    declared = {(claim.get("requires") or {}).get("decision"), claim.get("rule"), *(claim.get("decisions") or [])}
+    for decision_id in variant_mentions(claim):
+        decision = decisions.get(decision_id)
+        if decision is None:
+            continue
+        if decision_id not in declared:
+            report.warn(where, f"упоминает развилку {decision_id} с вариантом, но не зависит от неё (requires/decisions): объяви зависимость или перепиши словами")
+        if signed_known and decision_id != (claim.get("requires") or {}).get("decision") and (decision.get("queue") or not (decision.get("signed") or decision.get("chosen_text"))):
+            report.warn(where, f"ссылается на вариант нерешённой развилки {decision_id}")
+
+
 def pin_meta(inputs):
     """Пакет pin-pack узнаётся по pin.json: в нём каталог спеки, где лежит pins.yaml."""
     path = Path(inputs) / "pin.json"
@@ -289,6 +311,8 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
         if uses_steps and claim.get("id") and claim["id"] not in step_claims:
             report.warn(where, "не упомянуто ни в одном шаге потоков")
         check_branch(report, where, claim, ids, decision_by_id)
+        if not claim.get("scenario"):
+            check_variant_mentions(report, where, claim, decision_by_id)
 
     for assumption in assumptions:
         where = f"assumptions.json:{assumption.get('id')}"
@@ -439,6 +463,7 @@ def draft_scenario(report, scenario, ids, decisions, foreign):
     check_enum(report, where, scenario, "risk", RISKS, "риск")
     check_enum(report, where, scenario, "source", set(draft_pack.SOURCE_WORDS), "источник")
     check_branch(report, where, scenario, ids, decisions, ("scenarios.yaml", "decisions.yaml"))
+    check_variant_mentions(report, where, scenario, decisions, signed_known=False)
     for field in ("negative_of", "superseded_by"):
         if scenario.get(field) and ids.get(scenario[field]) != "scenarios.yaml" and not foreign(scenario[field]):
             report.error(where, f"{field}: сценария {scenario[field]} нет в scenarios.yaml")

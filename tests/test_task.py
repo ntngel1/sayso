@@ -852,7 +852,7 @@ class GroupSigningTests(TaskFixture):
         start = template.index("const ITEM_ID")
         source = template[start:template.index("function chooseFor", start)]
         refs = template[template.index("const escapeRe"):template.index("function scenarioFactsHtml")]
-        script = f"""const esc = s => String(s ?? ''), entryById = {{ "D-6169-56": {{}}, "S-6169-125": {{}} }};
+        script = f"""const esc = s => String(s ?? ''), refTitle = () => '', entryById = {{ "D-6169-56": {{}}, "S-6169-125": {{}} }};
 {refs}
 {source}
 console.log(JSON.stringify([answerText("Выбери c в D-6169-56, сценарий S-6169-125 и S-6169-999 уже нет."),
@@ -902,7 +902,7 @@ class DecidedSummaryTests(TaskFixture):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         start = template.index("const idLink")
         source = template[start:template.index("function decidedView", start)] + template[template.index("function relatedHtml"):template.index("\n}\n", template.index("function relatedHtml")) + 3]
-        script = f"""const esc = s => String(s ?? ''), richText = esc, titleOf = e => e.title, sourceOf = e => e.claim || e.decision || {{}};
+        script = f"""const esc = s => String(s ?? ''), richText = esc, titleOf = e => e.title, sourceOf = e => e.claim || e.decision || {{}}, refTitle = () => '';
 const entryById = {{ "D-1": {{ kind: "decision", title: "Граница", decision: {{ summary: "Возврат до сборки.", chosen_text: "a: до сборки" }} }} }};
 for (let n = 1; n <= 7; n++) entryById["S-" + n] = {{ title: "Сценарий " + n, claim: {{}} }};
 {source}
@@ -917,6 +917,25 @@ console.log(JSON.stringify([relatedHtml(e), relatedHtml({{ claim: {{}} }}), rela
         self.assertEqual((shown.count("<li>"), folded.count("<li>")), (6, 2))
         self.assertIn("ещё 2", folded)
         self.assertEqual((empty, scenarios_only), ("", ""))
+
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_requires_line_names_option_and_the_other_option_signed_by_owner(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        helpers = template[template.index("const optionTitle"):template.index("\n", template.index("const idLink"))]
+        start = template.index("function requiresLine")
+        source = template[start:template.index("\n}\n", start) + 3]
+        script = f"""const esc = s => String(s ?? ''), chosenOption = () => undefined;
+const entryById = {{ "D-1": {{ kind: "decision", decision: {{ decision: "Обход кассы?", chosen_text: "a: запретить",
+  options: [{{ id: "a", title: "запретить" }}, {{ id: "b", title: "разрешить" }}] }} }} }};
+{helpers}
+{source}
+console.log(JSON.stringify(requiresLine({{ decision: "D-1", option: "b" }})));"""
+
+        html = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual(html, '<span class="lbl">Только при выборе</span> <button type="button" class="linkish mono" data-ref="D-1" '
+                               'title="Обход кассы? · выбрано: a «запретить»">D-1</button> = b «разрешить» · выбран другой: a «запретить»')
 
 
 class EvidenceTests(TaskFixture):
@@ -1463,6 +1482,34 @@ class BranchTests(TaskFixture):
                       "сценарий вне ветви и не проверяется", report.warnings)
         self.assertNotIn("S-1-3", " ".join(report.errors))
         self.assertIn("claims.json:S-1-4: requires: в D-1-1 нет варианта 'z'", report.errors)
+
+    def validate_with_summary(self, scenario_id, summary, **fields):
+        self.build_task()
+        claims = json.loads((self.pack / "claims.json").read_text())
+        next(claim for claim in claims["items"] if claim["id"] == scenario_id).update(summary=summary, **fields)
+        rounds.write_json(self.pack / "claims.json", claims)
+        return [warning for warning in validate.validate(self.root, self.pack, "HEAD", self.head).warnings if scenario_id in warning]
+
+    def test_validator_warns_on_variant_of_decision_scenario_does_not_depend_on(self):
+        self.sign(self.closed_forks(chosen="b"))
+
+        warnings = self.validate_with_summary("S-1-4", "Если D-1-2 = b, ответ 200")
+
+        self.assertEqual(warnings, ["claims.json:S-1-4: упоминает развилку D-1-2 с вариантом, но не зависит от неё (requires/decisions): "
+                                    "объяви зависимость или перепиши словами"])
+
+    def test_validator_warns_on_variant_of_unresolved_decision_from_decisions(self):
+        warnings = self.validate_with_summary("S-1-4", "Если выбран вариант a D-1-1, ответ 200", decisions=["D-1-1"])
+
+        self.assertEqual(warnings, ["claims.json:S-1-4: ссылается на вариант нерешённой развилки D-1-1"])
+
+    def test_validator_skips_unresolved_decision_of_own_requires(self):
+        self.assertEqual(self.validate_with_summary("S-1-3", "Если выбран вариант b D-1-1, ответ 202"), [])
+
+    def test_validator_accepts_variant_of_declared_signed_decision(self):
+        self.sign(self.closed_forks(chosen="b"))
+
+        self.assertEqual(self.validate_with_summary("S-1-3", "При D-1-1 b ответ 202"), [])
 
     def test_rule_verdict_is_signed_via_rule_and_verdict_on_dropped_scenario_is_skipped(self):
         self.sign(self.closed_forks(chosen="a"))

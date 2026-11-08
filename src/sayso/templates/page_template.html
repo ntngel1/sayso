@@ -616,7 +616,7 @@ function withRefs(text, refs, render) {
   const known = (refs || []).filter(id => entryById[id]).sort((a, b) => b.length - a.length);
   if (!known.length) return render(text);
   const parts = text.split(new RegExp(`(${known.map(escapeRe).join('|')})(?![\\w-])`));
-  return parts.map((part, n) => n % 2 ? `<button type="button" class="linkish" data-ref="${esc(part)}">${esc(part)}</button>` : render(part)).join('');
+  return parts.map((part, n) => n % 2 ? `<button type="button" class="linkish" data-ref="${esc(part)}"${refTitle(part)}>${esc(part)}</button>` : render(part)).join('');
 }
 function scenarioFactsHtml(e, cls, render) {
   const facts = draftMode(e) ? e.claim?.facts : null;
@@ -787,7 +787,25 @@ function setView(view) {
 }
 const DECIDED = DATA.decided || {};
 const decidedRow = (line, head) => `<li>${head}<span class="d-sum">${richText(line.summary || line.title)}</span>${line.summary ? `<span class="g-title">${esc(line.title)}</span>` : ''}${line.mark ? `<span class="badge">${esc(line.mark)}</span>` : ''}${line.product ? '<span class="badge hot">вопрос продукту</span>' : ''}</li>`;
-const idLink = id => `<button type="button" class="linkish mono" data-ref="${esc(id)}">${esc(id)}</button>`;
+const optionTitle = (id, option) => entryById[id]?.decision?.options?.find(o => o.id === option)?.title;
+const optionName = (id, option) => optionTitle(id, option) ? `${option} «${optionTitle(id, option)}»` : option;
+function ownerChoice(id) {
+  const chosen = chosenOption(id), d = entryById[id]?.decision;
+  if (chosen !== undefined || !d) return chosen;
+  return (d.chosen_text || '').split(':')[0] || /^вариант (\S+),/.exec(d.signed || '')?.[1] || undefined;
+}
+function choiceStatus(id, option) {
+  const chosen = ownerChoice(id);
+  if (chosen === undefined) return 'развилка не решена';
+  return chosen === option ? 'выбран тобой' : `выбран другой: ${optionName(id, chosen)}`;
+}
+function refTitle(id) {
+  const d = entryById[id]?.kind === 'decision' ? entryById[id].decision : null;
+  if (!d) return '';
+  const chosen = ownerChoice(id);
+  return ` title="${esc(`${d.decision || d.title || ''} · ${chosen === undefined ? 'не решена' : `выбрано: ${optionName(id, chosen)}`}`)}"`;
+}
+const idLink = id => `<button type="button" class="linkish mono" data-ref="${esc(id)}"${refTitle(id)}>${esc(id)}</button>`;
 function decidedView() {
   $('code-pane').innerHTML = `<div class="c-body p-list-view decided">${(DECIDED.flows || []).map(section => `<section id="flow-${esc(section.flow || 'common')}"><h2>${esc(section.title)}</h2><ul>
     ${section.scenarios.map(line => decidedRow(line, `${idLink(line.id)} · `)).join('')}
@@ -1625,13 +1643,17 @@ function signRule(id) {
   saveVerdicts();
   refreshQueue();
 }
+function requiresLine({ decision, option }) {
+  if (!entryById[decision]) return `<span class="lbl">Только при выборе</span> ${esc(decision)} = ${esc(option)}`;
+  return `<span class="lbl">Только при выборе</span> ${idLink(decision)} = ${esc(optionName(decision, option))} · ${esc(choiceStatus(decision, option))}`;
+}
 function branchHtml(e) {
   const c = e.claim;
   if (!c) return '';
   const state = stateOf(e), lines = [];
   if (['waits_decision', 'dropped'].includes(state.status) && !c.locked) lines.push(`<span class="lbl alarm">Вне очереди:</span> ${withRefs(state.reason, [c.requires?.decision, ...(c.exclusive_with || [])], esc)}`);
   if (c.rule && entryById[c.rule]) lines.push(`<span class="lbl">Следствие правила</span> ${idLink(c.rule)}`);
-  if (c.requires?.decision) lines.push(`<span class="lbl">Только при выборе</span> ${entryById[c.requires.decision] ? idLink(c.requires.decision) : esc(c.requires.decision)} = ${esc(c.requires.option)}`);
+  if (c.requires?.decision) lines.push(requiresLine(c.requires));
   if (c.exclusive_with?.length) lines.push(`<span class="lbl">Взаимоисключающий с</span> ${c.exclusive_with.map(id => entryById[id] ? idLink(id) : esc(id)).join(', ')}`);
   return lines.map(line => `<p class="para">${line}</p>`).join('');
 }
