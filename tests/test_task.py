@@ -721,8 +721,9 @@ class ProductQuestionTests(TaskFixture):
         script = f"""const verdicts = {{ "task:2": {{ v: "ask", note: "А партнёрам?", sent: 2, parent: "task:1" }}, "task:1": {{ v: "ask", note: "Почему?", sent: 1, asked_at: "2026-11-05T10:00" }}, "D-1": {{ v: "ok" }} }};
 const server = {{ rounds: [{{ round: 1, request: {{ items: [{{ id: "task:1" }}] }}, response: {{ items: [{{ id: "task:1", status: "answered", text: "Так решили." }}] }} }},
   {{ round: 2, request: {{ items: [{{ id: "task:2" }}] }}, response: null }}] }};
-const esc = s => String(s ?? ''), richText = esc, ASTATUS = {{ answered: "Ответ" }};
+const esc = s => String(s ?? ''), richText = esc, ASTATUS = {{ answered: "Ответ" }}, actionsHtml = answer => (answer.actions || []).map(a => `[${{a.id}}]`).join('');
 {source}
+server.rounds[0].response.items[0].actions = [{{ kind: "open", id: "D-1-4" }}];
 console.log(JSON.stringify([taskKeys(), taskQuestionHtml("task:1"), taskQuestionHtml("task:2")]));"""
 
         keys, answered, waiting = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
@@ -730,6 +731,7 @@ console.log(JSON.stringify([taskKeys(), taskQuestionHtml("task:1"), taskQuestion
         self.assertEqual(keys, ["task:1", "task:2"])
         self.assertIn("Так решили.", answered)
         self.assertIn('data-task-reask="task:1"', answered)
+        self.assertIn("[D-1-4]", answered)
         self.assertIn("уточнение к вопросу 1", waiting)
         self.assertIn("вопрос отправлен, ждёт ответа", waiting)
         self.assertNotIn("data-task-reask", waiting)
@@ -918,6 +920,22 @@ console.log(JSON.stringify([relatedHtml(e), relatedHtml({{ claim: {{}} }}), rela
         self.assertIn("ещё 2", folded)
         self.assertEqual((empty, scenarios_only), ("", ""))
 
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_decision_card_names_the_task_question_or_item_it_came_from(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const idLink")
+        source = template[start:template.index("function decidedView", start)]
+        script = f"""const esc = s => String(s ?? ''), refTitle = () => '', DATA = {{ task: true }};
+{source}
+const fork = from => ({{ kind: "decision", decision: {{ from }} }});
+console.log(JSON.stringify([decisionFromHtml(fork("task:7")), decisionFromHtml(fork("S-1-3")), decisionFromHtml(fork(undefined)), decisionFromHtml({{ kind: "claim", claim: {{}} }})]));"""
+
+        task, item, none, claim = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual(task, '<p class="c-desc">Возникла из <button type="button" class="linkish" data-phase="taskq">вопроса 7</button></p>')
+        self.assertEqual(item, '<p class="c-desc">Возникла из замечания к <button type="button" class="linkish mono" data-ref="S-1-3">S-1-3</button></p>')
+        self.assertEqual((none, claim), ("", ""))
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
     def test_requires_line_names_option_and_the_other_option_signed_by_owner(self):

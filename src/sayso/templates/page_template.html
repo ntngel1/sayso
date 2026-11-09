@@ -806,6 +806,13 @@ function refTitle(id) {
   return ` title="${esc(`${d.decision || d.title || ''} · ${chosen === undefined ? 'не решена' : `выбрано: ${optionName(id, chosen)}`}`)}"`;
 }
 const idLink = id => `<button type="button" class="linkish mono" data-ref="${esc(id)}"${refTitle(id)}>${esc(id)}</button>`;
+function decisionFromHtml(e) {
+  const from = e.kind === 'decision' ? String(e.decision.from || '') : '';
+  if (!from) return '';
+  if (!from.startsWith('task:')) return `<p class="c-desc">Возникла из замечания к ${idLink(from)}</p>`;
+  const n = esc(from.slice('task:'.length));
+  return `<p class="c-desc">Возникла из ${DATA.task ? `<button type="button" class="linkish" data-phase="taskq">вопроса ${n}</button>` : `вопроса ${n}`}</p>`;
+}
 function decidedView() {
   $('code-pane').innerHTML = `<div class="c-body p-list-view decided">${(DECIDED.flows || []).map(section => `<section id="flow-${esc(section.flow || 'common')}"><h2>${esc(section.title)}</h2><ul>
     ${section.scenarios.map(line => decidedRow(line, `${idLink(line.id)} · `)).join('')}
@@ -848,7 +855,7 @@ function taskQuestionHtml(key) {
   const parent = v.parent ? ` · уточнение к вопросу ${esc(v.parent.slice(TASK.length))}` : '';
   return `<section class="p-card"><div class="p-head"><b>Вопрос ${esc(key.slice(TASK.length))}${parent}</b><span class="p-status">${esc((v.asked_at || v.at || '').replace('T', ' '))}</span></div>
     <p class="para">${richText(v.note)}</p>
-    ${answer ? `<div class="msg agent ${answer.status}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}</span><span class="txt">${esc(answer.text)}</span></div>
+    ${answer ? `<div class="msg agent ${answer.status}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}</span><span class="txt">${esc(answer.text)}</span></div>${actionsHtml(answer)}
       <div class="task-ask"><textarea data-task-followup="${esc(key)}" rows="1" placeholder="Переспросить"></textarea><button type="button" class="c-opt" data-task-reask="${esc(key)}">Переспросить</button></div>`
       : `<div class="msg agent wait"><span class="who">Агент</span><span>${v.sent ? 'вопрос отправлен, ждёт ответа…' : 'отправляется…'}</span></div>`}</section>`;
 }
@@ -1699,6 +1706,7 @@ function codeDetail(e, visible) {
       ${pinMode(e) ? evidenceHtml(e) : ''}
       ${pinMode(e) && sourceOf(e).scenario_signed_at ? `<p class="c-desc pin-of">Сценарий подписан ${esc(dayMonth(sourceOf(e).scenario_signed_at))}; это подпись теста к нему</p>` : ''}
       ${branchHtml(e)}
+      ${decisionFromHtml(e)}
       ${relatedHtml(e)}
       ${replacedHtml(e)}
       ${smallEdit(e) ? `${paragraphHtml(paragraphs(e).filter(p => p.label === 'Подпись'))}${editHtml(e)}` : sourceOf(e).summary ? summaryBodyHtml(e) : fullTextHtml(e) + signedTextHtml(e)}

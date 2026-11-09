@@ -220,6 +220,14 @@ class DraftPackTests(DraftFixture):
         self.assertEqual((decision["decision"], decision["context"]), ("до какого момента можно вернуть.", "по D-1-0 касса уже отменила"))
         self.assertEqual(decision["hash"], before)
 
+    def test_decision_from_task_question_is_passed_to_pack_and_does_not_change_hash(self):
+        before = self.items(self.convert(), "decisions.json")["D-1-1"]["hash"]
+        self.write_draft([{**DECISIONS[0], "from": "task:7"}], ASSUMPTIONS)
+
+        decision = self.items(self.convert(), "decisions.json")["D-1-1"]
+
+        self.assertEqual((decision["from"], decision["hash"]), ("task:7", before))
+
     def test_assumption_gets_title_probe_and_verification_method(self):
         assumption = self.items(self.convert(), "assumptions.json")["A-1-1"]
 
@@ -487,6 +495,14 @@ class DraftValidateTests(DraftFixture):
         self.convert()
 
         self.assertEqual(validate.validate(self.root, self.pack, "HEAD", self.head, draft=True).warnings, [])
+
+    def test_decision_from_field_passes_validation_without_warnings(self):
+        self.write_draft([{**DECISIONS[0], "from": "task:7"}], ASSUMPTIONS)
+        self.convert()
+
+        report = validate.validate(self.root, self.pack, "HEAD", self.head, draft=True)
+
+        self.assertEqual((report.errors, report.warnings), ([], []))
 
     def test_without_draft_mode_missing_code_is_an_error(self):
         self.convert()

@@ -94,6 +94,8 @@ def release_round(inputs, number):
 
 PACK_ITEMS = ("claims.json", "decisions.json", "assumptions.json")
 ACTIONS = {"choose", "open", "amend"}
+LETTER_LINE = re.compile(r"^\s*[a-zа-я]\)\s", re.IGNORECASE)
+NUMBER_LINE = re.compile(r"^\s*\d+\.\s")
 
 
 def pack_items(inputs):
@@ -148,6 +150,22 @@ def check_response(request, response, items=None, scope=None):
     return problems
 
 
+def lists_options(text):
+    text = str(text or "")
+    lowered, lines = text.lower(), text.splitlines()
+    lettered = sum(1 for line in lines if LETTER_LINE.match(line))
+    return ("по рекомендациям" in lowered or lettered >= 2
+            or "рекоменд" in lowered and any(LETTER_LINE.match(line) or NUMBER_LINE.match(line) for line in lines))
+
+
+def response_warnings(response):
+    """Варианты выбора, перечисленные текстом, не попадают в approvals.yaml — им место в развилках с действием open."""
+    return [f"{item.get('id')}: ответ перечисляет варианты текстом — заведи развилки и приложи действия open"
+            for item in response.get("items", [])
+            if item.get("status") in ("needs-owner", "answered") and lists_options(item.get("text"))
+            and not any(action.get("kind") == "open" and str(action.get("id", "")).startswith("D-") for action in item.get("actions") or [])]
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Пачки замечаний review-pack: ожидание и проверка ответа")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -192,8 +210,10 @@ def main(argv=None, prog=None):
     if not response_path.exists():
         print(f"Нет ответа: {response_path}")
         return 1
-    problems = check_response(json.loads(request_path.read_text()), json.loads(response_path.read_text()), pack_items(args.inputs),
-                              pack_scope(args.inputs))
+    response = json.loads(response_path.read_text())
+    problems = check_response(json.loads(request_path.read_text()), response, pack_items(args.inputs), pack_scope(args.inputs))
+    for warning in response_warnings(response):
+        print(f"предупреждение: {warning}")
     print("\n".join(problems) if problems else f"Ответ на пачку {args.round} в порядке")
     return 1 if problems else 0
 

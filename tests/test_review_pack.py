@@ -368,6 +368,30 @@ class RoundsTests(unittest.TestCase):
 
         self.assertEqual(problems, ["d1: исправлено, но не указан коммит", "x9: этого пункта нет в пачке", "c1: нет ответа"])
 
+    def test_answer_listing_options_as_text_without_open_is_warned(self):
+        text = "Нужно решить две развилки, ответь «по рекомендациям».\n1. Красное. Рекомендую обход.\n2. Нет права.\n   a) 409\n   b) как сейчас"
+        response = {"items": [{"id": "task:7", "status": "needs-owner", "text": text}]}
+
+        self.assertEqual(rounds.response_warnings(response), ["task:7: ответ перечисляет варианты текстом — заведи развилки и приложи действия open"])
+
+    def test_answer_listing_options_with_open_on_decision_is_not_warned(self):
+        text = "Развилки завёл, выбери на странице.\na) 409 (рекомендую)\nb) как сейчас"
+        response = {"items": [{"id": "task:7", "status": "needs-owner", "text": text, "actions": [{"kind": "open", "id": "D-6169-40", "label": "Открыть D-6169-40"}]}]}
+
+        self.assertEqual(rounds.response_warnings(response), [])
+
+    def test_check_prints_warning_and_succeeds(self):
+        rounds.create_round(self.inputs, [{"id": "task:7"}], "abc", kind="question")
+        rounds.write_json(rounds.rounds_dir(self.inputs) / "1-response.json",
+                          {"round": 1, "items": [{"id": "task:7", "status": "answered", "text": "Два пути:\na) оставить\nb) обходить"}]})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = rounds.main(["check", "--inputs", str(self.inputs), "--round", "1"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue().splitlines(), ["предупреждение: task:7: ответ перечисляет варианты текстом — заведи развилки и приложи действия open",
+                                                       "Ответ на пачку 1 в порядке"])
+
     def test_check_accepts_complete_response(self):
         request = {"items": [{"id": "c1"}]}
         response = {"items": [{"id": "c1", "status": "fixed", "text": "сделал", "commits": ["abc"]}]}

@@ -265,7 +265,7 @@ def convert(draft, head, signed=None):
             **({"context": approvals.flat(decision["context"])} if decision.get("context") else {}),
             "recommendation": decision.get("recommendation"), "raised": decision.get("raised") or "spec",
             "blocking": bool(decision.get("blocking")),
-            **{key: decision[key] for key in ("cause", "origin", "implemented") if decision.get(key)},
+            **{key: decision[key] for key in ("cause", "origin", "implemented", "from") if decision.get(key)},
             "alternatives": [f"{approvals.flat(option.get('text'))} — {approvals.flat(option.get('consequence'))}" for option in approvals.alternatives(decision)],
             "consequence": approvals.flat(recommended.get("consequence")), "source": "agent",
             "claims": list(decision.get("scenarios") or []), "assumptions": list(decision.get("assumptions") or []),
