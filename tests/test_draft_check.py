@@ -228,6 +228,13 @@ class DraftCheckWarningsTests(DraftCheckFixture):
 
         self.assertEqual(self.check().warnings, ["decisions.yaml:D-7-1: нет recommendation у развилки raised: spec"])
 
+    def test_option_consequence_about_change_cost_only_is_a_warning(self):
+        decisions = edited(DECISIONS, "D-7-1", options=[{"id": "a", "text": "как сейчас", "consequence": "без изменений контрактов"},
+                                                       {"id": "b", "text": "новый код", "consequence": "партнёр видит новый код на /cancel/check"}])
+        self.write(decisions=decisions)
+
+        self.assertEqual(self.check().warnings, ["decisions.yaml:D-7-1: consequence варианта a говорит только о цене правки — опиши поведение системы при этом варианте"])
+
     def test_then_about_a_call_is_a_warning(self):
         self.write(scenarios=edited(SCENARIOS, "S-7-2", then="Вызывается RefundService с кодом 34"))
 

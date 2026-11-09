@@ -20,6 +20,7 @@ ASSUMPTION_STATUSES = {"confirmed", "contradicted", "unverified"}
 SOURCES = {"owner", "docs", "agent"}
 MUTATION_STATUSES = {"killed", "survived", "broken", "no-tests"}
 TITLE_LIMIT = 60
+COST_ONLY = re.compile(r"^(без (изменени[йя]|правок)\b[^.;]*|(код|контракт\w*|модель\w*|схем\w*|api)[^.;]{0,30} не (меня|прав|трога)\w*[^.;]*|ничего не меня\w*[^.;]*)\.?$", re.IGNORECASE)
 VARIANT_MENTION = re.compile(r"(D-\d+-\d+)(?:\s*=\s*|\s+)\(?[a-z]\)?(?![\w-])|вариант\w*\s+\(?[a-z]\)?\s+(?:(?:развилки|по|в)\s+)?(D-\d+-\d+)")
 MENTION_FIELDS = ("summary", "claim", "given", "when", "then")
 PACK_FILES = ["tour.json", "claims.json", "assumptions.json", "decisions.json", "tests.json", "mutations.json"]
@@ -566,6 +567,8 @@ def draft_decision(report, decision, ids, foreign, dependents):
         for linked in option.get("rewrites") or []:
             if ids.get(linked) != "scenarios.yaml":
                 report.error(where, f"rewrites варианта {option.get('id')}: сценария {linked} нет в scenarios.yaml")
+        if COST_ONLY.match((option.get("consequence") or "").strip()):
+            report.warn(where, f"consequence варианта {option.get('id')} говорит только о цене правки — опиши поведение системы при этом варианте")
     if decision.get("supersedes") and ids.get(decision["supersedes"]) != "decisions.yaml" and not foreign(decision["supersedes"]):
         report.error(where, f"supersedes: развилки {decision['supersedes']} нет в decisions.yaml")
     if dependents and not decision.get("blocking"):
