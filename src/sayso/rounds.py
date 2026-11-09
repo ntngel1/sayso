@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 import time
 
 STATUSES = {"fixed", "answered", "disagree", "needs-owner"}
@@ -20,9 +21,13 @@ def rounds_dir(inputs):
 
 def write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
-    os.replace(tmp, path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def read_complete_json(path):

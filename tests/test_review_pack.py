@@ -316,6 +316,26 @@ class RoundsTests(unittest.TestCase):
     def respond(self, number, items):
         rounds.write_json(rounds.rounds_dir(self.inputs) / f"{number}-response.json", {"round": number, "items": items})
 
+    def test_concurrent_writers_of_one_file_never_collide(self):
+        path = self.inputs / "tour.json"
+        errors = []
+
+        def write(mark):
+            for step in range(200):
+                try:
+                    rounds.write_json(path, {"by": mark, "step": step})
+                except Exception as error:
+                    errors.append(error)
+
+        writers = [threading.Thread(target=write, args=(mark,)) for mark in "ab"]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(json.loads(path.read_text())["step"], 199)
+        self.assertEqual([item.name for item in self.inputs.iterdir()], ["tour.json"])
+
     def test_numbers_rounds_and_refuses_new_one_until_previous_is_answered(self):
         first = rounds.create_round(self.inputs, [{"id": "c1"}], "abc")
 
