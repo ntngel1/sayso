@@ -48,6 +48,7 @@ h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.01em; }
 .name { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .name b { font-size: 17px; font-weight: 600; }
 .name span { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.name .responder { font-size: 12px; color: var(--faint); }
 .status { justify-self: end; font-size: 13px; font-weight: 500; padding: 4px 10px; border-radius: 999px; white-space: nowrap; color: var(--muted); }
 .status.answers { background: var(--accent-soft); color: var(--accent); }
 .status.agent { background: var(--chip); }
@@ -86,6 +87,8 @@ const status = p => p.answers ? ['answers', `Ответов ждут тебя: $
 const when = p => p.answers && p.answered ? `ответ ${ago(p.answered)}`
   : p.round?.created ? `отправлено ${ago(Date.parse(p.round.created) / 1000)}`
   : p.answered ? `последний ответ ${ago(p.answered)}` : '';
+const responder = r => !r ? '' : r.off ? 'ответчик выключен: respond: false в pack.yaml'
+  : r.failed ? `ответчик упал на раунде ${r.failed}` : [r.running ? 'ответчик включён' : '', r.session ? `сессия ${r.session}` : ''].filter(Boolean).join(' · ');
 const rank = p => p.answers ? 0 : p.draft ? 1 : p.round ? 2 : 3;
 
 async function load() {
@@ -103,7 +106,7 @@ async function load() {
     const [cls, text] = status(p);
     const pct = p.total ? Math.round(100 * Math.min(p.done, p.total) / p.total) : 0;
     return `<a class="pack ${p.available ? '' : 'off'}" href="/p/${encodeURIComponent(p.name)}/">
-      <span class="name"><b>${esc(p.title)}</b><span>${esc([p.subtitle, p.branch].filter(Boolean).join(' · '))}${p.available ? '' : ' · страница не собрана'}</span></span>
+      <span class="name"><b>${esc(p.title)}</b><span>${esc([p.subtitle, p.branch].filter(Boolean).join(' · '))}${p.available ? '' : ' · страница не собрана'}</span>${responder(p.respond) ? `<span class="responder">${esc(responder(p.respond))}</span>` : ''}</span>
       <span class="status ${cls}">${esc(text)}</span>
       <span class="progress"><span class="track"><i style="width:${pct}%"></i></span><span>${p.done} из ${p.total}</span></span>
       <span class="when">${esc(when(p))}</span>

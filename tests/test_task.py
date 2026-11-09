@@ -155,14 +155,15 @@ class TaskPackTests(TaskFixture):
 
         self.assertEqual(json.loads((self.pack / "verdicts.json").read_text()), verdicts)
 
-    def test_rebuild_keeps_responder_session(self):
+    def test_rebuild_keeps_responder_session_and_switch(self):
         self.build_task()
         saved = yaml.safe_load((self.pack / "pack.yaml").read_text())
-        (self.pack / "pack.yaml").write_text(yaml.safe_dump({**saved, "session": "abc"}))
+        (self.pack / "pack.yaml").write_text(yaml.safe_dump({**saved, "session": "abc", "respond": False}))
 
         self.build_task()
 
-        self.assertEqual(yaml.safe_load((self.pack / "pack.yaml").read_text())["session"], "abc")
+        saved = yaml.safe_load((self.pack / "pack.yaml").read_text())
+        self.assertEqual((saved["session"], saved["respond"]), ("abc", False))
 
     def test_page_shows_task_items_with_test_bodies_for_pins(self):
         self.build_task()

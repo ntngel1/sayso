@@ -575,10 +575,10 @@ def saved_args(args, head):
             "config": str(Path(args.config).resolve()) if args.config else "", "head": head}
 
 
-def kept_session(path):
-    """Id сессии ответчика `sayso respond` переживает пересборку пакета."""
+def kept_responder(path):
+    """Id сессии ответчика `sayso respond` и его выключатель `respond` переживают пересборку пакета."""
     saved = (yaml.safe_load(path.read_text()) if path.exists() else None) or {}
-    return {"session": saved["session"]} if saved.get("session") else {}
+    return {key: saved[key] for key in ("session", "respond") if saved.get(key) is not None}
 
 
 def main(argv=None, prog=None):
@@ -638,7 +638,7 @@ def main(argv=None, prog=None):
     rounds.write_json(out / approvals.PRODUCT_PACK, {"head": head, "items": products})
     rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve()),
                                                   "repo_extra": {prefix: extra_text(path, neighbours[prefix][1]) for prefix, path in extras.items()}, **lock})
-    (out / PACK_ARGS).write_text(yaml.safe_dump({**saved_args(args, head), **kept_session(out / PACK_ARGS)},
+    (out / PACK_ARGS).write_text(yaml.safe_dump({**saved_args(args, head), **kept_responder(out / PACK_ARGS)},
                                                 allow_unicode=True, sort_keys=False, width=1000))
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     grouped = [item for item in items if item.get("group")]

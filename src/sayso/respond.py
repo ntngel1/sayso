@@ -2,8 +2,10 @@ import argparse
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -15,7 +17,8 @@ RESPONDER = "sayso respond"
 LOCK = "respond.lock"
 LOG = "respond.log"
 SESSION_FILE = "respond.yaml"
-DEFAULT_TIMEOUT = 3600
+OPTIONS_FILE = "respond.json"
+DEFAULTS = {"permission_mode": "acceptEdits", "allowed_tools": "", "plugin_dir": "", "timeout": 3600}
 
 
 def now_text():
@@ -42,6 +45,10 @@ def read_settings(inputs):
 def save_session(inputs, session):
     path = settings_path(inputs)
     path.write_text(yaml.safe_dump({**read_settings(inputs), "session": session}, allow_unicode=True, sort_keys=False, width=1000))
+
+
+def enabled(inputs):
+    return read_settings(inputs).get("respond") is not False
 
 
 def repo_of(inputs):
@@ -72,33 +79,6 @@ def write_log(inputs, number, text):
         log.write(f"[{now_text()}] раунд {number}: {text}\n")
 
 
-def run_claude(inputs, number, options, run):
-    session = read_settings(inputs).get("session")
-    fresh = not session
-    session = session or str(uuid.uuid4())
-    try:
-        repo = repo_of(inputs)
-    except ValueError as error:
-        return str(error)
-    command = claude_command(inputs, number, options, session, fresh, repo)
-    write_log(inputs, number, f"{'новая сессия' if fresh else 'продолжаю сессию'} {session}")
-    try:
-        result = run(command, cwd=repo, capture_output=True, text=True, timeout=options.timeout)
-    except subprocess.TimeoutExpired:
-        if fresh:
-            save_session(inputs, session)
-        return f"нет ответа за {options.timeout} с"
-    except OSError as error:
-        return f"не запустился claude: {error}"
-    write_log(inputs, number, f"код {result.returncode}\n{result.stdout or ''}{result.stderr or ''}")
-    if fresh and (result.returncode == 0 or response_path(inputs, number).exists()):
-        save_session(inputs, session)
-    if result.returncode != 0:
-        tail = (result.stderr or result.stdout or "").strip().splitlines()[-1:] or [""]
-        return f"claude завершился с кодом {result.returncode}: {tail[0]}"
-    return None
-
-
 def response_path(inputs, number):
     return rounds.rounds_dir(inputs) / f"{number}-response.json"
 
@@ -107,34 +87,155 @@ def failed_round(inputs):
     return (rounds.read_complete_json(inputs / serve.RESPOND_FAILURE) or {}).get("round")
 
 
-def respond_round(inputs, number, options, run):
-    try:
-        error = run_claude(inputs, number, options, run)
-    except KeyboardInterrupt:
-        rounds.release_round(inputs, number)
-        raise
-    if error is None and not response_path(inputs, number).exists():
-        error = f"ход завершён без rounds/{number}-response.json"
-    if error:
-        rounds.release_round(inputs, number)
-        rounds.write_json(inputs / serve.RESPOND_FAILURE, {"round": number, "at": now_text(), "error": error})
-        write_log(inputs, number, f"ошибка — {error}")
-    return error
+def options_path(registry):
+    return Path(registry).parent / OPTIONS_FILE
 
 
-def respond_once(inputs, options, run=subprocess.run):
-    """Берёт первый раунд без ответа, без живого захвата и не тот, на котором ответчик упал. Нет такого — None."""
+def add_options(parser):
+    saved = f"; запоминается в {OPTIONS_FILE} рядом со списком проверок"
+    parser.add_argument("--permission-mode", help=f"режим прав claude ответчика, по умолчанию {DEFAULTS['permission_mode']}: без человека у терминала — с разрешёнными правками{saved}")
+    parser.add_argument("--allowed-tools", help=f"значение --allowedTools для claude ответчика, например \"Bash(sayso *) Bash(git *)\"{saved}")
+    parser.add_argument("--plugin-dir", help=f"каталог плагина sayso, если он не установлен у пользователя{saved}")
+    parser.add_argument("--timeout", type=int, help=f"предел на один раунд ответчика, секунд, по умолчанию {DEFAULTS['timeout']}{saved}")
+
+
+def resolve_options(args, registry):
+    """Флаги перекрывают сохранённое в respond.json рядом с реестром и сохраняются туда: следующий запуск без флагов работает так же."""
+    path = options_path(registry)
+    saved = rounds.read_complete_json(path) or {}
+    values = {key: saved.get(key, default) if getattr(args, key) is None else getattr(args, key) for key, default in DEFAULTS.items()}
+    rounds.write_json(path, values)
+    return argparse.Namespace(**values)
+
+
+def registry_packs(registry):
+    return {name: Path(pack["inputs"]) for name, pack in serve.load_registry(registry).items()}
+
+
+def next_round(inputs):
+    """Первый раунд без ответа, без живого захвата и не тот, на котором ответчик упал; пакет с `respond: false` пропускается."""
+    if not inputs.is_dir() or not enabled(inputs):
+        return None
     skipped = failed_round(inputs)
     for item in rounds.open_rounds(inputs):
         number = item["round"]
-        if number == skipped or not rounds.claim_round(inputs, number, RESPONDER):
-            continue
-        print(f"раунд {number}: отвечаю…", flush=True)
-        started = time.monotonic()
-        error = respond_round(inputs, number, options, run)
-        print(f"раунд {number}: ошибка — {error}" if error else f"раунд {number}: ответ готов за {time.monotonic() - started:.0f}с", flush=True)
-        return number, error
+        if number != skipped and rounds.claim_round(inputs, number, RESPONDER):
+            return number
     return None
+
+
+def start(name, inputs, number, options, popen):
+    job = {"name": name, "inputs": inputs, "number": number, "process": None, "error": None}
+    print(f"{name}: раунд {number}: отвечаю…", flush=True)
+    session = read_settings(inputs).get("session")
+    job.update(fresh=not session, session=session or str(uuid.uuid4()), started=time.monotonic())
+    try:
+        repo = repo_of(inputs)
+        command = claude_command(inputs, number, options, job["session"], job["fresh"], repo)
+        write_log(inputs, number, f"{'новая сессия' if job['fresh'] else 'продолжаю сессию'} {job['session']}")
+        job["output"] = tempfile.TemporaryFile("w+")
+        job["process"] = popen(command, cwd=repo, stdin=subprocess.DEVNULL, stdout=job["output"], stderr=subprocess.STDOUT, text=True,
+                                start_new_session=True)
+    except ValueError as error:
+        fail(job, str(error))
+    except OSError as error:
+        job["output"].close()
+        fail(job, f"не запустился claude: {error}")
+    return job
+
+
+def fail(job, error):
+    inputs, number = job["inputs"], job["number"]
+    job["error"] = error
+    rounds.release_round(inputs, number)
+    rounds.write_json(inputs / serve.RESPOND_FAILURE, {"round": number, "at": now_text(), "error": error})
+    write_log(inputs, number, f"ошибка — {error}")
+    print(f"{job['name']}: раунд {number}: ошибка — {error}", flush=True)
+
+
+def finished(job, options):
+    """Проверяет идущий раунд, не дожидаясь его: True, когда claude завершился или вышло время, и итог уже записан."""
+    process, inputs, number = job["process"], job["inputs"], job["number"]
+    code = process.poll()
+    if code is None and time.monotonic() - job["started"] < options.timeout:
+        return False
+    error = None
+    if code is None:
+        kill_group(process)
+        error = f"нет ответа за {options.timeout} с"
+    else:
+        job["output"].seek(0)
+        text = job["output"].read()
+        write_log(inputs, number, f"код {code}\n{text}")
+        if code != 0:
+            tail = text.strip().splitlines()[-1:] or [""]
+            error = f"claude завершился с кодом {code}: {tail[0]}"
+    job["output"].close()
+    if job["fresh"] and (code is None or code == 0 or response_path(inputs, number).exists()):
+        save_session(inputs, job["session"])
+    if error is None and not response_path(inputs, number).exists():
+        error = f"ход завершён без rounds/{number}-response.json"
+    if error:
+        fail(job, error)
+    else:
+        print(f"{job['name']}: раунд {number}: ответ готов за {time.monotonic() - job['started']:.0f}с", flush=True)
+    return True
+
+
+def step(packs, options, state, popen=subprocess.Popen):
+    """Один оборот ответчика, не ждёт claude: проверяет идущий раунд, а если claude свободен — берёт следующий.
+    Пакеты по кругу начиная со следующего за последним обслуженным: каждый получает раунд по очереди,
+    и на всю машину одновременно идёт один claude. Возвращает идущий или только что взятый раунд."""
+    job = state.get("job")
+    if job:
+        if not finished(job, options):
+            return job
+        state["job"] = None
+    names = list(packs)
+    if state.get("last") in names:
+        after = names.index(state["last"]) + 1
+        names = names[after:] + names[:after]
+    for name in names:
+        number = next_round(packs[name])
+        if number is None:
+            continue
+        state["last"] = name
+        job = start(name, packs[name], number, options, popen)
+        state["job"] = job if job["process"] else None
+        return job
+    return None
+
+
+def kill_group(process):
+    """claude запущен в своей группе: вместе с ним гасим и запущенные им тесты и сборки, иначе они остаются сиротами."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            process.wait(timeout=2)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    process.wait()
+
+
+def stop(state):
+    job = state.pop("job", None)
+    if job:
+        kill_group(job["process"])
+        job["output"].close()
+        rounds.release_round(job["inputs"], job["number"])
+        write_log(job["inputs"], job["number"], "ответчик остановлен, захват снят")
+
+
+def release_own_claims(packs):
+    """Ответчик на машине один, поэтому захваты `sayso respond`, оставшиеся от убитого процесса, снимаются при запуске."""
+    for inputs in packs.values():
+        for item in rounds.open_rounds(inputs):
+            if (item["claim"] or {}).get("by") == RESPONDER:
+                rounds.release_round(inputs, item["round"])
 
 
 def pid_alive(pid):
@@ -147,64 +248,93 @@ def pid_alive(pid):
     return True
 
 
-def take_lock(inputs):
-    path = inputs / LOCK
+def lock_path(registry):
+    return Path(registry).parent / LOCK
+
+
+def lock_holder(registry):
     try:
-        holder = int(path.read_text().strip() or 0)
+        holder = int(lock_path(registry).read_text().strip() or 0)
     except (FileNotFoundError, ValueError):
-        holder = 0
-    if holder and holder != os.getpid() and pid_alive(holder):
+        return None
+    return holder if holder and pid_alive(holder) else None
+
+
+def take_lock(registry):
+    path = lock_path(registry)
+    holder = lock_holder(registry)
+    if holder and holder != os.getpid():
         return holder
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(str(os.getpid()))
     return None
 
 
-def drop_lock(inputs):
-    path = inputs / LOCK
+def drop_lock(registry):
+    path = lock_path(registry)
     if path.exists() and path.read_text().strip() == str(os.getpid()):
         path.unlink()
 
 
-def watch(inputs, options, run=subprocess.run):
+def busy_message(registry, holder):
+    return f"Ответчик уже работает (pid {holder}, {lock_path(registry)}): sayso respond --watch и serve --respond — только один на машину"
+
+
+def watch(packs, options, state, popen=subprocess.Popen):
     while True:
         try:
-            respond_once(inputs, options, run)
+            step(packs(), options, state, popen)
         except (OSError, ValueError, yaml.YAMLError) as error:
             print(f"Ответчик: {error}", flush=True)
         time.sleep(serve.WATCH_SECONDS)
 
 
-def main(argv=None, prog=None, run=subprocess.run):
-    parser = argparse.ArgumentParser(prog=prog, description="Фоновый ответчик: на каждый раунд без ответа продолжает сохранённую сессию Claude Code")
-    parser.add_argument("--inputs", required=True, help="каталог пакета с rounds/")
+def respond_once(packs, options, state, popen=subprocess.Popen):
+    job = step(packs, options, state, popen)
+    while job and job["process"] and not finished(job, options):
+        time.sleep(1)
+    state.pop("job", None)
+    return job
+
+
+def main(argv=None, prog=None, popen=subprocess.Popen):
+    parser = argparse.ArgumentParser(prog=prog, description="Фоновый ответчик: на каждый раунд без ответа продолжает сохранённую сессию Claude Code пакета")
+    parser.add_argument("--inputs", help="каталог одного пакета с rounds/; без него — все пакеты из списка проверок sayso serve")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--watch", action="store_true", help="каждые 5 с брать следующий раунд без ответа, по одному")
+    mode.add_argument("--watch", action="store_true", help="каждые 5 с проверять пакеты и брать по раунду без ответа, по одному на машину")
     mode.add_argument("--once", action="store_true", help="ответить на один раунд и выйти (по умолчанию); код 1, если ответчик упал")
-    parser.add_argument("--permission-mode", default="acceptEdits", help="режим прав claude; без человека у терминала — с разрешёнными правками")
-    parser.add_argument("--allowed-tools", default="", help="значение --allowedTools для claude, например \"Bash(sayso *) Bash(git *)\"")
-    parser.add_argument("--plugin-dir", default="", help="каталог плагина sayso, если он не установлен у пользователя")
-    parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="предел на один раунд, секунд")
+    add_options(parser)
+    parser.add_argument("--registry", default=str(serve.DEFAULT_REGISTRY), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    inputs = Path(args.inputs).resolve()
-    if not inputs.is_dir():
-        print(f"Нет каталога пакета {inputs}")
-        return 1
-    holder = take_lock(inputs)
+    if args.inputs:
+        inputs = Path(args.inputs).resolve()
+        if not inputs.is_dir():
+            print(f"Нет каталога пакета {inputs}")
+            return 1
+        packs = lambda: {inputs.name: inputs}
+    else:
+        packs = lambda: registry_packs(args.registry)
+    holder = take_lock(args.registry)
     if holder:
-        print(f"Ответчик для {inputs} уже работает (pid {holder}); второй не запускаю")
+        print(busy_message(args.registry, holder))
         return 1
+    state = {}
     try:
+        options = resolve_options(args, args.registry)
+        release_own_claims(packs())
         if args.watch:
-            print(f"Ответчик следит за {rounds.rounds_dir(inputs)}", flush=True)
-            watch(inputs, args, run)
-        done = respond_once(inputs, args, run)
-        if done is None:
-            print("Раундов без ответа и без захвата нет" + (f"; раунд {failed_round(inputs)} пропущен — удали {serve.RESPOND_FAILURE}, чтобы взять снова" if failed_round(inputs) else ""))
-        return 1 if done and done[1] else 0
+            print(f"Ответчик следит за {args.inputs or 'всеми пакетами из ' + args.registry}", flush=True)
+            watch(packs, options, state, popen)
+        job = respond_once(packs(), options, state, popen)
+        if job is None:
+            print("Раундов без ответа и без захвата нет; раунд, на котором ответчик упал, пропускается, пока не удалишь "
+                  f"{serve.RESPOND_FAILURE} в каталоге пакета")
+        return 1 if job and job["error"] else 0
     except KeyboardInterrupt:
         return 0
     finally:
-        drop_lock(inputs)
+        stop(state)
+        drop_lock(args.registry)
 
 
 if __name__ == "__main__":

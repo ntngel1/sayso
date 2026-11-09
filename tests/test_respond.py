@@ -1,4 +1,3 @@
-import argparse
 import contextlib
 import io
 import json
@@ -7,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -14,16 +14,57 @@ from sayso import respond, rounds, serve
 
 
 class FakeClaude:
+    """Подменяет subprocess.Popen: процесс завершается, когда его спросят `poll()` после `steps` проверок."""
 
-    def __init__(self, inputs, answer=True, code=0):
-        self.inputs, self.answer, self.code, self.calls = inputs, answer, code, []
+    def __init__(self, answer=True, code=0, steps=0):
+        self.answer, self.code, self.steps, self.calls, self.running, self.most = answer, code, steps, [], 0, 0
+        self.processes, self.signals = {}, []
 
     def __call__(self, command, **kwargs):
         self.calls.append((command, kwargs))
-        number = int(command[2].split("раунд ")[1].split()[0])
-        if self.answer:
-            rounds.write_json(rounds.rounds_dir(self.inputs) / f"{number}-response.json", {"round": number, "items": []})
-        return subprocess.CompletedProcess(command, self.code, stdout="готово\n", stderr="" if self.code == 0 else "сломалось\n")
+        process = FakeProcess(self, command, kwargs)
+        self.processes[process.pid] = process
+        return process
+
+    def killpg(self, pid, sig):
+        """Подменяет os.killpg: SIGTERM фейковый процесс игнорирует, гасит его только SIGKILL."""
+        self.signals.append((pid, sig))
+        if sig == respond.signal.SIGKILL:
+            self.processes[pid].kill()
+
+
+class FakeProcess:
+
+    def __init__(self, claude, command, kwargs):
+        self.claude, self.kwargs, self.left, self.returncode = claude, kwargs, claude.steps, None
+        self.pid = 1000 + len(claude.calls)
+        self.inputs = Path(command[2].split("пакета ")[1].split(":")[0])
+        self.number = int(command[2].split("раунд ")[1].split()[0])
+        claude.running += 1
+        claude.most = max(claude.most, claude.running)
+
+    def poll(self):
+        if self.returncode is not None:
+            return self.returncode
+        if self.left:
+            self.left -= 1
+            return None
+        if self.claude.answer:
+            rounds.write_json(rounds.rounds_dir(self.inputs) / f"{self.number}-response.json", {"round": self.number, "items": []})
+        self.kwargs["stdout"].write("готово\n" if self.claude.code == 0 else "сломалось\n")
+        self.claude.running -= 1
+        self.returncode = self.claude.code
+        return self.returncode
+
+    def kill(self):
+        if self.returncode is None:
+            self.claude.running -= 1
+            self.returncode = -9
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            raise subprocess.TimeoutExpired("claude", timeout)
+        return self.returncode
 
 
 class RespondTest(unittest.TestCase):
@@ -32,41 +73,53 @@ class RespondTest(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp()).resolve()
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        self.inputs = self.root / "pack"
-        self.inputs.mkdir()
-        (self.inputs / "pack.yaml").write_text(yaml.safe_dump({"repo": str(self.repo), "title": "KO-1"}))
-        self.options = argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60)
+        self.registry = self.root / "home" / "packs.json"
+        self.inputs = self.pack("pack")
+        self.options = respond.argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60)
 
-    def ask(self):
-        return rounds.create_round(self.inputs, [{"id": "C-1"}], "abc", kind="question")
+    def pack(self, name):
+        inputs = self.root / name
+        inputs.mkdir()
+        (inputs / "pack.yaml").write_text(yaml.safe_dump({"repo": str(self.repo), "title": "KO-1"}))
+        serve.register(self.registry, inputs)
+        return inputs
 
-    def once(self, run):
-        with contextlib.redirect_stdout(io.StringIO()):
-            return respond.respond_once(self.inputs, self.options, run)
+    def ask(self, inputs=None):
+        return rounds.create_round(inputs or self.inputs, [{"id": "C-1"}], "abc", kind="question")
 
-    def main(self, run, *flags):
+    def step(self, claude, state=None, packs=None):
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            code = respond.main(["--inputs", str(self.inputs), *flags], run=run)
+            job = respond.step(packs or {"pack": self.inputs}, self.options, {} if state is None else state, claude)
+        self.output = out.getvalue()
+        return job
+
+    def once(self, claude):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return respond.respond_once({"pack": self.inputs}, self.options, {}, claude)
+
+    def main(self, claude, *flags):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = respond.main([*flags, "--registry", str(self.registry)], popen=claude)
         self.output = out.getvalue()
         return code
 
-    def saved(self):
-        return yaml.safe_load((self.inputs / "pack.yaml").read_text())
+    def saved(self, inputs=None):
+        return yaml.safe_load(((inputs or self.inputs) / "pack.yaml").read_text())
 
     def test_first_run_creates_session_and_saves_it_in_pack_yaml(self):
         number = self.ask()
-        claude = FakeClaude(self.inputs)
+        claude = FakeClaude()
 
         self.once(claude)
 
         command, kwargs = claude.calls[0]
         self.assertEqual(command[3:5], ["--session-id", self.saved()["session"]])
         self.assertIn(f"rounds/{number}-response.json", command[2])
-        self.assertEqual((kwargs["cwd"], kwargs["timeout"]), (self.repo, 60))
+        self.assertEqual(kwargs["cwd"], self.repo)
         self.assertEqual(self.saved()["title"], "KO-1")
 
     def test_second_run_resumes_saved_session(self):
-        claude = FakeClaude(self.inputs)
+        claude = FakeClaude()
         self.ask()
         self.once(claude)
         session = self.saved()["session"]
@@ -80,7 +133,7 @@ class RespondTest(unittest.TestCase):
         (self.inputs / "pack.yaml").unlink()
         subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         self.ask()
-        claude = FakeClaude(self.inputs)
+        claude = FakeClaude()
 
         self.once(claude)
 
@@ -89,7 +142,7 @@ class RespondTest(unittest.TestCase):
 
     def test_pack_outside_repo_is_added_as_working_dir(self):
         self.ask()
-        claude = FakeClaude(self.inputs)
+        claude = FakeClaude()
 
         self.once(claude)
 
@@ -98,9 +151,9 @@ class RespondTest(unittest.TestCase):
 
     def test_answered_round_is_not_taken_again(self):
         number = self.ask()
-        claude = FakeClaude(self.inputs)
+        claude = FakeClaude()
 
-        self.assertEqual(self.once(claude), (number, None))
+        self.assertEqual(self.once(claude)["number"], number)
 
         self.assertIsNone(self.once(claude))
         self.assertEqual(rounds.open_rounds(self.inputs), [])
@@ -109,7 +162,7 @@ class RespondTest(unittest.TestCase):
     def test_failed_command_releases_claim_and_writes_failure(self):
         number = self.ask()
 
-        code = self.main(FakeClaude(self.inputs, answer=False, code=2), "--once")
+        code = self.main(FakeClaude(answer=False, code=2), "--inputs", str(self.inputs), "--once")
 
         failure = json.loads((self.inputs / serve.RESPOND_FAILURE).read_text())
         self.assertEqual(code, 1)
@@ -121,56 +174,60 @@ class RespondTest(unittest.TestCase):
     def test_finished_turn_without_response_is_a_failure(self):
         number = self.ask()
 
-        self.assertEqual(self.main(FakeClaude(self.inputs, answer=False), "--once"), 1)
+        self.assertEqual(self.main(FakeClaude(answer=False), "--inputs", str(self.inputs)), 1)
 
         self.assertIn(f"rounds/{number}-response.json", json.loads((self.inputs / serve.RESPOND_FAILURE).read_text())["error"])
+
+    def test_round_past_timeout_is_killed_and_failed(self):
+        number = self.ask()
+        self.options.timeout = 0
+        claude = FakeClaude(steps=5)
+
+        with mock.patch.object(respond.os, "killpg", claude.killpg):
+            job = self.once(claude)
+
+        self.assertEqual((job["process"].returncode, claude.running), (-9, 0))
+        self.assertEqual(claude.signals, [(job["process"].pid, respond.signal.SIGTERM), (job["process"].pid, respond.signal.SIGKILL)])
+        self.assertTrue(claude.calls[0][1]["start_new_session"])
+        self.assertIn("нет ответа за 0 с", json.loads((self.inputs / serve.RESPOND_FAILURE).read_text())["error"])
+        self.assertTrue(self.saved()["session"])
+        self.assertIn(number, [item["round"] for item in rounds.open_rounds(self.inputs) if item["claim"] is None])
 
     def test_round_from_failure_file_is_skipped(self):
         failed = self.ask()
         rounds.write_json(self.inputs / serve.RESPOND_FAILURE, {"round": failed, "at": "", "error": "x"})
         later = self.ask()
-        claude = FakeClaude(self.inputs)
+        claude = FakeClaude()
 
-        self.assertEqual(self.once(claude), (later, None))
+        self.assertEqual(self.once(claude)["number"], later)
 
         self.assertIsNone(self.once(claude))
         self.assertEqual(len(claude.calls), 1)
 
-    def test_live_lock_blocks_second_responder(self):
-        parent = os.getppid()
-        (self.inputs / "respond.lock").write_text(str(parent))
-        self.ask()
-        claude = FakeClaude(self.inputs)
-
-        self.assertEqual(self.main(claude), 1)
-
-        self.assertEqual(claude.calls, [])
-        self.assertIn(f"pid {parent}", self.output)
-        self.assertEqual((self.inputs / "respond.lock").read_text(), str(parent))
-
-    def test_dead_lock_is_taken_over_and_dropped_on_exit(self):
-        dead = subprocess.Popen(["true"])
-        dead.wait()
-        (self.inputs / "respond.lock").write_text(str(dead.pid))
-
-        self.assertEqual(self.main(FakeClaude(self.inputs)), 0)
-
-        self.assertFalse((self.inputs / "respond.lock").exists())
-
     def test_live_foreign_claim_is_not_taken(self):
         number = self.ask()
         rounds.claim_round(self.inputs, number, "терминальная сессия")
-        claude = FakeClaude(self.inputs)
+        claude = FakeClaude()
 
         self.assertIsNone(self.once(claude))
 
         self.assertEqual(claude.calls, [])
         self.assertEqual(rounds.read_complete_json(rounds.rounds_dir(self.inputs) / f"{number}-claim.json")["by"], "терминальная сессия")
 
+    def test_own_claim_left_by_killed_responder_is_released_on_start(self):
+        number = self.ask()
+        rounds.claim_round(self.inputs, number, respond.RESPONDER)
+        claude = FakeClaude()
+
+        self.assertEqual(self.main(claude), 0)
+
+        self.assertEqual(len(claude.calls), 1)
+        self.assertIsNotNone(rounds.read_complete_json(rounds.rounds_dir(self.inputs) / f"{number}-response.json"))
+
     def test_allowed_tools_and_plugin_dir_are_passed_with_tools_last(self):
         self.ask()
         self.options.allowed_tools, self.options.plugin_dir = "Bash(sayso *) Edit", "/plugins/sayso"
-        claude = FakeClaude(self.inputs)
+        claude = FakeClaude()
 
         self.once(claude)
 
@@ -178,6 +235,154 @@ class RespondTest(unittest.TestCase):
         self.assertEqual(command[-2:], ["--allowedTools", "Bash(sayso *) Edit"])
         self.assertEqual(command[command.index("--plugin-dir") + 1], "/plugins/sayso")
         self.assertEqual(command[command.index("--permission-mode") + 1], "acceptEdits")
+
+    def test_packs_take_turns_one_round_each_with_one_claude_at_a_time(self):
+        other = self.pack("other")
+        for inputs in (self.inputs, self.inputs, other, other):
+            self.ask(inputs)
+        claude = FakeClaude(steps=1)
+        state, served = {}, []
+
+        for _ in range(12):
+            job = self.step(claude, state, respond.registry_packs(self.registry))
+            if job and (not served or served[-1] != (job["name"], job["number"])):
+                served.append((job["name"], job["number"]))
+
+        self.assertEqual(served, [("pack", 1), ("other", 1), ("pack", 2), ("other", 2)])
+        self.assertEqual(claude.most, 1)
+        self.assertEqual(rounds.open_rounds(self.inputs) + rounds.open_rounds(other), [])
+
+    def test_running_round_does_not_block_step_and_stop_releases_it(self):
+        self.ask()
+        claude = FakeClaude(steps=100)
+        state = {}
+
+        first = self.step(claude, state)
+        second = self.step(claude, state)
+        with mock.patch.object(respond.os, "killpg", claude.killpg):
+            respond.stop(state)
+
+        self.assertIs(first, second)
+        self.assertEqual(len(claude.calls), 1)
+        self.assertEqual((claude.running, rounds.open_rounds(self.inputs)[0]["claim"]), (0, None))
+        self.assertEqual([pid for pid, _ in claude.signals], [first["process"].pid] * 2)
+
+    def test_events_are_printed_with_pack_name(self):
+        self.ask()
+        claude = FakeClaude()
+        state = {}
+
+        self.step(claude, state)
+        started = self.output
+        self.step(claude, state)
+
+        self.assertEqual(started.strip(), "pack: раунд 1: отвечаю…")
+        self.assertRegex(self.output, r"^pack: раунд 1: ответ готов за \d+с")
+
+    def test_pack_switched_off_in_pack_yaml_is_skipped(self):
+        (self.inputs / "pack.yaml").write_text(yaml.safe_dump({**self.saved(), "respond": False}))
+        self.ask()
+        claude = FakeClaude()
+
+        self.assertIsNone(self.step(claude))
+
+        self.assertEqual(claude.calls, [])
+        self.assertIsNone(rounds.open_rounds(self.inputs)[0]["claim"])
+
+    def test_live_lock_next_to_registry_blocks_second_responder(self):
+        parent = os.getppid()
+        lock = self.registry.parent / "respond.lock"
+        lock.write_text(str(parent))
+        self.ask()
+        claude = FakeClaude()
+
+        self.assertEqual(self.main(claude, "--inputs", str(self.inputs)), 1)
+
+        self.assertEqual(claude.calls, [])
+        self.assertIn(f"pid {parent}", self.output)
+        self.assertEqual(lock.read_text(), str(parent))
+        self.assertFalse((self.inputs / "respond.lock").exists())
+
+    def test_dead_lock_is_taken_over_and_dropped_on_exit(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        lock = self.registry.parent / "respond.lock"
+        lock.write_text(str(dead.pid))
+
+        self.assertEqual(self.main(FakeClaude()), 0)
+
+        self.assertFalse(lock.exists())
+
+    def test_flags_are_saved_to_respond_json_and_used_next_time(self):
+        self.ask()
+        self.main(FakeClaude(), "--allowed-tools", "Bash(sayso *)", "--timeout", "120")
+        self.ask()
+        claude = FakeClaude()
+
+        self.main(claude, "--plugin-dir", "/plugins/sayso")
+
+        saved = json.loads((self.registry.parent / "respond.json").read_text())
+        self.assertEqual(saved, {"permission_mode": "acceptEdits", "allowed_tools": "Bash(sayso *)", "plugin_dir": "/plugins/sayso", "timeout": 120})
+        command = claude.calls[0][0]
+        self.assertEqual(command[-2:], ["--allowedTools", "Bash(sayso *)"])
+        self.assertEqual(command[command.index("--plugin-dir") + 1], "/plugins/sayso")
+
+
+class ServeRespondTest(unittest.TestCase):
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        self.registry = self.root / "home" / "packs.json"
+        self.inputs = self.root / "pack"
+        self.inputs.mkdir()
+        (self.inputs / "respond.yaml").write_text(yaml.safe_dump({"repo": str(self.root)}))
+        serve.register(self.registry, self.inputs)
+        self.options = respond.argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60)
+
+    def test_watch_step_runs_responder_after_rebuilds(self):
+        rounds.create_round(self.inputs, [{"id": "C-1"}], "abc", kind="question")
+        claude, state = FakeClaude(), {}
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            serve.watch_step(self.registry, {}, (self.options, state), popen=claude)
+            serve.watch_step(self.registry, {}, (self.options, state), popen=claude)
+
+        self.assertEqual(len(claude.calls), 1)
+        self.assertIn("pack: раунд 1: ответ готов", out.getvalue())
+        self.assertEqual(rounds.open_rounds(self.inputs), [])
+
+    def test_watch_step_without_respond_does_not_start_claude(self):
+        rounds.create_round(self.inputs, [{"id": "C-1"}], "abc", kind="question")
+        claude = FakeClaude()
+
+        serve.watch_step(self.registry, {}, popen=claude)
+
+        self.assertEqual(claude.calls, [])
+
+    def test_serve_respond_refuses_while_responder_lock_is_live(self):
+        (self.inputs / "page.html").write_text("<html></html>")
+        (self.registry.parent / "respond.lock").write_text(str(os.getppid()))
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = serve.main(["--inputs", str(self.inputs), "--watch", "--respond", "--port", "1", "--registry", str(self.registry)])
+
+        self.assertEqual(code, 1)
+        self.assertIn("уже работает", out.getvalue())
+
+    def test_respond_without_watch_is_refused(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = serve.main(["--inputs", str(self.inputs), "--respond", "--registry", str(self.registry)])
+
+        self.assertEqual(code, 1)
+        self.assertIn("--watch", out.getvalue())
+
+    def test_pack_summary_shows_responder_state(self):
+        (self.inputs / "respond.yaml").write_text(yaml.safe_dump({"repo": str(self.root), "session": "0123456789abcdef"}))
+        rounds.write_json(self.inputs / serve.RESPOND_FAILURE, {"round": 3, "at": "", "error": "x"})
+
+        summary = serve.pack_summary("pack", self.inputs, True)["respond"]
+
+        self.assertEqual(summary, {"running": True, "off": False, "session": "01234567", "failed": 3})
 
 
 if __name__ == "__main__":

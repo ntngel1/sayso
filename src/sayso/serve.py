@@ -12,7 +12,7 @@ import urllib.request
 
 import yaml
 
-from sayso import approvals, rounds
+from sayso import approvals, respond, rounds
 
 MARKER_HEADER = "X-Review-Pack"
 MAX_BODY = 2 * 1024 * 1024
@@ -51,7 +51,7 @@ def forget(registry, inputs):
     return name
 
 
-def pack_summary(name, inputs):
+def pack_summary(name, inputs, responding=False):
     inputs = Path(inputs)
     meta = rounds.read_complete_json(inputs / "pack.json") or {}
     verdicts = rounds.read_complete_json(inputs / "verdicts.json") or {}
@@ -84,7 +84,14 @@ def pack_summary(name, inputs):
         "answered": max(answered_at) if answered_at else None,
         "sent": max((request.get("created", "") for request in sent_at if request), default=None),
         "available": (inputs / "page.html").exists(),
+        "respond": responder_summary(inputs, responding),
     }
+
+
+def responder_summary(inputs, responding):
+    settings = respond.read_settings(inputs) if inputs.is_dir() else {}
+    return {"running": responding, "off": settings.get("respond") is False,
+            "session": (settings.get("session") or "")[:8], "failed": respond.failed_round(inputs)}
 
 
 def chosen_after(verdict, round_number):
@@ -202,7 +209,8 @@ def make_handler(registry, port, extra_hosts=()):
             if name is None:
                 if rest == "/api/packs":
                     packs = load_registry(registry)
-                    self.send_json(200, [pack_summary(key, pack["inputs"]) for key, pack in packs.items()])
+                    responding = bool(respond.lock_holder(registry))
+                    self.send_json(200, [pack_summary(key, pack["inputs"], responding) for key, pack in packs.items()])
                 elif rest in ("/", "/index.html"):
                     self.send_body(200, PACKS_PAGE.read_bytes(), "text/html; charset=utf-8")
                 else:
@@ -315,13 +323,25 @@ def watch_once(registry, seen, run=subprocess.run):
         seen[name] = state
 
 
-def watch(registry):
+def watch_step(registry, seen, responder=None, run=subprocess.run, popen=subprocess.Popen):
+    """Оборот сторожа: пересборки, затем шаг ответчика. Ответчик claude не ждёт, поэтому долгий раунд не задерживает пересборки."""
+    try:
+        watch_once(registry, seen, run)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        print(f"Наблюдение за пакетами: {error}", flush=True)
+    if responder is None:
+        return
+    options, state = responder
+    try:
+        respond.step(respond.registry_packs(registry), options, state, popen)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        print(f"Ответчик: {error}", flush=True)
+
+
+def watch(registry, responder=None):
     seen = {}
     while True:
-        try:
-            watch_once(registry, seen)
-        except (OSError, ValueError, yaml.YAMLError) as error:
-            print(f"Наблюдение за пакетами: {error}", flush=True)
+        watch_step(registry, seen, responder)
         time.sleep(WATCH_SECONDS)
 
 
@@ -349,8 +369,13 @@ def main(argv=None, prog=None):
     parser.add_argument("--allow-host", action="append", default=[], help="ещё один допустимый Host (host или host:port), например адрес Mac в сети телефона; можно несколько раз")
     parser.add_argument("--forget", action="store_true", help="убрать пакет из списка проверок")
     parser.add_argument("--watch", action="store_true", help="каждые 5 с пересобирать пакеты с pack.yaml, когда меняются спека, журнал, мутации, судья или HEAD")
+    parser.add_argument("--respond", action="store_true", help="с --watch: ответчик в том же процессе разбирает раунды всех пакетов, по одному на машину (см. sayso respond)")
+    respond.add_options(parser)
     parser.add_argument("--registry", default=str(DEFAULT_REGISTRY), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.respond and not args.watch:
+        print("--respond работает только вместе с --watch")
+        return 1
     if args.forget:
         name = forget(args.registry, args.inputs)
         print(f"Проверка {name} убрана из списка" if name else "Такой проверки в списке нет")
@@ -363,8 +388,21 @@ def main(argv=None, prog=None):
     if server_alive(args.port):
         print(f"Сервер уже работает, проверка добавлена: {url}")
         if args.watch:
-            print("--watch действует только в процессе, который запустил сервер")
+            print("--watch и --respond действуют только в процессе, который запустил сервер")
         return 0
+    if args.respond:
+        holder = respond.take_lock(args.registry)
+        if holder:
+            print(respond.busy_message(args.registry, holder))
+            return 1
+    try:
+        return run_server(args, name, url)
+    finally:
+        if args.respond:
+            respond.drop_lock(args.registry)
+
+
+def run_server(args, name, url):
     try:
         hosts = extra_hosts(args.host, args.allow_host, args.port)
         server = ThreadingHTTPServer((args.host, args.port), make_handler(args.registry, args.port, hosts))
@@ -374,13 +412,22 @@ def main(argv=None, prog=None):
     print(f"Проверка: {url}\nВсе проверки: http://127.0.0.1:{args.port}/", flush=True)
     for host in hosts:
         print(f"С другого устройства: http://{host}/p/{name}/", flush=True)
+    state = {}
+    responder = None
+    if args.respond:
+        responder = respond.resolve_options(args, args.registry), state
+        respond.release_own_claims(respond.registry_packs(args.registry))
     if args.watch:
-        threading.Thread(target=watch, args=(args.registry,), daemon=True).start()
+        threading.Thread(target=watch, args=(args.registry, responder), daemon=True).start()
         print("Пакеты с pack.yaml пересобираются при изменении спеки, журнала, мутаций и HEAD", flush=True)
+    if responder:
+        print("Ответчик разбирает раунды всех пакетов, кроме тех, где в pack.yaml respond: false", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        respond.stop(state)
     return 0
 
 
