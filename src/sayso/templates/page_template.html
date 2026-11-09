@@ -443,7 +443,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(DATA.storageKey + ':' + k, JSON.stringify(v)); } catch (e) {} }
 };
 const verdicts = {};
-const server = { rounds: [], saveTimer: null, pack: null, others: 0, build: null };
+const server = { rounds: [], saveTimer: null, pack: null, others: 0, build: null, respond: null };
 const api = (method, path, body) => fetch(path, { method, headers: { 'X-Review-Pack': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
 const pushVerdicts = () => api('PUT', 'api/verdicts', verdicts).then(response => response.json()).then(async data => {
   const sent = Object.entries(data?.questions || {});
@@ -1133,19 +1133,24 @@ function alertBar(text) {
   if (bar) bar.insertAdjacentHTML('beforeend', `<span class="send-error">${esc(text)}</span>`);
 }
 
-const buildKey = build => JSON.stringify(build && [build.behind, build.error, build.head]);
+const buildKey = (build, respond) => JSON.stringify([build && [build.behind, build.error, build.head], respond && [respond.round, respond.error]]);
+function respondHtml() {
+  const r = server.respond;
+  return r ? `<span class="send-error" title="удали respond-failure.json, чтобы ответчик взял раунд снова">Ответчик упал на раунде ${esc(String(r.round))}: ${esc(r.error || '')}</span>` : '';
+}
 function buildHtml() {
   const b = server.build;
-  if (!b || (!b.behind && !b.error)) return '';
+  if (!b || (!b.behind && !b.error)) return respondHtml();
   const where = `пакет собран на ${esc(b.built.slice(0, 9))}, в ветке ${esc(b.head.slice(0, 9))}`;
   const text = b.error ? `Пересборка упала: ${esc(b.error)}` : `Пакет отстал от ветки: ${where}`;
-  return `<span class="send-error build-stale" title="${b.error ? where : 'sayso rebuild или serve --watch'}">${text}</span>`;
+  return `${respondHtml()}<span class="send-error build-stale" title="${b.error ? where : 'sayso rebuild или serve --watch'}">${text}</span>`;
 }
 async function syncBuild() {
   try {
     const state = await (await api('GET', 'api/state')).json();
-    const changed = buildKey(state.build) !== buildKey(server.build);
+    const changed = buildKey(state.build, state.respond) !== buildKey(server.build, server.respond);
     server.build = state.build || null;
+    server.respond = state.respond || null;
     return changed;
   } catch (err) { return false; }
 }
@@ -1171,6 +1176,7 @@ async function connect() {
   demoteStale();
   server.pack = state.pack || null;
   server.build = state.build || null;
+  server.respond = state.respond || null;
   await syncOthers();
   regroup();
   const kept = carry.state && restore(carry.state);

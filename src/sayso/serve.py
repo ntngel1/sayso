@@ -20,6 +20,7 @@ DEFAULT_REGISTRY = Path(os.environ.get("REVIEW_PACK_HOME", Path.home() / ".revie
 PACKS_PAGE = Path(__file__).parent / "templates" / "packs_template.html"
 WATCH_SECONDS = 5
 REBUILD_FAILURE = "rebuild-failure.json"
+RESPOND_FAILURE = "respond-failure.json"
 
 
 def load_registry(registry):
@@ -218,7 +219,7 @@ def make_handler(registry, port, extra_hosts=()):
             elif rest == "/api/state":
                 verdicts = rounds.read_complete_json(inputs / "verdicts.json") or {}
                 self.send_json(200, {"reviewPack": True, "pack": name, "verdicts": verdicts, "rounds": rounds.load_rounds(inputs),
-                                     "build": build_status(inputs)})
+                                     "build": build_status(inputs), "respond": rounds.read_complete_json(inputs / RESPOND_FAILURE)})
             else:
                 self.send_json(404, {"error": "не найдено"})
 

@@ -7,6 +7,7 @@ COMMANDS = {
     "page": ("sayso.page", "сборка страницы проверки"),
     "serve": ("sayso.serve", "общий локальный сервер проверок"),
     "rounds": ("sayso.rounds", "пачки замечаний: ожидание, захват, проверка ответа"),
+    "respond": ("sayso.respond", "фоновый ответчик: продолжает сохранённую сессию Claude Code на каждый раунд"),
     "mutations": ("sayso.mutations", "мутационная проверка правил тестами"),
     "mutations-plan": ("sayso.mutations_plan", "план мутаций из журнала исполнителя"),
     "triage": ("sayso.triage", "класс выжившей мутации: equivalent, diagnostic, runner или real"),
