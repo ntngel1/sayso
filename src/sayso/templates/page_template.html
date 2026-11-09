@@ -1531,7 +1531,15 @@ const fullTextHtml = (e, quiet = false) => `${slotVariant(e) ? `${slotsHtml(e)}<
   ${paragraphsHtml(e, quiet)}${scenarioFactsHtml(e, 'c-desc', richText)}`;
 const opsHtml = ops => ops.map(([kind, text]) => kind === '=' ? `<span class="d-same">${esc(text)}</span>` : kind === '-' ? `<del>${esc(text)}</del>` : `<ins>${esc(text)}</ins>`).join(' ');
 function editHtml(e) {
-  return fieldsDiffHtml('Что изменилось', sourceOf(e).signed_edit.fields);
+  const c = sourceOf(e), edit = c.signed_edit;
+  const fields = [...(edit.summary ? [{ label: 'Кратко', ops: edit.summary.ops }] : []), ...edit.fields];
+  return `${amendmentNoteHtml(c)}${fieldsDiffHtml(`Что изменилось с подписи${c.resign_at ? ` ${esc(dayMonth(c.resign_at))}` : ''}`, fields)}`;
+}
+function amendmentNoteHtml(c) {
+  if (!c.after_amendment) return '';
+  const a = (SCOPE?.amendments || []).find(x => x.id === c.after_amendment), removed = a?.removes_non_goals || [];
+  const why = a ? ` (снятие ${removed.length > 1 ? 'пунктов' : 'пункта'} ${esc(removed.join(', '))} из рамок: ${esc(a.what)})` : '';
+  return `<p class="c-desc">Текст переписан после поправки <button type="button" class="linkish mono" data-phase="scope">${esc(c.after_amendment)}</button>${why}</p>`;
 }
 const fieldsDiffHtml = (head, fields) => `<div class="c-desc edit"><b>${head}</b><div class="gwt edit-grid">${fields.map(f => `<span class="gwt-lbl">${esc(f.label)}</span><span>${f.ops ? opsHtml(f.ops) : '<span class="d-none">без изменений</span>'}</span>`).join('')}</div></div>`;
 function replacedHtml(e) {
@@ -1542,8 +1550,8 @@ function replacedHtml(e) {
 }
 function signedTextHtml(e) {
   const edit = sourceOf(e).signed_edit;
-  if (!edit) return '';
-  return `<details class="gwt-more"><summary>было</summary><div class="gwt edit-grid c-desc">${edit.fields.filter(f => f.signed).map(f => `<span class="gwt-lbl">${esc(f.label)}</span><span>${esc(f.signed)}</span>`).join('')}</div></details>`;
+  if (!edit) return amendmentNoteHtml(sourceOf(e));
+  return `${editHtml(e)}<details class="gwt-more"><summary>было</summary><div class="gwt edit-grid c-desc">${edit.fields.filter(f => f.signed).map(f => `<span class="gwt-lbl">${esc(f.label)}</span><span>${esc(f.signed)}</span>`).join('')}</div></details>`;
 }
 function causePaneHtml(d) {
   const scenarios = (d.claims || []).map(id => entryById[id]).filter(Boolean);
@@ -1605,7 +1613,7 @@ function fixedRowHtml(m) {
     : `<p class="c-desc fx-diff">${diffOpsHtml(wordDiff(asked.text || '', m.text))}</p>`;
   return `<div class="g-row"><input type="checkbox" data-fixed-check="${esc(m.id)}" ${fixedUnchecked.has(m.id) ? '' : 'checked'} aria-label="${esc(m.id)}">
     <div class="g-text"><span class="mono">${esc(m.id)}</span><span class="g-sum">${richText(sourceOf(m).summary || titleOf(m))}</span>
-      <span class="g-title">Ты: ${esc(you)}</span><span class="g-title">Агент: ${answerText(answer.text)}</span>${diff}</div>
+      <span class="g-title">Ты: ${esc(you)}</span><span class="g-title">Агент: ${answerText(answer.text)}</span>${amendmentNoteHtml(sourceOf(m))}${diff}</div>
     <span class="g-state"></span><button type="button" class="linkish" data-unfix="${esc(m.id)}">открыть отдельно</button></div>`;
 }
 function fixedDetail(e) {

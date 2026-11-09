@@ -25,9 +25,10 @@ VERIFY_KINDS = {
     "weakening": ("тесты ослаблены", [("ok", "Верно — ослабление оправдано"), ("bad", "Ошибка"), ("ask", "Вопрос")]),
 }
 TRIAGE_FIELDS = ("status", "class", "why")
-HISTORY_DEPTH = 30
+HISTORY_DEPTH = 200
 PACK_ARGS = "pack.yaml"
 ITEM_ID = re.compile(r"\b[SDA]-\d+-R?\d+\b")
+AMENDMENT_ID = re.compile(r"\bAM-\d+-\d+\b")
 KIND_MARKS = {"changed": "меняет текущее", "guard": "не ломаем"}
 ASSUMPTION_WORDS = {"confirmed": "подтверждено", "contradicted": "опровергнуто", "unverified": "не проверено"}
 JUDGE_VERDICTS = ("protects", "does_not_protect", "unsure")
@@ -42,20 +43,57 @@ def signed_text(entry):
     return f"{text}; предварительно, вопрос продукту: {approvals.flat(entry.get('question'))}" if entry.get("provisional") else text
 
 
-def signed_version(root, spec_dir, kind, item_id, signed_hash):
-    """Текст пункта, который владелец подписал: последняя версия файла спеки в истории git, где хэш пункта
-    совпадает с хэшем подписи. None — спека вне репозитория или такой версии нет."""
+def spec_items(git, sha, path, parsed):
+    shown = git("show", f"{sha}:{path}")
+    text = shown.stdout if shown.returncode == 0 else ""
+    if text not in parsed:
+        try:
+            loaded = yaml.safe_load(text) or []
+        except yaml.YAMLError:
+            loaded = []
+        parsed[text] = {item.get("id"): item for item in loaded if isinstance(item, dict)}
+    return parsed[text]
+
+
+def signed_versions(root, spec_dir, wanted):
+    """Подписанные версии пунктов из истории git каталога спеки. `wanted` — {id: (вид, хэш подписи)} → {id: {"item": пункт
+    в последней версии с этим хэшем, "changes": темы коммитов, менявших пункт после неё, от новых к старым}}.
+    Один `git show` на файл коммита, одинаковое содержимое разбирается один раз; спека вне репозитория — пусто."""
     try:
-        path = (Path(spec_dir).resolve() / approvals.DRAFT_FILES[kind]).relative_to(Path(root).resolve())
+        base = Path(spec_dir).resolve().relative_to(Path(root).resolve())
     except ValueError:
-        return None
+        return {}
     git = lambda *args: subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
-    for sha in git("log", f"-n{HISTORY_DEPTH}", "--format=%H", "--", str(path)).stdout.split():
-        shown = git("show", f"{sha}:{path}")
-        old = next((item for item in (yaml.safe_load(shown.stdout) or [] if shown.returncode == 0 else []) if item.get("id") == item_id), None)
-        if old and approvals.item_hash(kind, old) == signed_hash:
-            return {key: draft_pack.field_text(old, key) for key, _ in draft_pack.EDIT_FIELDS[kind]}
-    return None
+    kinds = {kind for kind, _ in wanted.values()}
+    parsed, found, newer, changes = {}, {}, {}, {item_id: [] for item_id in wanted}
+    for line in git("log", f"-n{HISTORY_DEPTH}", "--format=%H %s", "--", str(base)).stdout.splitlines():
+        sha, _, subject = line.partition(" ")
+        items = {item_id: item for kind in kinds for item_id, item in spec_items(git, sha, base / approvals.DRAFT_FILES[kind], parsed).items()}
+        for item_id, (kind, signed_hash) in wanted.items():
+            if item_id in found:
+                continue
+            current = approvals.item_hash(kind, items[item_id]) if item_id in items else None
+            if item_id in newer and newer[item_id][0] != current:
+                changes[item_id].append(newer[item_id][1])
+            if current == signed_hash:
+                found[item_id] = {"item": items[item_id], "changes": changes[item_id]}
+            newer[item_id] = (current, subject)
+        if len(found) == len(wanted):
+            break
+    return found
+
+
+def resign_edit(kind, old, current):
+    """Правка с подписи: пословный дифф полей подписи и, если менялось, краткого описания."""
+    edit = draft_pack.edit_summary(kind, {key: draft_pack.field_text(old, key) for key, _ in draft_pack.EDIT_FIELDS[kind]}, current)
+    before, after = approvals.flat(old.get("summary")), approvals.flat(current.get("summary"))
+    return {**edit, "summary": {"signed": before, "ops": draft_pack.word_ops(before, after)}} if before != after else edit
+
+
+def amendment_after(item, changes, known):
+    """Поправка рамок, после которой пункт переписан: поле `amendments` пункта главнее AM-id в темах коммитов правки."""
+    mentioned = [*(item.get("amendments") or []), *(found for subject in changes for found in AMENDMENT_ID.findall(subject))]
+    return next((amendment for amendment in mentioned if amendment in known), None)
 
 
 def related_ids(spec, claims):
@@ -438,19 +476,29 @@ def product_items(spec, signed, records):
 
 def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, experiment=None, history=None, verify=None, mutations=None, extra_prefixes=(),
             weakened=None, judged=None):
-    """`history(kind, id, hash)` — подписанный текст пункта из истории спеки для карточки переподписи."""
+    """`history({id: (вид, хэш)})` — подписанные версии пунктов из истории спеки для карточек переподписи (`signed_versions`)."""
     files = draft_pack.convert(spec, head)
     flow_by_scenario = {claim["id"]: claim["flow"] for claim in files["claims.json"]["items"]}
     spec_order = {item["id"]: number for number, item in enumerate([*spec["decision"], *spec["scenario"], *spec["assumption"]])}
     raw = {item["id"]: item for kind in DRAFT_KINDS for item in spec[kind]}
-    for name, kind in zip(("claims.json", "decisions.json", "assumptions.json"), DRAFT_KINDS):
+    known = {amendment.get("id") for amendment in spec["change"].get("amendments") or [] if isinstance(amendment, dict)}
+    for name in ("claims.json", "decisions.json", "assumptions.json"):
         files[name]["items"] = [mark_spec(item, signed.get(item["id"])) for item in files[name]["items"]]
+    resign = {item["id"]: (kind, signed[item["id"]]["hash"]) for name, kind in zip(("claims.json", "decisions.json", "assumptions.json"), DRAFT_KINDS)
+              for item in files[name]["items"] if item["section"] == "resign"}
+    versions = history(resign) if history and resign else {}
+    for name, kind in zip(("claims.json", "decisions.json", "assumptions.json"), DRAFT_KINDS):
         for item in files[name]["items"]:
             if kind == "scenario" and item["section"] == "forks" and (item.get("risk") in ("medium", "low") or raw[item["id"]].get("kind") == "guard"):
                 item["group"] = True
-            text = history(kind, item["id"], signed[item["id"]]["hash"]) if history and item["section"] == "resign" else None
-            if text:
-                item["signed_edit"] = draft_pack.edit_summary(kind, text, raw[item["id"]])
+            if item["section"] != "resign":
+                continue
+            version = versions.get(item["id"])
+            if version:
+                item["signed_edit"] = resign_edit(kind, version["item"], raw[item["id"]])
+            amendment = amendment_after(raw[item["id"]], version["changes"] if version else [], known)
+            if amendment:
+                item["after_amendment"] = amendment
     tests = pin_items(spec, journal, locate, flow_by_scenario, pinned, signed, mutations, extra_prefixes, judged)
     if lock and lock["tests_locked"]:
         tests = [{**item, "queue": False, "locked": True} if not item.get("readonly") else item for item in tests]
@@ -572,7 +620,7 @@ def main(argv=None, prog=None):
     files, unknown = convert(spec, pin_pack.load_journal(args.journal),
                              lambda test: locate_test(adapter, root, extras, test), head, signed, pinned, lock,
                              load_slots(args.slots) if args.slots else None, experiment,
-                             lambda kind, item_id, signed_hash: signed_version(root, spec_dir, kind, item_id, signed_hash),
+                             lambda wanted: signed_versions(root, spec_dir, wanted),
                              verify_items(args.verify, spec) if args.verify and (Path(args.verify) / "compare.yaml").exists() else None,
                              mutation_items(args.mutations) if args.mutations else None, tuple(extras),
                              weakening_items(args.weakening) if args.weakening else None, judge_items(args.judge) if args.judge else None)

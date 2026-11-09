@@ -1232,21 +1232,53 @@ class ResignDiffTests(TaskFixture):
     def scenario(self, scenario_id):
         return next(item for item in approvals.load_draft(self.spec)["scenario"] if item["id"] == scenario_id)
 
-    def resign_after(self, old, new):
+    def resign_after(self, old, new, message="edit S-1-1"):
         signed_hash = approvals.item_hash("scenario", self.scenario("S-1-1"))
         self.sign([self.signature("S-1-1", verdict="approved")])
         scenarios = self.spec / "scenarios.yaml"
         scenarios.write_text(scenarios.read_text().replace(old, new))
-        self.git("commit", "-qam", "edit S-1-1")
+        self.git("commit", "-qam", message)
         return signed_hash
 
-    def test_signed_text_is_found_in_history_by_signature_hash(self):
-        signed_hash = self.resign_after("then: ответ 200", "then: ответ 200 и письмо")
+    def amend(self):
+        self.write("spec/changes/KO-1/change.yaml", "task: KO-1\ngoal: Админ возвращает продажу\nrepos: [online]\nnon_goals: [Письма]\n"
+                   "amendments: [{id: AM-1-1, at: 2026-11-08, what: письма делаем, removes_non_goals: [0], round: 3},\n"
+                   "  {id: AM-1-2, at: 2026-11-08, what: и отчёты, removes_non_goals: [0], round: 4}]\n")
+        self.git("commit", "-qam", "Record AM-1-1")
 
-        text = task_pack.signed_version(self.root, self.spec, "scenario", "S-1-1", signed_hash)
+    def test_signed_version_is_found_in_history_with_commits_that_changed_it(self):
+        signed_hash = self.resign_after("then: ответ 200", "then: ответ 200 и письмо", "Add the letter to S-1-1")
+        self.git("commit", "-q", "--allow-empty", "-m", "unrelated")
 
-        self.assertEqual((text["then"], text["title"]), ("ответ 200", "Админ возвращает продажу"))
-        self.assertIsNone(task_pack.signed_version(self.root, self.spec, "scenario", "S-1-1", "000000000000"))
+        versions = task_pack.signed_versions(self.root, self.spec, {"S-1-1": ("scenario", signed_hash), "S-1-2": ("scenario", "000000000000")})
+
+        self.assertEqual(list(versions), ["S-1-1"])
+        self.assertEqual((versions["S-1-1"]["item"]["then"], versions["S-1-1"]["changes"]), ("ответ 200", ["Add the letter to S-1-1"]))
+
+    def test_resign_item_is_marked_by_amendment_named_in_commit_that_changed_it(self):
+        self.amend()
+        self.resign_after("then: ответ 200", "then: ответ 200 и письмо", "Rewrite S-1-1 after AM-9-9 and AM-1-1")
+
+        item = self.build_task()["S-1-1"]
+
+        self.assertEqual((item["after_amendment"], item["signed_edit"]["fields"][3]["ops"]), ("AM-1-1", [["=", "ответ 200"], ["+", "и письмо"]]))
+
+    def test_amendments_field_of_scenario_wins_over_commit_subject(self):
+        self.amend()
+        self.resign_after("then: ответ 200\n", "then: ответ 200 и письмо\n  amendments: [AM-1-2]\n", "Rewrite S-1-1 after AM-1-1")
+
+        self.assertEqual(self.build_task()["S-1-1"]["after_amendment"], "AM-1-2")
+
+    def test_changed_summary_gets_its_own_diff_beside_signed_fields(self):
+        scenarios = self.spec / "scenarios.yaml"
+        scenarios.write_text(scenarios.read_text().replace("  then: ответ 200\n", "  then: ответ 200\n  summary: Админ возвращает\n"))
+        self.git("commit", "-qam", "summary")
+        self.resign_after("then: ответ 200\n  summary: Админ возвращает", "then: ответ 200 OK\n  summary: Админ возвращает деньги")
+
+        edit = self.build_task()["S-1-1"]["signed_edit"]
+
+        self.assertEqual(edit["summary"], {"signed": "Админ возвращает", "ops": [["=", "Админ возвращает"], ["+", "деньги"]]})
+        self.assertNotIn("after_amendment", self.build_task()["S-1-1"])
 
     def test_small_edit_has_word_diff_and_big_rewrite_of_then_does_not(self):
         signed = {"title": "Возврат", "given": "продажа оплачена картой в кассе кинотеатра", "when": "админ вызывает возврат", "then": "ответ 200 продажа refunded"}
@@ -1304,6 +1336,25 @@ console.log(JSON.stringify([editHtml(e), verdictChoices(e)[0].title]));"""
         self.assertIn('<span class="d-none">без изменений</span>', html)
         self.assertEqual(first, "Подтверждаю правку")
 
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_resign_card_names_amendment_with_lifted_non_goal_and_diffs_summary(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const opsHtml")
+        source = template[start:template.index("function signedTextHtml", start)]
+        script = f"""const esc = s => String(s ?? ''), sourceOf = e => e.claim || {{}}, dayMonth = d => d.slice(8, 10) + '.' + d.slice(5, 7);
+const SCOPE = {{ amendments: [{{ id: "AM-1-1", what: "письма делаем", removes_non_goals: [4] }}] }};
+{source}
+const e = {{ claim: {{ resign_at: "2026-11-08T01:50", after_amendment: "AM-1-1",
+  signed_edit: {{ small: false, summary: {{ ops: [["=", "Админ"], ["+", "деньги"]] }}, fields: [{{ label: "Тогда", ops: null }}] }} }} }};
+console.log(JSON.stringify(editHtml(e)));"""
+
+        html = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertIn('Текст переписан после поправки <button type="button" class="linkish mono" data-phase="scope">AM-1-1</button>'
+                      ' (снятие пункта 4 из рамок: письма делаем)', html)
+        self.assertIn('<b>Что изменилось с подписи 08.11</b>', html)
+        self.assertIn('<span class="gwt-lbl">Кратко</span><span><span class="d-same">Админ</span> <ins>деньги</ins></span>', html)
 
 class CauseExcerptTests(TaskFixture):
 
