@@ -98,7 +98,15 @@ def responder_summary(inputs, responding):
     return {"running": responding, "off": settings.get("respond") is False,
             "session": (settings.get("session") or "")[:8],
             "failed": {"round": failure.get("round"), "error": failure.get("error")} if failure else None,
-            "claim": claim, "last": last_log_line(inputs)}
+            "claim": claim, "progress": claim_progress(inputs, claim), "last": last_log_line(inputs)}
+
+
+def claim_progress(inputs, claim):
+    """Что ответчик делает в захваченном раунде; файл от прежнего, брошенного раунда не показывается."""
+    progress = rounds.read_complete_json(inputs / respond.PROGRESS) or {}
+    if not claim or progress.get("round") != claim["round"]:
+        return None
+    return {key: progress.get(key) for key in ("steps", "last", "recent")}
 
 
 def last_log_line(inputs, limit=120):

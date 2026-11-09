@@ -762,6 +762,27 @@ console.log(JSON.stringify([threads, threads.map(taskThreadHtml)]));"""
         self.assertNotIn("data-task-reask", second)
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_waiting_discussion_lists_what_the_responder_is_doing_on_its_round(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const TASK = ")
+        source = template[start:template.index("function taskView", start)]
+        state = (Path(page.__file__).parent / "templates" / "page_state.js").read_text()
+        since = "2026-11-05T10:00:00Z"
+        script = f"""{state}
+const verdicts = {{ "task:1": {{ v: "ask", note: "Почему одна точка?", sent: 1, asked_at: "2026-11-05T10:00" }} }};
+const server = {{ rounds: [{{ round: 1, request: {{ kind: "question", items: [{{ id: "task:1" }}] }}, response: null }}],
+  respond: {{ running: true, claim: {{ round: 1, kind: "question", since: "{since}" }},
+    progress: {{ steps: 2, last: "читает A.scala", recent: ["ищет refund", "читает A.scala"] }} }} }};
+const esc = s => String(s ?? ''), richText = esc, ASTATUS = {{}}, actionsHtml = () => '';
+{source}
+console.log(JSON.stringify(taskThreadHtml(taskThreads()[0])));"""
+
+        html = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertRegex(html, r"Ответчик разбирает вопрос 1 · \d+ мин · читает A\.scala")
+        self.assertIn('<span class="o-sub">ищет refund<br>читает A.scala</span>', html)
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
     def test_open_action_on_a_fork_shows_its_choice_or_that_it_waits(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         cut = lambda start, stop: template[template.index(start):template.index(stop, template.index(start))]

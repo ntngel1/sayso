@@ -119,8 +119,11 @@ function responderState(respond, rounds, nowIso) {
   if (respond.running && claim) {
     const kind = (rounds || []).find(r => r.round === claim.round)?.request?.kind || claim.kind || 'batch';
     const minutes = Math.floor((Date.parse(nowIso) - Date.parse(claim.since)) / 60000);
-    return { state: 'busy', round: claim.round, cls: 'c-wait busy', title: respond.last || '',
-      text: `Ответчик разбирает ${ROUND_WORDS[kind] || 'раунд'} ${claim.round} · ${minutes >= 1 ? `${minutes} мин` : 'только что'}` };
+    const { steps = 0, last = null, recent = [] } = respond.progress || {};
+    const detail = last && last.length > 60 ? `${last.slice(0, 59)}…` : last;
+    return { state: 'busy', round: claim.round, cls: 'c-wait busy', title: recent.length ? recent.join('\n') : respond.last || '',
+      detail, recent, steps,
+      text: `Ответчик разбирает ${ROUND_WORDS[kind] || 'раунд'} ${claim.round} · ${minutes >= 1 ? `${minutes} мин` : 'только что'}${detail ? ` · ${detail}` : ''}` };
   }
   if (failed) return { state: 'failed', round: failed.round, cls: 'send-error', text: `Ответчик упал на раунде ${failed.round}: ${failed.error || ''}`,
     title: 'удали respond-failure.json, чтобы ответчик взял раунд снова' };

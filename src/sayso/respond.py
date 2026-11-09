@@ -1,5 +1,6 @@
 import argparse
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import signal
@@ -16,6 +17,8 @@ from sayso import rounds, serve, task_pack
 RESPONDER = "sayso respond"
 LOCK = "respond.lock"
 LOG = "respond.log"
+PROGRESS = "respond-progress.json"
+RECENT = 6
 SESSION_FILE = "respond.yaml"
 OPTIONS_FILE = "respond.json"
 DEFAULTS = {"permission_mode": "acceptEdits", "allowed_tools": "", "plugin_dir": "", "timeout": 3600}
@@ -63,7 +66,7 @@ def repo_of(inputs):
 
 def claude_command(inputs, number, options, session, fresh, repo):
     command = ["claude", "-p", task_prompt(inputs, number), "--session-id" if fresh else "--resume", session,
-               "--permission-mode", options.permission_mode]
+               "--permission-mode", options.permission_mode, "--output-format", "stream-json", "--verbose"]
     if not inputs.is_relative_to(repo):
         command += ["--add-dir", str(inputs)]
     if options.plugin_dir:
@@ -81,6 +84,73 @@ def write_log(inputs, number, text):
 
 def response_path(inputs, number):
     return rounds.rounds_dir(inputs) / f"{number}-response.json"
+
+
+def tool_action(name, data):
+    data = data if isinstance(data, dict) else {}
+    if name == "Read":
+        return f"читает {Path(str(data.get('file_path', ''))).name}"
+    if name in ("Edit", "Write", "MultiEdit"):
+        return f"правит {Path(str(data.get('file_path', ''))).name}"
+    if name in ("Grep", "Glob"):
+        return f"ищет {data.get('pattern', '')}"
+    if name == "Bash":
+        return f"запускает {' '.join(str(data.get('command', '')).split())[:70]}"
+    if name in ("Agent", "Task"):
+        return f"запустил помощника: {data.get('description', '')}"
+    if name == "Skill":
+        return f"скилл {data.get('skill', '')}"
+    return name
+
+
+def event_actions(event):
+    """Действия из сообщения ассистента stream-json: вызовы инструментов, а текст — одним «пишет…», если вызовов нет."""
+    content = (event.get("message") or {}).get("content") if event.get("type") == "assistant" else None
+    blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
+    tools = [tool_action(block.get("name", ""), block.get("input")) for block in blocks if block.get("type") == "tool_use"]
+    return tools or (["пишет…"] if any(block.get("type") == "text" for block in blocks) else [])
+
+
+def parse_events(text):
+    events = []
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
+def read_output(job, start=0):
+    """Читает вывод через pread: смещение файла общее с claude, и seek сдвинул бы место, куда он пишет."""
+    fd, chunks = job["output"].fileno(), []
+    while chunk := os.pread(fd, 1 << 20, start):
+        chunks.append(chunk)
+        start += len(chunk)
+    return b"".join(chunks)
+
+
+def follow(job):
+    """Дочитывает целые строки, дописанные claude с прошлой проверки, и обновляет respond-progress.json."""
+    data = read_output(job, job["read"])
+    end = data.rfind(b"\n") + 1
+    job["read"] += end
+    actions = []
+    for event in parse_events(data[:end].decode(errors="replace")):
+        if event.get("type") == "result":
+            job["result"] = event
+        actions += event_actions(event)
+    if actions:
+        job["steps"] += len(actions)
+        job["recent"] = (job["recent"] + actions)[-RECENT:]
+        rounds.write_json(job["inputs"] / PROGRESS, {"round": job["number"], "at": now_text(), "steps": job["steps"],
+                                                     "recent": job["recent"], "last": job["recent"][-1]})
+
+
+def drop_progress(inputs):
+    (inputs / PROGRESS).unlink(missing_ok=True)
 
 
 def failed_round(inputs):
@@ -128,7 +198,8 @@ def start(name, inputs, number, options, popen):
     job = {"name": name, "inputs": inputs, "number": number, "process": None, "error": None}
     print(f"{name}: раунд {number}: отвечаю…", flush=True)
     session = read_settings(inputs).get("session")
-    job.update(fresh=not session, session=session or str(uuid.uuid4()), started=time.monotonic())
+    job.update(fresh=not session, session=session or str(uuid.uuid4()), started=time.monotonic(), read=0, steps=0, recent=[], result=None)
+    drop_progress(inputs)
     try:
         repo = repo_of(inputs)
         command = claude_command(inputs, number, options, job["session"], job["fresh"], repo)
@@ -157,6 +228,7 @@ def finished(job, options):
     """Проверяет идущий раунд, не дожидаясь его: True, когда claude завершился или вышло время, и итог уже записан."""
     process, inputs, number = job["process"], job["inputs"], job["number"]
     code = process.poll()
+    follow(job)
     if code is None and time.monotonic() - job["started"] < options.timeout:
         return False
     error = None
@@ -164,13 +236,15 @@ def finished(job, options):
         kill_group(process)
         error = f"нет ответа за {options.timeout} с"
     else:
-        job["output"].seek(0)
-        text = job["output"].read()
-        write_log(inputs, number, f"код {code}\n{text}")
+        text = read_output(job).decode(errors="replace")
+        result = (job["result"] or {}).get("result")
+        write_log(inputs, number, f"код {code}\n{result if isinstance(result, str) else text}")
         if code != 0:
             tail = text.strip().splitlines()[-1:] or [""]
-            error = f"claude завершился с кодом {code}: {tail[0]}"
+            detail = result if (job["result"] or {}).get("is_error") and isinstance(result, str) else tail[0]
+            error = f"claude завершился с кодом {code}: {detail}"
     job["output"].close()
+    drop_progress(inputs)
     if job["fresh"] and (code is None or code == 0 or response_path(inputs, number).exists()):
         save_session(inputs, job["session"])
     if error is None and not response_path(inputs, number).exists():
@@ -226,6 +300,7 @@ def stop(state):
     if job:
         kill_group(job["process"])
         job["output"].close()
+        drop_progress(job["inputs"])
         rounds.release_round(job["inputs"], job["number"])
         write_log(job["inputs"], job["number"], "ответчик остановлен, захват снят")
 

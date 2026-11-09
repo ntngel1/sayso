@@ -881,11 +881,16 @@ function taskWaitText(sent) {
   if (['busy', 'failed'].includes(r?.state) && r.round === sent) return r.text;
   return r?.state === 'none' ? 'Ждёт ответчика — он не запущен' : 'отправлен, ждёт ответа…';
 }
+function taskWaitSteps(sent) {
+  const r = sent && responderState(server.respond, server.rounds, new Date().toISOString());
+  return r?.state === 'busy' && r.round === sent && r.recent.length
+    ? `<span class="o-sub">${r.recent.map(esc).join('<br>')}</span>` : '';
+}
 function taskThreadHtml(keys) {
   const root = keys[0], last = keys[keys.length - 1], topic = String(verdicts[root].note || '').replace(/\s+/g, ' ').trim();
   const tail = taskAnswer(last)
     ? `<div class="task-ask"><textarea data-task-followup="${esc(last)}" rows="1" placeholder="Продолжить"></textarea><button type="button" class="c-opt" data-task-reask="${esc(last)}">Продолжить</button></div>`
-    : `<div class="msg agent wait"><span class="who">Агент</span><span>${esc(taskWaitText(verdicts[last].sent))}</span></div>`;
+    : `<div class="msg agent wait"><span class="who">Агент</span><span>${esc(taskWaitText(verdicts[last].sent))}</span>${taskWaitSteps(verdicts[last].sent)}</div>`;
   return `<section class="p-card"><div class="p-head"><b>Обсуждение ${esc(taskNum(root))}</b><span class="p-status">${taskWhen(verdicts[last])}</span></div>
     <p class="c-desc">${esc(topic.length > 80 ? `${topic.slice(0, 79)}…` : topic)}</p>
     <div class="thread">${keys.map(taskMessagesHtml).join('')}</div>${tail}</section>`;

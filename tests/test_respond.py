@@ -19,8 +19,9 @@ from sayso import respond, rounds, serve
 class FakeClaude:
     """Подменяет subprocess.Popen: процесс завершается, когда его спросят `poll()` после `steps` проверок."""
 
-    def __init__(self, answer=True, code=0, steps=0):
+    def __init__(self, answer=True, code=0, steps=0, stream=()):
         self.answer, self.code, self.steps, self.calls, self.running, self.most = answer, code, steps, [], 0, 0
+        self.stream = list(stream)
         self.processes, self.signals = {}, []
 
     def __call__(self, command, **kwargs):
@@ -40,6 +41,7 @@ class FakeProcess:
 
     def __init__(self, claude, command, kwargs):
         self.claude, self.kwargs, self.left, self.returncode = claude, kwargs, claude.steps, None
+        self.stream = list(claude.stream)
         self.pid = 1000 + len(claude.calls)
         self.inputs = Path(command[2].split("пакета ")[1].split(":")[0])
         self.number = int(command[2].split("раунд ")[1].split()[0])
@@ -51,13 +53,19 @@ class FakeProcess:
             return self.returncode
         if self.left:
             self.left -= 1
+            self.write(self.stream.pop(0) if self.stream else "")
             return None
         if self.claude.answer:
             rounds.write_json(rounds.rounds_dir(self.inputs) / f"{self.number}-response.json", {"round": self.number, "items": []})
-        self.kwargs["stdout"].write("готово\n" if self.claude.code == 0 else "сломалось\n")
+        default = "готово\n" if self.claude.code == 0 else "сломалось\n"
+        self.write("".join(self.stream) if self.claude.stream else default)
         self.claude.running -= 1
         self.returncode = self.claude.code
         return self.returncode
+
+    def write(self, text):
+        self.kwargs["stdout"].write(text)
+        self.kwargs["stdout"].flush()
 
     def kill(self):
         if self.returncode is None:
@@ -68,6 +76,35 @@ class FakeProcess:
         if self.returncode is None:
             raise subprocess.TimeoutExpired("claude", timeout)
         return self.returncode
+
+
+def event(kind, *blocks, **fields):
+    return json.dumps({"type": kind, **({"message": {"content": list(blocks)}} if blocks else {}), **fields}, ensure_ascii=False) + "\n"
+
+
+def tool(name, **data):
+    return {"type": "tool_use", "name": name, "input": data}
+
+
+class StreamTest(unittest.TestCase):
+
+    def test_stream_events_become_readable_actions(self):
+        text = "".join([event("system", subtype="init"),
+                        event("assistant", {"type": "text", "text": "Смотрю тест"}, tool("Read", file_path="/repo/src/PartialRefundSpec.scala")),
+                        event("user", {"type": "tool_result", "content": "..."}),
+                        event("assistant", tool("Bash", command="sayso rounds check --inputs /very/long/path/to/pack --round 12 && git status --short --branch")),
+                        "не json\n",
+                        event("assistant", tool("Agent", description="разобрать сценарий"), tool("Edit", file_path="/repo/a/B.scala"),
+                              tool("Grep", pattern="refund"), tool("Skill", skill="review-pack"), tool("WebFetch", url="x")),
+                        event("assistant", {"type": "text", "text": "Готово, отвечаю"}),
+                        event("result", subtype="success", result="Ответ записан", is_error=False)])
+
+        actions = [action for item in respond.parse_events(text) for action in respond.event_actions(item)]
+
+        self.assertEqual(actions, ["читает PartialRefundSpec.scala",
+                                   "запускает sayso rounds check --inputs /very/long/path/to/pack --round 12 && git ",
+                                   "запустил помощника: разобрать сценарий", "правит B.scala", "ищет refund", "скилл review-pack",
+                                   "WebFetch", "пишет…"])
 
 
 class RespondTest(unittest.TestCase):
@@ -270,6 +307,50 @@ class RespondTest(unittest.TestCase):
         self.assertEqual((claude.running, rounds.open_rounds(self.inputs)[0]["claim"]), (0, None))
         self.assertEqual([pid for pid, _ in claude.signals], [first["process"].pid] * 2)
 
+    def test_command_asks_for_stream_json_before_variadic_flags(self):
+        self.ask()
+        claude = FakeClaude()
+
+        self.once(claude)
+
+        command = claude.calls[0][0]
+        self.assertEqual(command[command.index("--output-format"):][:3], ["--output-format", "stream-json", "--verbose"])
+        self.assertLess(command.index("--verbose"), command.index("--add-dir"))
+
+    def test_running_round_writes_progress_from_whole_lines_only(self):
+        number = self.ask()
+        bash = event("assistant", tool("Bash", command="sayso rounds check"))
+        claude = FakeClaude(steps=3, stream=[event("assistant", tool("Read", file_path="/repo/A.scala")), bash[:20], bash[20:]])
+        state, seen = {}, []
+
+        for _ in range(4):
+            self.step(claude, state)
+            seen.append(rounds.read_complete_json(self.inputs / respond.PROGRESS))
+
+        self.assertEqual([item and (item["round"], item["steps"], item["last"]) for item in seen],
+                         [None, (number, 1, "читает A.scala"), (number, 1, "читает A.scala"), (number, 2, "запускает sayso rounds check")])
+        self.assertEqual(seen[-1]["recent"], ["читает A.scala", "запускает sayso rounds check"])
+
+    def test_finished_stream_logs_result_text_and_drops_progress(self):
+        self.ask()
+        claude = FakeClaude(steps=1, stream=[event("assistant", tool("Read", file_path="/repo/A.scala")),
+                                             event("result", subtype="success", result="Ответил на вопрос 1", is_error=False)])
+
+        self.once(claude)
+
+        log = (self.inputs / "respond.log").read_text()
+        self.assertIn("код 0\nОтветил на вопрос 1", log)
+        self.assertNotIn('"type"', log)
+        self.assertFalse((self.inputs / respond.PROGRESS).exists())
+
+    def test_failed_stream_reports_error_result(self):
+        self.ask()
+        claude = FakeClaude(answer=False, code=1, stream=[event("result", subtype="error_during_execution", result="лимит исчерпан", is_error=True)])
+
+        self.assertEqual(self.main(claude, "--inputs", str(self.inputs)), 1)
+
+        self.assertEqual(json.loads((self.inputs / serve.RESPOND_FAILURE).read_text())["error"], "claude завершился с кодом 1: лимит исчерпан")
+
     def test_events_are_printed_with_pack_name(self):
         self.ask()
         claude = FakeClaude()
@@ -386,7 +467,19 @@ class ServeRespondTest(unittest.TestCase):
         summary = serve.pack_summary("pack", self.inputs, True)["respond"]
 
         self.assertEqual(summary, {"running": True, "off": False, "session": "01234567", "failed": {"round": 3, "error": "x"},
-                                   "claim": None, "last": None})
+                                   "claim": None, "progress": None, "last": None})
+
+    def test_pack_summary_shows_progress_of_claimed_round_only(self):
+        rounds.create_round(self.inputs, [{"id": "task:1"}], "abc", kind="question")
+        rounds.claim_round(self.inputs, 1, respond.RESPONDER)
+        progress = {"round": 1, "at": "", "steps": 3, "recent": ["читает A.scala", "пишет…"], "last": "пишет…"}
+        rounds.write_json(self.inputs / respond.PROGRESS, progress)
+        current = serve.pack_summary("pack", self.inputs, True)["respond"]["progress"]
+        rounds.write_json(self.inputs / respond.PROGRESS, {**progress, "round": 7})
+
+        stale = serve.pack_summary("pack", self.inputs, True)["respond"]["progress"]
+
+        self.assertEqual((current, stale), ({"steps": 3, "last": "пишет…", "recent": ["читает A.scala", "пишет…"]}, None))
 
     def pack_state(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), None)
