@@ -13,7 +13,7 @@ import unittest
 
 import yaml
 
-from sayso import config, mutations, page, rounds, serve, validate
+from sayso import approvals, config, mutations, page, rounds, serve, validate
 from sayso.adapters import scalatest as tests_index
 
 SPEC_TEXT = '''class BarSpec extends BaseSpec {
@@ -721,6 +721,20 @@ class ServeTests(unittest.TestCase):
         self.assertEqual((json.loads(noted[1]), pending, Path(out.getvalue().strip()).name), ({"round": 2}, 0, "2-request.json"))
         self.assertFalse((self.inputs / "rounds" / "2-response.json").exists())
         self.assertFalse(serve.only_confirmations(self.inputs, {"items": [], "confirmed": [{"id": "D-1", "choice": "opt1"}]}))
+        self.assertFalse(serve.only_confirmations(self.inputs, {"items": [], "confirmed": [{"id": "D-1", "choice": "opt0", "rewrites": ["c1"]}]}))
+
+    def test_fork_choice_in_a_batch_carries_scenarios_it_rewrites(self):
+        rounds.write_json(self.inputs / "decisions.json", {"head": "abc", "items": [
+            {"id": "D-1", "claims": ["S-10", "S-13", "S-14"], "options": [{"id": "a", "mark": "реализовано"}, {"id": "b", "rewrites": ["S-10", "S-13"]}, {"id": "c"}]}]})
+        batch = {"head": "abc", "items": [{"id": "D-1", "verdict": "bad", "choice": "opt2"}],
+                 "confirmed": [{"id": "D-1", "choice": "opt1"}, {"id": "S-10", "choice": "ok"}]}
+
+        self.call("POST", "/p/pr1/api/rounds", batch)
+        request = json.loads((self.inputs / "rounds" / "1-request.json").read_text())
+
+        self.assertEqual(request["items"][0]["rewrites"], ["S-10", "S-13", "S-14"])
+        self.assertEqual([item.get("rewrites") for item in request["confirmed"]], [["S-10", "S-13"], None])
+        self.assertEqual(approvals.choice_rewrites({"claims": ["S-10"], "options": [{"id": "a", "mark": "реализовано"}]}, "opt0"), [])
 
     def test_creates_round_and_refuses_second_until_answered(self):
         status, data, _ = self.call("POST", "/p/pr1/api/rounds", {"head": "abc", "items": [{"id": "c1"}]})

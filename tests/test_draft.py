@@ -211,6 +211,16 @@ class DraftPackTests(DraftFixture):
         self.assertEqual([option.get("mark") for option in decision["options"]], ["реализовано", None, None])
         self.assertEqual((decision["implemented"], decision["raised"], decision["cause"]), ("a", "implementation", "Refund.scala:142"))
 
+    def test_option_rewrites_are_passed_to_pack_and_do_not_change_hash(self):
+        before = self.items(self.convert(), "decisions.json")["D-1-1"]["hash"]
+        options = [DECISIONS[0]["options"][0], {**DECISIONS[0]["options"][1], "rewrites": ["S-1-1"]}, DECISIONS[0]["options"][2]]
+        self.write_draft([{**DECISIONS[0], "options": options}], ASSUMPTIONS)
+
+        decision = self.items(self.convert(), "decisions.json")["D-1-1"]
+
+        self.assertEqual([option.get("rewrites") for option in decision["options"]], [None, ["S-1-1"], None])
+        self.assertEqual(decision["hash"], before)
+
     def test_decision_context_is_passed_apart_from_question_and_does_not_change_hash(self):
         before = self.items(self.convert(), "decisions.json")["D-1-1"]["hash"]
         self.write_draft([{**DECISIONS[0], "context": "по D-1-0 касса\n уже отменила"}], ASSUMPTIONS)

@@ -142,9 +142,20 @@ def kept_choice(item, verdict):
     return signed.get("chosen") == (item.get("implemented") or item.get("recommendation"))
 
 
+def with_rewrite(item, packed):
+    rewrites = approvals.choice_rewrites(packed.get(item.get("id")) or {}, item.get("choice"))
+    return {**item, "rewrites": rewrites} if rewrites else item
+
+
+def with_rewrites(inputs, body):
+    """Выбор варианта развилки несёт `rewrites` — сценарии, которые агент перепишет под него, даже подтверждённые в этой пачке."""
+    packed = approvals.packed_items(inputs)
+    return {**body, **{key: [with_rewrite(item, packed) for item in body.get(key) or []] for key in ("items", "confirmed")}}
+
+
 def only_confirmations(inputs, body):
-    """Пачка без замечаний: каждое подтверждение — «верно» без заметки и без выбора не того, что сделано или рекомендовано.
-    Такую пачку агенту разбирать нечего."""
+    """Пачка без замечаний: каждое подтверждение — «верно» без заметки, без выбора не того, что сделано или рекомендовано,
+    и без сценариев, которые этот выбор переписывает. Такую пачку агенту разбирать нечего."""
     confirmed = body.get("confirmed") or []
     if body.get("items") or not confirmed:
         return False
@@ -152,7 +163,7 @@ def only_confirmations(inputs, body):
     packed = approvals.packed_items(inputs)
     for entry in confirmed:
         verdict = {"v": "ok", **verdicts.get(entry.get("id"), {}), **({"choice": entry["choice"]} if entry.get("choice") else {})}
-        if verdict["v"] != "ok" or (verdict.get("note") or "").strip() or verdict.get("choice") == "own":
+        if verdict["v"] != "ok" or (verdict.get("note") or "").strip() or verdict.get("choice") == "own" or entry.get("rewrites"):
             return False
         if not kept_choice(packed.get(entry.get("id"), {}), verdict):
             return False
@@ -292,7 +303,7 @@ def make_handler(registry, port, extra_hosts=()):
                 self.send_json(404, {"error": "не найдено"})
                 return
             try:
-                body = self.read_body() or {}
+                body = with_rewrites(inputs, self.read_body() or {})
                 number = rounds.create_round(inputs, body.get("items") or [], body.get("head", ""), body.get("confirmed") or [])
             except ValueError as error:
                 self.send_json(409, {"error": str(error)})

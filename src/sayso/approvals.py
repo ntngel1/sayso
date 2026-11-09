@@ -2,6 +2,7 @@ import argparse
 from datetime import datetime
 import hashlib
 from pathlib import Path
+import re
 import sys
 
 import yaml
@@ -249,6 +250,25 @@ def option_at(item, choice, options):
     if index >= len(options):
         raise ValueError(f"{item.get('id')}: варианта {choice} нет в черновике")
     return options[index].get("id")
+
+
+def rewritten_by(decision, option_id):
+    """Сценарии, которые переписывает выбор варианта: явные `rewrites`, иначе все `claims`, кроме реализованного варианта."""
+    option = next((option for option in decision.get("options") or [] if option.get("id") == option_id), None)
+    if option is None:
+        return []
+    if "rewrites" in option:
+        return list(option["rewrites"] or [])
+    implemented = option.get("mark") == "реализовано" or decision.get("implemented") == option_id
+    return [] if implemented else list(decision.get("claims") or [])
+
+
+def choice_rewrites(decision, choice):
+    index = re.fullmatch(r"opt(\d+)", choice or "")
+    options = decision.get("options") or []
+    if not index or int(index[1]) >= len(options):
+        return []
+    return rewritten_by(decision, options[int(index[1])].get("id"))
 
 
 def signature(kind, item, verdict, alternatives_of):

@@ -76,7 +76,7 @@ def option_item(option, recommendation, implemented=None):
     """Вариант на карточке: короткий текст, последствие отдельной строкой и пометка реализованного или рекомендованного."""
     marked, mark = (implemented, "реализовано") if implemented else (recommendation, "рекомендовано")
     return {"id": option.get("id"), "title": approvals.flat(option.get("text")), "consequence": approvals.flat(option.get("consequence")),
-            **({"mark": mark} if option.get("id") == marked else {})}
+            **({"mark": mark} if option.get("id") == marked else {}), **({"rewrites": list(option["rewrites"])} if option.get("rewrites") is not None else {})}
 
 
 def test_names(scenario):
@@ -214,6 +214,9 @@ def only_packed(claims, decisions, packed):
         for key in ("claims", "assumptions"):
             if key in item:
                 item[key] = [ref for ref in item[key] if ref in packed]
+        for option in item.get("options") or []:
+            if "rewrites" in option:
+                option["rewrites"] = [ref for ref in option["rewrites"] if ref in packed]
 
 
 def flows_of(scenarios, groups, default_repo):

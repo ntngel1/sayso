@@ -46,6 +46,19 @@ function branchOf(source, chosen) {
   return chosen === source.requires.option ? 'queued' : 'dropped';
 }
 
+function rewrittenBy(entry, optionId) {
+  const decision = entry?.decision || {};
+  const option = (decision.options || []).find(o => o.id === optionId);
+  if (!option) return [];
+  if (option.rewrites) return option.rewrites;
+  return option.mark === 'реализовано' || decision.implemented === optionId ? [] : decision.claims || [];
+}
+
+function choicePending(verdict, rounds) {
+  if (!verdict?.sent) return true;
+  return !(rounds || []).find(r => r.round === verdict.sent)?.response;
+}
+
 function itemState(item, verdict, rounds, context = {}) {
   const source = item.claim || item.decision || item.assumption || {};
   const v = verdict || {};
@@ -56,6 +69,7 @@ function itemState(item, verdict, rounds, context = {}) {
   const result = (status, reason, extra = {}) => ({ status, reason, queue: OPEN_STATUSES.includes(status) && (queued || !!answer), ...extra });
   if (queueState === 'dropped') return result('dropped', branch ? `выбран другой вариант ${stateShortId(source.requires.decision)}` : source.queue_reason || 'вне выбранной ветви');
   if (queueState === 'waits_decision') return result('waits_decision', source.queue_reason || `ждёт ${stateShortId(source.requires?.decision)}`);
+  if (context.held) return result('held', `меняется выбором ${context.held.option} в ${stateShortId(context.held.decision)}, подпись придержана`, { decision: context.held.decision });
   if (source.locked) return result('waits_decision', 'заблок.', { detail: source.pin_reason ? `заблок. · ${PIN_REASON(source.pin_reason)}` : '' });
   if (item.readonly && !context.rechoosing) return result('signed_readonly', source.docs ? 'документ' : source.section === 'retired' ? 'снят' : '✓', { detail: source.signed || '' });
   if (!v.v && source.retired) return result('unsigned', 'снимается — подтверди');
@@ -135,4 +149,4 @@ function responderState(respond, rounds, nowIso) {
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
 
-if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, OPEN_STATUSES, JUDGE_WORDS };
+if (typeof module !== 'undefined') module.exports = { itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, OPEN_STATUSES, JUDGE_WORDS };

@@ -140,6 +140,14 @@ class DraftCheckErrorsTests(DraftCheckFixture):
         self.assertIn("decisions.yaml:D-7-1: recommendation: варианта 'z' среди вариантов нет", errors)
         self.assertIn("decisions.yaml:D-7-1: implemented: варианта 'y' среди вариантов нет", errors)
 
+    def test_option_rewrites_of_missing_scenario_is_an_error(self):
+        options = [{**DECISIONS[0]["options"][0], "rewrites": ["S-7-1"]}, {**DECISIONS[0]["options"][1], "rewrites": ["S-7-9"]}]
+        self.write(decisions=edited(DECISIONS, "D-7-1", options=options))
+
+        errors = [error for error in self.check().errors if "rewrites" in error]
+
+        self.assertEqual(errors, ["decisions.yaml:D-7-1: rewrites варианта b: сценария S-7-9 нет в scenarios.yaml"])
+
     def test_supersedes_of_other_task_is_left_to_capability(self):
         self.write(decisions=edited(DECISIONS, "D-7-1", supersedes="D-6100-4"))
 

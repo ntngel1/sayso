@@ -342,6 +342,10 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
         for linked in decision.get("claims", []):
             if ids.get(linked) != "claims.json":
                 report.error(where, f"утверждения {linked} нет в claims.json")
+        for option in decision.get("options") or []:
+            for linked in option.get("rewrites") or []:
+                if ids.get(linked) != "claims.json":
+                    report.error(where, f"rewrites варианта {option.get('id')}: утверждения {linked} нет в claims.json")
         for linked in decision.get("assumptions", []):
             if ids.get(linked) != "assumptions.json":
                 report.error(where, f"допущения {linked} нет в assumptions.json")
@@ -558,6 +562,10 @@ def draft_decision(report, decision, ids, foreign, dependents):
         for linked in decision.get(field) or []:
             if ids.get(linked) != target:
                 report.error(where, f"{field}: пункта {linked} нет в {target}")
+    for option in decision.get("options") or []:
+        for linked in option.get("rewrites") or []:
+            if ids.get(linked) != "scenarios.yaml":
+                report.error(where, f"rewrites варианта {option.get('id')}: сценария {linked} нет в scenarios.yaml")
     if decision.get("supersedes") and ids.get(decision["supersedes"]) != "decisions.yaml" and not foreign(decision["supersedes"]):
         report.error(where, f"supersedes: развилки {decision['supersedes']} нет в decisions.yaml")
     if dependents and not decision.get("blocking"):

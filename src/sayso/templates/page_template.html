@@ -575,7 +575,12 @@ const chosenOption = id => {
   const index = /^opt(\d+)$/.exec(verdicts[id]?.v ? verdicts[id].choice : '');
   return index ? entryById[id]?.decision?.options?.[index[1]]?.id : undefined;
 };
-const stateOf = e => itemState(e, verdicts[e.id], server.rounds, { rechoosing: rechoosing(e.id), grouped: inGroup(e), chosen: chosenOption(sourceOf(e).requires?.decision) });
+const pendingRewrites = d => {
+  const option = chosenOption(d.id);
+  return option !== undefined && choicePending(verdicts[d.id], server.rounds) ? { decision: d.id, option, ids: rewrittenBy(d, option) } : null;
+};
+const heldBy = e => e.kind === 'decision' ? null : decisionEntries.map(pendingRewrites).find(p => p?.ids.includes(e.id)) || null;
+const stateOf = e => itemState(e, verdicts[e.id], server.rounds, { rechoosing: rechoosing(e.id), grouped: inGroup(e), chosen: chosenOption(sourceOf(e).requires?.decision), held: heldBy(e) });
 const reviewed = id => id === FIXED_ID ? !fixedMembers().length : id === GROUP_ID ? groupMembers().every(m => reviewed(m.id)) : id === GUARD_ID ? guards.every(g => reviewed(g.id)) : entryById[id] ? !isOpen(stateOf(entryById[id])) : !!vOf(id);
 const MARK = { signed_readonly: 'ok', answered: 'answer', awaiting_answer: 'wait' };
 const markOf = id => {
@@ -670,7 +675,7 @@ const verdictChoices = e => sourceOf(e).verify?.choices ? sourceOf(e).verify.cho
   { key: 'bad', v: 'bad', title: pinMode(e) ? 'Не про это — опишу' : 'Ошибка' },
   { key: 'ask', v: 'ask', title: 'Вопрос' }
 ];
-const CLOSED = ['signed_readonly', 'waits_decision', 'dropped'];
+const CLOSED = ['signed_readonly', 'waits_decision', 'dropped', 'held'];
 function optionsOf(e) {
   if (e.kind === 'guards') return [{ key: 'group', v: 'ok', title: 'Текущее поведение сохраняется' }];
   if (e.kind === 'group') return [{ key: 'groupsign', v: 'ok', title: 'Подтверждаю все отмеченные' }];
@@ -739,10 +744,10 @@ function rowStatus(e) {
   if (e.kind === 'group') { const left = groupMembers().filter(m => !reviewed(m.id)).length; return left ? { text: `группа · ${left}`, cls: 'todo' } : { text: '✓', cls: 'done' }; }
   if (e === fixedBlock) { const n = fixedMembers().length; return n ? { text: `исправлено · ${n}`, cls: 'answer' } : { text: '✓', cls: 'done' }; }
   const state = stateOf(e);
-  const decision = state.status === 'waits_decision' && entryById[sourceOf(e).requires?.decision] ? sourceOf(e).requires.decision : null;
+  const decision = state.status === 'held' ? state.decision : state.status === 'waits_decision' && entryById[sourceOf(e).requires?.decision] ? sourceOf(e).requires.decision : null;
   return { text: state.reason, cls: ROW_CLASS[state.status] || 'done', title: state.detail || '', ref: decision };
 }
-const ROW_CLASS = { answered: 'answer', unsigned: 'todo', stale: 'todo', waits_decision: 'off', dropped: 'off', awaiting_answer: 'muted' };
+const ROW_CLASS = { answered: 'answer', unsigned: 'todo', stale: 'todo', waits_decision: 'off', dropped: 'off', held: 'off', awaiting_answer: 'muted' };
 function listHtml(visible) {
   let flow = null;
   return visible.map(e => {
@@ -1115,6 +1120,13 @@ function openDispatch() {
 }
 const closeDispatch = () => { $('dispatch').hidden = true; };
 
+function heldWarnings() {
+  return decisionEntries.map(pendingRewrites).filter(Boolean).map(p => {
+    const held = p.ids.filter(id => entryById[id] && vOf(id) && heldBy(entryById[id])?.decision === p.decision);
+    return held.length ? `Выбор ${p.option} в ${shortId(p.decision)} перепишет ${held.map(shortId).join(', ')} — их подтверждения не уйдут` : '';
+  }).filter(Boolean);
+}
+
 function renderDispatch() {
   const draft = draftItems().map(e => ({ e, ...draftKind(e) }));
   const confirmed = confirmedItems();
@@ -1130,6 +1142,7 @@ function renderDispatch() {
     <div class="dlg-body">
       ${section('fix', 'Замечания', 'агент исправит или объяснит', draft.map(d => row(d.e, `${KIND_WORD[d.kind] || d.kind}: ${d.what}`)))}
       ${section('ask', 'Подтверждения', 'подписи, выборы, тесты — агент их не трогает', confirmed.map(e => row(e, verdicts[e.id].choiceText || 'верно')))}
+      ${heldWarnings().map(w => `<p class="send-error">${esc(w)}</p>`).join('')}
       <span class="dlg-left">Не разобрано ${left} — ${plural(left, 'останется', 'останутся', 'останутся')} в очереди.</span>
     </div>
     <footer class="dlg-foot"><span class="keys"><span class="k">Enter</span> отправить · <span class="k">Esc</span> вернуться</span>
@@ -1610,10 +1623,15 @@ function signedTextHtml(e) {
   if (!edit) return amendmentNoteHtml(sourceOf(e));
   return `${editHtml(e)}<details class="gwt-more"><summary>было</summary><div class="gwt edit-grid c-desc">${edit.fields.filter(f => f.signed).map(f => `<span class="gwt-lbl">${esc(f.label)}</span><span>${esc(f.signed)}</span>`).join('')}</div></details>`;
 }
+function rewriteMark(d, id) {
+  const options = (d.options || []).filter(o => rewrittenBy({ decision: d }, o.id).includes(id)).map(o => o.id);
+  if (!options.length) return '';
+  return options.length === d.options.length ? ' · перепишется при любом выборе' : ` · перепишется при выборе ${options.join(', ')}`;
+}
 function causePaneHtml(d) {
   const scenarios = (d.claims || []).map(id => entryById[id]).filter(Boolean);
   return `<div class="c-body c-cause"><p class="para"><span class="lbl">Откуда развилка:</span> ${esc(d.cause)}</p>
-    ${scenarios.length ? `<p class="para"><span class="lbl">Зависимые сценарии:</span></p><ul>${scenarios.map(s => `<li><button type="button" class="linkish" data-ref="${esc(s.id)}">${esc(s.id)}</button> ${esc(titleOf(s))}${s.claim?.then ? `<div class="o-sub">Тогда ${esc(s.claim.then)}</div>` : ''}</li>`).join('')}</ul>` : ''}</div>`;
+    ${scenarios.length ? `<p class="para"><span class="lbl">Зависимые сценарии:</span></p><ul>${scenarios.map(s => `<li><button type="button" class="linkish" data-ref="${esc(s.id)}">${esc(s.id)}</button> ${esc(titleOf(s))}<span class="hint">${esc(rewriteMark(d, s.id))}</span>${s.claim?.then ? `<div class="o-sub">Тогда ${esc(s.claim.then)}</div>` : ''}</li>`).join('')}</ul>` : ''}</div>`;
 }
 function unreadHtml() {
   const cards = entries.filter(e => stateOf(e).status === 'answered' || unreadAnswer(e.id)).map(e => e.id), task = taskKeys().filter(unreadAnswer);
@@ -1716,7 +1734,7 @@ function branchHtml(e) {
   const c = e.claim;
   if (!c) return '';
   const state = stateOf(e), lines = [];
-  if (['waits_decision', 'dropped'].includes(state.status) && !c.locked) lines.push(`<span class="lbl alarm">Вне очереди:</span> ${withRefs(state.reason, [c.requires?.decision, ...(c.exclusive_with || [])], esc)}`);
+  if (['waits_decision', 'dropped', 'held'].includes(state.status) && !c.locked) lines.push(`<span class="lbl alarm">Вне очереди:</span> ${withRefs(state.reason, [state.decision, c.requires?.decision, ...(c.exclusive_with || [])].filter(Boolean), esc)}`);
   if (c.rule && entryById[c.rule]) lines.push(`<span class="lbl">Следствие правила</span> ${idLink(c.rule)}`);
   if (c.requires?.decision) lines.push(requiresLine(c.requires));
   if (c.exclusive_with?.length) lines.push(`<span class="lbl">Взаимоисключающий с</span> ${c.exclusive_with.map(id => entryById[id] ? idLink(id) : esc(id)).join(', ')}`);
