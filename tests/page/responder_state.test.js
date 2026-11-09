@@ -22,6 +22,8 @@ const cases = [
     { detail: `запускает ${'x'.repeat(49)}…` }],
   ['busy responder without progress has no detail and no recent actions', respond({ claim: { round: 4, since: '2026-11-10T12:10:00Z' }, progress: null }),
     { detail: null, recent: [], steps: 0, text: 'Ответчик разбирает вопрос 4 · только что' }],
+  ['responder working on an implement round says it is working', respond({ claim: { round: 7, kind: 'implement', since: '2026-11-10T12:05:00Z' } }),
+    { state: 'busy', round: 7, text: 'Ответчик работает · раунд 7 · 5 мин' }],
   ['idle responder listens with its session', respond(),
     { state: 'listening', cls: 'c-wait', text: 'Ответчик слушает · сессия ab76df48' }],
   ['pack with respond false says the responder is off', respond({ off: true }),

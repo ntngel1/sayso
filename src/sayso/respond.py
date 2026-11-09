@@ -31,7 +31,9 @@ def now_text():
 
 def task_prompt(inputs, number):
     """Сессия одна на все раунды, а скилл и контракты меняются между ними, поэтому каждый раунд начинается с их перечитывания."""
-    return (f"Пришёл раунд {number} пакета {inputs}: заново прочитай скилл review-pack (раздел «Работа по пачкам») и "
+    request = rounds.read_complete_json(rounds.rounds_dir(inputs) / f"{number}-request.json") or {}
+    section = "Работа по подписанному" if request.get("kind") == rounds.IMPLEMENT else "Работа по пачкам"
+    return (f"Пришёл раунд {number} пакета {inputs}: заново прочитай скилл review-pack (раздел «{section}») и "
             f"references/drafter.md — они могли измениться с прошлого раунда, — и разбери раунд по ним, "
             f"ответь файлом rounds/{number}-response.json и проверь `sayso rounds check --inputs {inputs} --round {number}`. "
             f"Отвечай только на этот раунд. Не жди следующих раундов — заверши ход.")

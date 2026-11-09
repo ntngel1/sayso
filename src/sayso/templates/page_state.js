@@ -135,9 +135,10 @@ function responderState(respond, rounds, nowIso) {
     const minutes = Math.floor((Date.parse(nowIso) - Date.parse(claim.since)) / 60000);
     const { steps = 0, last = null, recent = [] } = respond.progress || {};
     const detail = last && last.length > 60 ? `${last.slice(0, 59)}…` : last;
+    const what = kind === 'implement' ? `Ответчик работает · раунд ${claim.round}` : `Ответчик разбирает ${ROUND_WORDS[kind] || 'раунд'} ${claim.round}`;
     return { state: 'busy', round: claim.round, cls: 'c-wait busy', title: recent.length ? recent.join('\n') : respond.last || '',
       detail, recent, steps,
-      text: `Ответчик разбирает ${ROUND_WORDS[kind] || 'раунд'} ${claim.round} · ${minutes >= 1 ? `${minutes} мин` : 'только что'}${detail ? ` · ${detail}` : ''}` };
+      text: `${what} · ${minutes >= 1 ? `${minutes} мин` : 'только что'}${detail ? ` · ${detail}` : ''}` };
   }
   if (failed) return { state: 'failed', round: failed.round, cls: 'send-error', text: `Ответчик упал на раунде ${failed.round}: ${failed.error || ''}`,
     title: 'удали respond-failure.json, чтобы ответчик взял раунд снова' };
@@ -146,7 +147,15 @@ function responderState(respond, rounds, nowIso) {
   return { state: 'listening', cls: 'c-wait', text: `Ответчик слушает${respond.session ? ` · сессия ${respond.session}` : ''}`, title: respond.last || '' };
 }
 
+function implementState(rounds, unsent) {
+  const open = (rounds || []).find(r => !r.response);
+  if (open?.request.kind === 'implement') return { enabled: false, running: true, reason: `Работа идёт · раунд ${open.round}`, round: open.round };
+  if (open) return { enabled: false, running: false, reason: `Идёт раунд ${open.round}`, round: open.round };
+  if (unsent) return { enabled: false, running: false, reason: `Сначала отправь оценки: ${unsent}`, round: null };
+  return { enabled: true, running: false, reason: '', round: null };
+}
+
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
 
-if (typeof module !== 'undefined') module.exports = { itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, OPEN_STATUSES, JUDGE_WORDS };
+if (typeof module !== 'undefined') module.exports = { itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, OPEN_STATUSES, JUDGE_WORDS };

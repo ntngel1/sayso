@@ -303,7 +303,15 @@ def make_handler(registry, port, extra_hosts=()):
                 self.send_json(404, {"error": "не найдено"})
                 return
             try:
-                body = with_rewrites(inputs, self.read_body() or {})
+                body = self.read_body() or {}
+            except ValueError as error:
+                self.send_json(400, {"error": str(error)})
+                return
+            if body.get("kind") == rounds.IMPLEMENT:
+                self.start_implement(name, inputs, body)
+                return
+            try:
+                body = with_rewrites(inputs, body)
                 number = rounds.create_round(inputs, body.get("items") or [], body.get("head", ""), body.get("confirmed") or [])
             except ValueError as error:
                 self.send_json(409, {"error": str(error)})
@@ -315,6 +323,18 @@ def make_handler(registry, port, extra_hosts=()):
                 self.send_json(200, {"round": number})
                 return
             print(f"{name}: пачка {number}, замечаний {len(body.get('items') or [])}, подтверждено {len(body.get('confirmed') or [])}", flush=True)
+            self.send_json(200, {"round": number})
+
+        def start_implement(self, name, inputs, body):
+            if not (inputs / approvals.TASK_FILE).exists():
+                self.send_json(400, {"error": "запуск работы — только для пакета задачи"})
+                return
+            try:
+                number = rounds.create_round(inputs, [], body.get("head", ""), kind=rounds.IMPLEMENT, note=str(body.get("note") or "").strip())
+            except ValueError as error:
+                self.send_json(409, {"error": str(error)})
+                return
+            print(f"{name}: раунд {number}, работа по подписанному", flush=True)
             self.send_json(200, {"round": number})
 
     return Handler

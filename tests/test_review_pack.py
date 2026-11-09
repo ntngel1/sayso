@@ -362,6 +362,25 @@ class RoundsTests(unittest.TestCase):
         self.assertEqual(rounds.check_response(request, answer(4), {}, scope), [])
         self.assertEqual(rounds.check_response(request, answer(5), {}, scope), ["c1: действие amend на пункт рамок 5, а такого в scope.json пакета нет"])
 
+    def test_implement_round_waits_for_every_open_round_and_carries_owner_note(self):
+        rounds.create_round(self.inputs, [{"id": "task:1"}], "abc", kind="question")
+
+        with self.assertRaisesRegex(ValueError, "идёт раунд 1"):
+            rounds.create_round(self.inputs, [], "abc", kind="implement")
+        self.respond(1, [{"id": "task:1", "status": "answered", "text": "да"}])
+        number = rounds.create_round(self.inputs, [], "abc", kind="implement", note="без миграций")
+
+        request = rounds.load_rounds(self.inputs)[1]["request"]
+        self.assertEqual((number, request["kind"], request["items"], request["note"]), (2, "implement", [], "без миграций"))
+
+    def test_implement_answer_needs_report_note_and_no_items(self):
+        request = {"kind": "implement", "items": [], "note": ""}
+        report = {"status": "fixed", "note": "Коммиты abc1234: S-3 и S-5; D-2 ждёт выбора", "items": []}
+
+        self.assertEqual(rounds.check_response(request, report), [])
+        self.assertEqual(rounds.response_warnings(report), [])
+        self.assertEqual(rounds.check_response(request, {"status": "fixed", "items": []}), ["раунд implement: нет note — отчёта о сделанном и оставшемся"])
+
     def test_refuses_empty_round(self):
         with self.assertRaises(ValueError):
             rounds.create_round(self.inputs, [], "abc", [])
@@ -735,6 +754,23 @@ class ServeTests(unittest.TestCase):
         self.assertEqual(request["items"][0]["rewrites"], ["S-10", "S-13", "S-14"])
         self.assertEqual([item.get("rewrites") for item in request["confirmed"]], [["S-10", "S-13"], None])
         self.assertEqual(approvals.choice_rewrites({"claims": ["S-10"], "options": [{"id": "a", "mark": "реализовано"}]}, "opt0"), [])
+
+    def test_implement_round_starts_only_in_task_pack_and_not_over_open_round(self):
+        start = {"kind": "implement", "head": "abc", "note": " без миграций "}
+        refused = self.call("POST", "/p/pr1/api/rounds", start)
+        (self.inputs / "task.json").write_text("{}")
+        rounds.create_round(self.inputs, [{"id": "task:1"}], "abc", kind="question")
+        busy = self.call("POST", "/p/pr1/api/rounds", start)
+        rounds.write_json(rounds.rounds_dir(self.inputs) / "1-response.json", {"round": 1, "items": [{"id": "task:1", "status": "answered", "text": "да"}]})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            status, data, _ = self.call("POST", "/p/pr1/api/rounds", start)
+
+        request = json.loads((self.inputs / "rounds" / "2-request.json").read_text())
+        self.assertEqual((refused[0], json.loads(refused[1])["error"]), (400, "запуск работы — только для пакета задачи"))
+        self.assertEqual((busy[0], json.loads(busy[1])["error"]), (409, "идёт раунд 1"))
+        self.assertEqual((status, json.loads(data)), (200, {"round": 2}))
+        self.assertEqual((request["kind"], request["items"], request["note"]), ("implement", [], "без миграций"))
 
     def test_creates_round_and_refuses_second_until_answered(self):
         status, data, _ = self.call("POST", "/p/pr1/api/rounds", {"head": "abc", "items": [{"id": "c1"}]})

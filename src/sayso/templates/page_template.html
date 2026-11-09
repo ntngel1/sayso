@@ -781,11 +781,11 @@ function taskFilters() {
     + '<button type="button" class="linkish push" data-palette>поиск <span class="k">⌘K</span></button>';
 }
 function taskBar() {
-  const screens = [['decided', 'Итог', DECIDED.count || 0], ['product', 'Продукту', productOpen().length, !PRODUCT.length], ['taskq', 'Вопросы по задаче', taskThreads().length]];
+  const screens = [['decided', 'Итог', DECIDED.count || 0], ['product', 'Продукту', productOpen().length, !PRODUCT.length], ['taskq', 'Вопросы по задаче', taskThreads().length + implementRounds().length]];
   $('bar').innerHTML = `<b>${esc(PAGE_TITLE)}</b><span class="mono">${esc(DATA.head.slice(0, 9))}</span>
     <label class="sit">показывать по <input type="number" min="1" inputmode="numeric" id="sitting" value="${sitting.size}" aria-label="Карточек за раз"></label>
     <span class="t-screens push">${screens.map(([key, name, n, off]) => `<button type="button" class="linkish" data-phase="${key}" aria-pressed="${filter.phase === key}"${off ? ' disabled' : ''}>${name} · ${n}</button>`).join('')}${scopeButton()}</span>
-    ${buildHtml()}${unreadHtml()}${respondHtml()}${batchHtml()}<a class="back-small" href="/">все проверки${server.others ? ` (${server.others})` : ''}</a>`;
+    ${buildHtml()}${unreadHtml()}${respondHtml()}${batchHtml()}${implementHtml()}<a class="back-small" href="/">все проверки${server.others ? ` (${server.others})` : ''}</a>`;
   $('view-queue').firstElementChild.classList.toggle('screen', !!filter.phase);
   taskFilters();
 }
@@ -819,6 +819,7 @@ const idLink = id => `<button type="button" class="linkish mono" data-ref="${esc
 function decisionFromHtml(e) {
   const from = e.kind === 'decision' ? String(e.decision.from || '') : '';
   if (!from) return '';
+  if (from.startsWith('round:')) return `<p class="c-desc">Возникла при работе по раунду ${esc(from.slice('round:'.length))}</p>`;
   if (!from.startsWith('task:')) return `<p class="c-desc">Возникла из замечания к ${idLink(from)}</p>`;
   const n = esc(from.slice('task:'.length));
   return `<p class="c-desc">Возникла из ${DATA.task ? `<button type="button" class="linkish" data-phase="taskq">вопроса ${n}</button>` : `вопроса ${n}`}</p>`;
@@ -900,8 +901,54 @@ function taskThreadHtml(keys) {
     <p class="c-desc">${esc(topic.length > 80 ? `${topic.slice(0, 79)}…` : topic)}</p>
     <div class="thread">${keys.map(taskMessagesHtml).join('')}</div>${tail}</section>`;
 }
+const implementRounds = () => server.rounds.filter(r => r.request.kind === 'implement').reverse();
+const implementKey = r => `implement:${r.round}`;
+const implementUnread = () => implementRounds().filter(r => r.response && !readAnswers.has(implementKey(r)));
+function markImplementRead() {
+  implementUnread().forEach(r => { taskFresh.add(implementKey(r)); readAnswers.add(implementKey(r)); });
+  store.set('read', [...readAnswers]);
+}
+function implementCardHtml(r) {
+  const answer = r.response, key = implementKey(r);
+  return `<section class="p-card"><div class="p-head"><b>Работа · раунд ${esc(r.round)}</b><span class="p-status">${esc((r.request.created || '').slice(0, 16).replace('T', ' '))}</span></div>
+    <div class="thread">${r.request.note ? `<div class="msg you"><span class="who">Ты · что учесть</span><span class="txt">${richText(r.request.note)}</span></div>` : ''}
+    ${answer ? `<div class="msg agent ${esc(answer.status || 'fixed')}${taskFresh.has(key) ? ' unread' : ''}"><span class="who">Агент · работа по раунду ${esc(r.round)}</span><span class="txt">${esc(answer.note || '')}</span></div>`
+      : `<div class="msg agent wait"><span class="who">Агент</span><span>${esc(taskWaitText(r.round))}</span>${taskWaitSteps(r.round)}</div>`}</div></section>`;
+}
+function implementHtml() {
+  const state = implementState(server.rounds, unsentCount());
+  if (state.running) return `<span class="c-wait">${esc(state.reason)}</span>`;
+  return `<button type="button" class="c-opt" data-implement${state.enabled ? '' : ` disabled title="${esc(state.reason)}"`}>Запустить работу</button>`;
+}
+function openImplement() {
+  if (!implementState(server.rounds, unsentCount()).enabled) return;
+  $('dispatch').innerHTML = `<section class="dlg" role="dialog" aria-modal="true" aria-labelledby="implement-title">
+    <header class="dlg-head"><h1 id="implement-title">Запустить работу</h1>
+      <p>Агент перенесёт подписи, напишет тесты и код по подписанным сценариям и выбранным вариантам развилок, пересоберёт пакет и пришлёт отчёт. Без push.</p></header>
+    <div class="dlg-body"><div class="note-box"><label for="implement-note">Что важно учесть</label><textarea id="implement-note" rows="4" placeholder="Необязательно"></textarea></div></div>
+    <footer class="dlg-foot"><span class="keys"><span class="k">⌘↵</span> запустить · <span class="k">Esc</span> вернуться</span>
+      <button type="button" class="dlg-btn" data-dclose>Вернуться к проверке</button>
+      <button type="button" class="dlg-btn primary" data-implement-go>Запустить</button></footer>
+  </section>`;
+  $('dispatch').hidden = false;
+  $('implement-note').focus();
+}
+async function startImplement() {
+  const note = ($('implement-note')?.value || '').trim();
+  let response;
+  try { response = await api('POST', 'api/rounds', { kind: 'implement', head: DATA.head, note }); } catch (err) { response = null; }
+  closeDispatch();
+  if (!response?.ok) {
+    const error = response && (await response.json().catch(() => null))?.error;
+    alertBar(`Не запустить работу: ${error || 'сервер не ответил'}`);
+    return;
+  }
+  await syncRounds();
+  refreshQueue();
+}
 function taskView() {
-  $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Вопросы по задаче</h2></div>${taskBoxHtml()}${taskThreads().map(taskThreadHtml).join('') || '<p class="empty">Вопросов по задаче ещё нет — задай в шапке.</p>'}</div>`;
+  const cards = implementRounds().map(implementCardHtml).join('') + taskThreads().map(taskThreadHtml).join('');
+  $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Вопросы по задаче</h2></div>${taskBoxHtml()}${cards || '<p class="empty">Вопросов по задаче ещё нет — задай в шапке.</p>'}</div>`;
   $('detail').innerHTML = '<div class="c-side-body"><p class="c-desc">Вопрос по задаче целиком, не по пункту: уходит агенту сразу отдельным раундом, ответ приходит сюда. Вопрос из шапки открывает обсуждение, «Продолжить» задаёт следующий вопрос в нём — агент отвечает с учётом сказанного.</p></div>';
 }
 const PRODUCT = DATA.product || [];
@@ -1086,7 +1133,7 @@ function askNow(id) {
   pushVerdicts();
   return true;
 }
-const roundInProgress = () => server.rounds.find(r => !r.response && !['question', 'amendment'].includes(r.request.kind));
+const roundInProgress = () => server.rounds.find(r => !r.response && !['question', 'amendment', 'implement'].includes(r.request.kind));
 
 const pickedOption = choice => /^(alt|opt)/.test(choice || '');
 const confirmedItems = () => unsentEntries().filter(e => !replyOf(e.id) && vOf(e.id) === 'ok');
@@ -1301,7 +1348,7 @@ function renderQueue() {
   }
   if (entryById[currentId]) markRead(currentId);
   if (currentId === FIXED_ID) fixedMembers().forEach(m => markRead(m.id));
-  if (filter.phase === 'taskq') { taskKeys().filter(unreadAnswer).forEach(key => taskFresh.add(key)); taskKeys().forEach(markRead); } else taskFresh.clear();
+  if (filter.phase === 'taskq') { taskKeys().filter(unreadAnswer).forEach(key => taskFresh.add(key)); taskKeys().forEach(markRead); markImplementRead(); } else taskFresh.clear();
   if (filter.phase === 'product') PRODUCT.forEach(q => markRead(productKey(q.id)));
   if (filter.phase === 'scope') scopeEntries().forEach(x => markRead(scopeKey(x.index)));
   codeBar(visible);
@@ -1634,7 +1681,7 @@ function causePaneHtml(d) {
     ${scenarios.length ? `<p class="para"><span class="lbl">Зависимые сценарии:</span></p><ul>${scenarios.map(s => `<li><button type="button" class="linkish" data-ref="${esc(s.id)}">${esc(s.id)}</button> ${esc(titleOf(s))}<span class="hint">${esc(rewriteMark(d, s.id))}</span>${s.claim?.then ? `<div class="o-sub">Тогда ${esc(s.claim.then)}</div>` : ''}</li>`).join('')}</ul>` : ''}</div>`;
 }
 function unreadHtml() {
-  const cards = entries.filter(e => stateOf(e).status === 'answered' || unreadAnswer(e.id)).map(e => e.id), task = taskKeys().filter(unreadAnswer);
+  const cards = entries.filter(e => stateOf(e).status === 'answered' || unreadAnswer(e.id)).map(e => e.id), task = [...taskKeys().filter(unreadAnswer), ...implementUnread()];
   const product = PRODUCT.map(q => productKey(q.id)).filter(unreadAnswer), scope = scopeEntries().map(x => scopeKey(x.index)).filter(unreadAnswer);
   const total = cards.length + task.length + product.length + scope.length;
   if (!total) return '';
@@ -1926,7 +1973,8 @@ function paletteActions() {
   return [
     ...(filterLabel() ? [{ type: 'action', title: `Сбросить фильтр: ${filterLabel()}`, run: () => { clearFilters(); refreshQueue(); } }] : []),
     { type: 'action', title: filter.hideDone ? 'Показывать разобранное' : 'Скрыть разобранное', run: () => { filter.hideDone = !filter.hideDone; store.set('hideDone', filter.hideDone); refreshQueue(); } },
-    ...(!roundInProgress() && (draftItems().length || confirmedItems().length) ? [{ type: 'action', title: 'Отправить агенту…', run: openDispatch }] : [])
+    ...(!roundInProgress() && (draftItems().length || confirmedItems().length) ? [{ type: 'action', title: 'Отправить агенту…', run: openDispatch }] : []),
+    ...(DATA.task && implementState(server.rounds, unsentCount()).enabled ? [{ type: 'action', title: 'Запустить работу…', run: openImplement }] : [])
   ];
 }
 function renderPalette() {
@@ -1981,6 +2029,8 @@ listen('click', e => {
   if (hit('[data-unfold]')) { sitting.open = true; refreshQueue(); return; }
   if (t === $('dispatch')) { closeDispatch(); return; }
   if (hit('[data-dispatch]')) { openDispatch(); return; }
+  if (hit('[data-implement]')) { openImplement(); return; }
+  if (hit('[data-implement-go]')) { startImplement(); return; }
   if (hit('[data-dsend]')) { sendBatch(); return; }
   if (hit('[data-dclose]')) { closeDispatch(); return; }
   if ((el = hit('[data-phase]'))) { setPhase(el.dataset.phase); return; }
@@ -2042,6 +2092,11 @@ listen('input', e => {
 });
 listen('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.code === 'KeyK') { e.preventDefault(); $('palette').hidden ? openPalette() : closePalette(); return; }
+  if (!$('dispatch').hidden && $('implement-note')) {
+    if (e.key === 'Escape') { e.preventDefault(); closeDispatch(); }
+    else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); startImplement(); }
+    return;
+  }
   if (!$('dispatch').hidden) {
     if (e.key === 'Escape') { e.preventDefault(); closeDispatch(); }
     else if (e.key === 'Enter' && !e.target.closest('button[data-dclose]')) { e.preventDefault(); sendBatch(); }

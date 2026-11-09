@@ -191,6 +191,15 @@ class RespondTest(unittest.TestCase):
         command = claude.calls[0][0]
         self.assertEqual(command[command.index("--add-dir") + 1], str(self.inputs))
 
+    def test_implement_round_is_handed_to_responder_with_its_skill_section(self):
+        number = rounds.create_round(self.inputs, [], "abc", kind="implement", note="без миграций")
+        claude = FakeClaude()
+
+        self.once(claude)
+
+        self.assertIn(f"раунд {number}", claude.calls[0][0][2])
+        self.assertIn("«Работа по подписанному»", claude.calls[0][0][2])
+
     def test_answered_round_is_not_taken_again(self):
         number = self.ask()
         claude = FakeClaude()

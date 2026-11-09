@@ -11,7 +11,8 @@ import time
 STATUSES = {"fixed", "answered", "disagree", "needs-owner"}
 CLAIM_TTL_SECONDS = 2 * 3600
 REQUEST = re.compile(r"^(\d+)-request\.json$")
-OWN_ROUNDS = {"question", "amendment"}
+OWN_ROUNDS = {"question", "amendment", "implement"}
+IMPLEMENT = "implement"
 SCOPE_FILE = "scope.json"
 
 
@@ -63,16 +64,22 @@ def pending_round(inputs):
     return next((item for item in open_rounds(inputs) if item["request"].get("kind") not in OWN_ROUNDS), None)
 
 
-def create_round(inputs, items, head, confirmed=None, kind=None):
+def create_round(inputs, items, head, confirmed=None, kind=None, note=""):
     """`kind: question` — вопрос с карточки, `kind: amendment` — снятие пункта рамок: уходят сразу отдельным раундом,
-    даже если пачка или другие вопросы ещё без ответа."""
-    if kind not in OWN_ROUNDS and pending_round(inputs):
+    даже если пачка или другие вопросы ещё без ответа. `kind: implement` — «работай» по подписанному, без пунктов, с
+    необязательной `note` владельца; уходит, только когда ни один раунд не ждёт ответа: агент меняет код и пакет."""
+    if kind == IMPLEMENT:
+        busy = next(iter(open_rounds(inputs)), None)
+        if busy:
+            raise ValueError(f"идёт раунд {busy['round']}")
+    elif kind not in OWN_ROUNDS and pending_round(inputs):
         raise ValueError("предыдущая пачка ещё без ответа")
-    if not items and not confirmed:
+    elif not items and not confirmed:
         raise ValueError("пачка пустая")
     number = max((item["round"] for item in load_rounds(inputs)), default=0) + 1
     request = {"round": number, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-               "head": head, "items": items, "confirmed": confirmed or [], **({"kind": kind} if kind else {})}
+               "head": head, "items": items, "confirmed": confirmed or [], **({"kind": kind} if kind else {}),
+               **({"note": note} if kind == IMPLEMENT else {})}
     write_json(rounds_dir(inputs) / f"{number}-request.json", request)
     return number
 
@@ -152,6 +159,8 @@ def check_response(request, response, items=None, scope=None):
             problems += check_actions(item, items, scope)
         answered[item["id"]] = item
     problems += [f"{item_id}: нет ответа" for item_id in asked if item_id not in answered]
+    if request.get("kind") == IMPLEMENT and not str(response.get("note", "")).strip():
+        problems.append("раунд implement: нет note — отчёта о сделанном и оставшемся")
     return problems
 
 
