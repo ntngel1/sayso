@@ -155,7 +155,7 @@ def send_questions(inputs, verdicts, head):
         elif verdict.get("v") != "ask" or verdict.get("sent"):
             continue
         else:
-            item = task_question(item_id, title, verdict) if item_id.startswith(TASK_PREFIX) else question_item(item_id, packed.get(item_id, {}), verdict)
+            item = task_question(item_id, title, verdict, verdicts) if item_id.startswith(TASK_PREFIX) else question_item(item_id, packed.get(item_id, {}), verdict)
         verdict["sent"] = sent[item_id] = rounds.create_round(inputs, [item], head, kind="question")
     return sent
 
@@ -179,10 +179,23 @@ def product_question(item_id, product, verdict):
             "verdict": "ask", "choice": "ask", "note": (verdict.get("note") or "").strip()}
 
 
-def task_question(item_id, title, verdict):
-    """Вопрос по задаче целиком, не по пункту: id `task:<n>` — по нему ответ находит свой вопрос."""
+def task_question(item_id, title, verdict, verdicts):
+    """Вопрос по задаче целиком, не по пункту: id `task:<n>` — по нему ответ находит свой вопрос. Продолжение
+    обсуждения несёт `thread` — ключи цепочки `parent` от корня до этого вопроса — и `thread_rounds` — раунды прежних."""
+    thread = task_thread(item_id, verdicts)
+    rounds_before = [verdicts[key]["sent"] for key in thread[:-1] if verdicts[key].get("sent")]
     return {"id": item_id, "kind": "task", "title": title, "text": "", "code": [], "verdict": "ask", "choice": "ask",
-            "note": (verdict.get("note") or "").strip(), **({"followup_of": verdict["followup_of"]} if verdict.get("followup_of") else {})}
+            "note": (verdict.get("note") or "").strip(), **({"followup_of": verdict["followup_of"]} if verdict.get("followup_of") else {}),
+            **({"thread": thread, "thread_rounds": rounds_before} if len(thread) > 1 else {})}
+
+
+def task_thread(item_id, verdicts):
+    thread = [item_id]
+    parent = verdicts[item_id].get("parent")
+    while isinstance(verdicts.get(parent), dict) and verdicts[parent].get("v") == "ask" and parent not in thread:
+        thread.insert(0, parent)
+        parent = verdicts[parent].get("parent")
+    return thread
 
 
 def verdict_state(verdict, item):

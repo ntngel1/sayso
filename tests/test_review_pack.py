@@ -603,6 +603,19 @@ class ServeTests(unittest.TestCase):
         response = {"round": 1, "items": [{"id": "task:1", "status": "answered", "text": "Так решили в D-1."}]}
         self.assertEqual(rounds.check_response(first, response), [])
 
+    def test_task_question_continuing_a_discussion_carries_its_thread_and_earlier_rounds(self):
+        (self.inputs / "pack.json").write_text(json.dumps({"title": "KO-1 · Возврат", "head": "abc"}))
+        ask = lambda note, **extra: {"v": "ask", "choice": "ask", "note": note, "ask_now": True, **extra}
+
+        self.call("PUT", "/p/pr1/api/verdicts", {"task:1": ask("Почему одна точка?"), "task:4": ask("Что с письмами?")})
+        saved = json.loads((self.inputs / "verdicts.json").read_text())
+        self.call("PUT", "/p/pr1/api/verdicts", {**saved, "task:5": ask("А для партнёров?", followup_of=1, parent="task:1")})
+        saved = json.loads((self.inputs / "verdicts.json").read_text())
+        self.call("PUT", "/p/pr1/api/verdicts", {**saved, "task:6": ask("А для кассы?", followup_of=3, parent="task:5")})
+
+        asked = json.loads((self.inputs / "rounds" / "4-request.json").read_text())["items"][0]
+        self.assertEqual((asked["id"], asked["thread"], asked["thread_rounds"]), ("task:6", ["task:1", "task:5", "task:6"], [1, 3]))
+
     def test_product_question_note_goes_out_as_a_question_round_each_time_it_is_sent(self):
         rounds.write_json(self.inputs / "product.json", {"head": "abc", "items": [{"id": "D-1", "title": "Письмо", "question": "нужно ли?"}]})
 

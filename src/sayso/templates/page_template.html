@@ -107,6 +107,7 @@ button { font: inherit; color: inherit; }
 .msg.agent.disagree .who, .msg.agent.needs-owner .who { color: var(--bad); }
 .msg.agent.wait { background: transparent; border: 1px dashed var(--line); }
 .msg .txt { white-space: pre-wrap; }
+.msg.agent.unread { box-shadow: inset 3px 0 0 var(--accent); }
 .diffview { max-height: 320px; margin-top: 4px; }
 .diffview > span.a { background: var(--add); }
 .diffview > span.d { background: var(--del); }
@@ -774,9 +775,9 @@ function taskFilters() {
     + '<button type="button" class="linkish push" data-palette>поиск <span class="k">⌘K</span></button>';
 }
 function taskBar() {
-  const screens = [['decided', 'Итог', DECIDED.count || 0], ['product', 'Продукту', productOpen().length, !PRODUCT.length], ['taskq', 'Вопросы по задаче', taskKeys().length]];
+  const screens = [['decided', 'Итог', DECIDED.count || 0], ['product', 'Продукту', productOpen().length, !PRODUCT.length], ['taskq', 'Вопросы по задаче', taskThreads().length]];
   $('bar').innerHTML = `<b>${esc(PAGE_TITLE)}</b><span class="mono">${esc(DATA.head.slice(0, 9))}</span>
-    <label class="sit">заход <input type="number" min="1" inputmode="numeric" id="sitting" value="${sitting.size}" aria-label="Карточек в заходе"></label>
+    <label class="sit">показывать по <input type="number" min="1" inputmode="numeric" id="sitting" value="${sitting.size}" aria-label="Карточек за раз"></label>
     <span class="t-screens push">${screens.map(([key, name, n, off]) => `<button type="button" class="linkish" data-phase="${key}" aria-pressed="${filter.phase === key}"${off ? ' disabled' : ''}>${name} · ${n}</button>`).join('')}${scopeButton()}</span>
     ${buildHtml()}${unreadHtml()}${batchHtml()}<a class="back-small" href="/">все проверки${server.others ? ` (${server.others})` : ''}</a>`;
   $('view-queue').firstElementChild.classList.toggle('screen', !!filter.phase);
@@ -841,7 +842,20 @@ function relatedHtml(e) {
 }
 const TASK = 'task:';
 let taskDraft = '';
-const taskKeys = () => Object.keys(verdicts).filter(key => key.startsWith(TASK) && verdicts[key]?.v === 'ask').sort((a, b) => Number(a.slice(TASK.length)) - Number(b.slice(TASK.length)));
+const taskNum = key => Number(key.slice(TASK.length));
+const taskKeys = () => Object.keys(verdicts).filter(key => key.startsWith(TASK) && verdicts[key]?.v === 'ask').sort((a, b) => taskNum(a) - taskNum(b));
+const taskFresh = new Set();
+function rootOf(key) {
+  const seen = new Set([key]);
+  for (let parent = verdicts[key]?.parent; verdicts[parent]?.v === 'ask' && !seen.has(parent); parent = verdicts[key].parent) { seen.add(parent); key = parent; }
+  return key;
+}
+function taskThreads() {
+  const threads = new Map();
+  taskKeys().forEach(key => { const root = rootOf(key); threads.set(root, [...(threads.get(root) || []), key]); });
+  const last = keys => keys[keys.length - 1], at = keys => verdicts[last(keys)].asked_at || verdicts[last(keys)].at || '';
+  return [...threads.values()].sort((a, b) => at(b).localeCompare(at(a)) || taskNum(last(b)) - taskNum(last(a)));
+}
 function askTask(text, followup) {
   const note = (text || '').trim();
   if (!note) return false;
@@ -853,18 +867,25 @@ function askTask(text, followup) {
   return true;
 }
 const taskBoxHtml = () => `<div class="task-ask"><textarea id="task-question" rows="1" placeholder="Вопрос по задаче — уйдёт агенту сразу">${esc(taskDraft)}</textarea><button type="button" class="c-send" data-task-ask>Спросить</button></div>`;
-function taskQuestionHtml(key) {
-  const v = verdicts[key], round = server.rounds.find(r => r.round === v.sent), answer = round?.response?.items?.find(i => i.id === key);
-  const parent = v.parent ? ` · уточнение к вопросу ${esc(v.parent.slice(TASK.length))}` : '';
-  return `<section class="p-card"><div class="p-head"><b>Вопрос ${esc(key.slice(TASK.length))}${parent}</b><span class="p-status">${esc((v.asked_at || v.at || '').replace('T', ' '))}</span></div>
-    <p class="para">${richText(v.note)}</p>
-    ${answer ? `<div class="msg agent ${answer.status}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}</span><span class="txt">${esc(answer.text)}</span></div>${actionsHtml(answer)}
-      <div class="task-ask"><textarea data-task-followup="${esc(key)}" rows="1" placeholder="Переспросить"></textarea><button type="button" class="c-opt" data-task-reask="${esc(key)}">Переспросить</button></div>`
-      : `<div class="msg agent wait"><span class="who">Агент</span><span>${v.sent ? 'вопрос отправлен, ждёт ответа…' : 'отправляется…'}</span></div>`}</section>`;
+const taskAnswer = key => server.rounds.find(r => r.round === verdicts[key].sent)?.response?.items?.find(i => i.id === key);
+const taskWhen = v => esc((v.asked_at || v.at || '').replace('T', ' '));
+function taskMessagesHtml(key) {
+  const v = verdicts[key], answer = taskAnswer(key);
+  return `<div class="msg you"><span class="who">Ты · вопрос ${esc(taskNum(key))} · ${taskWhen(v)}</span><span class="txt">${richText(v.note)}</span></div>
+    ${answer ? `<div class="msg agent ${esc(answer.status)}${taskFresh.has(key) ? ' unread' : ''}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}</span><span class="txt">${esc(answer.text)}</span>${actionsHtml(answer)}</div>` : ''}`;
+}
+function taskThreadHtml(keys) {
+  const root = keys[0], last = keys[keys.length - 1], topic = String(verdicts[root].note || '').replace(/\s+/g, ' ').trim();
+  const tail = taskAnswer(last)
+    ? `<div class="task-ask"><textarea data-task-followup="${esc(last)}" rows="1" placeholder="Продолжить"></textarea><button type="button" class="c-opt" data-task-reask="${esc(last)}">Продолжить</button></div>`
+    : `<div class="msg agent wait"><span class="who">Агент</span><span>${verdicts[last].sent ? 'отправлен, ждёт ответа…' : 'отправляется…'}</span></div>`;
+  return `<section class="p-card"><div class="p-head"><b>Обсуждение ${esc(taskNum(root))}</b><span class="p-status">${taskWhen(verdicts[last])}</span></div>
+    <p class="c-desc">${esc(topic.length > 80 ? `${topic.slice(0, 79)}…` : topic)}</p>
+    <div class="thread">${keys.map(taskMessagesHtml).join('')}</div>${tail}</section>`;
 }
 function taskView() {
-  $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Вопросы по задаче</h2></div>${taskBoxHtml()}${taskKeys().map(taskQuestionHtml).reverse().join('') || '<p class="empty">Вопросов по задаче ещё нет — задай в шапке.</p>'}</div>`;
-  $('detail').innerHTML = '<div class="c-side-body"><p class="c-desc">Вопрос по задаче целиком, не по пункту: уходит агенту сразу отдельным раундом, ответ приходит сюда. «Переспросить» — новый вопрос со ссылкой на ответ.</p></div>';
+  $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Вопросы по задаче</h2></div>${taskBoxHtml()}${taskThreads().map(taskThreadHtml).join('') || '<p class="empty">Вопросов по задаче ещё нет — задай в шапке.</p>'}</div>`;
+  $('detail').innerHTML = '<div class="c-side-body"><p class="c-desc">Вопрос по задаче целиком, не по пункту: уходит агенту сразу отдельным раундом, ответ приходит сюда. Вопрос из шапки открывает обсуждение, «Продолжить» задаёт следующий вопрос в нём — агент отвечает с учётом сказанного.</p></div>';
 }
 const PRODUCT = DATA.product || [];
 const productKey = id => 'product:' + id;
@@ -1252,7 +1273,7 @@ function renderQueue() {
   }
   if (entryById[currentId]) markRead(currentId);
   if (currentId === FIXED_ID) fixedMembers().forEach(m => markRead(m.id));
-  if (filter.phase === 'taskq') taskKeys().forEach(markRead);
+  if (filter.phase === 'taskq') { taskKeys().filter(unreadAnswer).forEach(key => taskFresh.add(key)); taskKeys().forEach(markRead); } else taskFresh.clear();
   if (filter.phase === 'product') PRODUCT.forEach(q => markRead(productKey(q.id)));
   if (filter.phase === 'scope') scopeEntries().forEach(x => markRead(scopeKey(x.index)));
   codeBar(visible);
@@ -1427,7 +1448,12 @@ const shownActions = answer => (answer.actions || []).filter(a => a.kind !== 'am
 const actionsHtml = (answer, source = '') => shownActions(answer).length ? `<div class="answer-actions">${shownActions(answer).map(a => a.kind === 'choose'
   ? `<button type="button" class="c-opt" data-act-choose="${esc(a.id)}" data-act-choice="${esc(a.choice)}" data-act-source="${esc(source)}">${esc(a.label || `Выбрать в ${a.id} вариант ${a.choice}`)}</button>`
   : a.kind === 'amend' ? `<button type="button" class="c-opt" data-act-amend="${esc(a.index)}">${esc(a.label || `Снять из рамок пункт ${a.index}`)}</button>`
-  : `<button type="button" class="c-opt" data-ref="${esc(a.id)}">${esc(a.label || `Открыть ${a.id}`)}</button>`).join('')}</div>` : '';
+  : `<button type="button" class="c-opt" data-ref="${esc(a.id)}">${esc((a.label || `Открыть ${a.id}`) + forkMark(a.id))}</button>`).join('')}</div>` : '';
+function forkMark(id) {
+  if (!entryById[id]?.decision) return '';
+  const chosen = ownerChoice(id);
+  return chosen === undefined ? ' · ждёт выбора' : ` · выбрано: ${optionName(id, chosen)}`;
+}
 function chooseFor(id, choice, source) {
   const e = entryById[id], index = (e?.decision?.options || []).findIndex(o => o.id === choice);
   const open = e && !(e.readonly && !rechoosing(id)) && !sourceOf(e).locked;

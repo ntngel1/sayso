@@ -724,27 +724,58 @@ class ProductQuestionTests(TaskFixture):
         self.assertNotIn("task:1", out.getvalue())
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
-    def test_task_questions_list_shows_answer_with_reask_and_waiting_ones(self):
+    def test_task_questions_are_grouped_into_discussions_with_one_continue_box_on_the_last_answer(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         start = template.index("const TASK = ")
         source = template[start:template.index("function taskView", start)]
-        script = f"""const verdicts = {{ "task:2": {{ v: "ask", note: "А партнёрам?", sent: 2, parent: "task:1" }}, "task:1": {{ v: "ask", note: "Почему?", sent: 1, asked_at: "2026-11-05T10:00" }}, "D-1": {{ v: "ok" }} }};
-const server = {{ rounds: [{{ round: 1, request: {{ items: [{{ id: "task:1" }}] }}, response: {{ items: [{{ id: "task:1", status: "answered", text: "Так решили." }}] }} }},
-  {{ round: 2, request: {{ items: [{{ id: "task:2" }}] }}, response: null }}] }};
+        script = f"""const verdicts = {{ "task:1": {{ v: "ask", note: "Почему одна точка?", sent: 1, asked_at: "2026-11-05T10:00" }},
+  "task:2": {{ v: "ask", note: "Что с письмами?", sent: 2, asked_at: "2026-11-05T11:00" }},
+  "task:3": {{ v: "ask", note: "А партнёрам?", sent: 3, asked_at: "2026-11-05T12:00", parent: "task:1", followup_of: 1 }},
+  "task:4": {{ v: "ask", note: "А кассе?", sent: 4, asked_at: "2026-11-05T13:00", parent: "task:3", followup_of: 3 }},
+  "task:5": {{ v: "ask", note: "Кому именно?", sent: 5, asked_at: "2026-11-05T09:00", parent: "task:2", followup_of: 2 }}, "D-1": {{ v: "ok" }} }};
+const answer = (round, id, text) => ({{ round, request: {{ items: [{{ id }}] }}, response: {{ items: [{{ id, status: "answered", text }}] }} }});
+const server = {{ rounds: [answer(1, "task:1", "Так решили."), answer(2, "task:2", "Не шлём."), answer(3, "task:3", "Тоже одна."), answer(4, "task:4", "И кассе."),
+  {{ round: 5, request: {{ items: [{{ id: "task:5" }}] }}, response: null }}] }};
 const esc = s => String(s ?? ''), richText = esc, ASTATUS = {{ answered: "Ответ" }}, actionsHtml = answer => (answer.actions || []).map(a => `[${{a.id}}]`).join('');
 {source}
-server.rounds[0].response.items[0].actions = [{{ kind: "open", id: "D-1-4" }}];
-console.log(JSON.stringify([taskKeys(), taskQuestionHtml("task:1"), taskQuestionHtml("task:2")]));"""
+server.rounds[3].response.items[0].actions = [{{ kind: "open", id: "D-1-4" }}];
+taskFresh.add("task:4");
+const threads = taskThreads();
+console.log(JSON.stringify([threads, threads.map(taskThreadHtml)]));"""
 
-        keys, answered, waiting = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+        threads, (first, second) = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 
-        self.assertEqual(keys, ["task:1", "task:2"])
-        self.assertIn("Так решили.", answered)
-        self.assertIn('data-task-reask="task:1"', answered)
-        self.assertIn("[D-1-4]", answered)
-        self.assertIn("уточнение к вопросу 1", waiting)
-        self.assertIn("вопрос отправлен, ждёт ответа", waiting)
-        self.assertNotIn("data-task-reask", waiting)
+        self.assertEqual(threads, [["task:1", "task:3", "task:4"], ["task:2", "task:5"]])
+        self.assertIn("Обсуждение 1", first)
+        self.assertEqual(first.count('class="msg you"'), 3)
+        self.assertLess(first.index("Почему одна точка?"), first.index("Так решили."))
+        self.assertLess(first.index("Так решили."), first.index("А партнёрам?"))
+        self.assertLess(first.index("А кассе?"), first.index("И кассе."))
+        self.assertIn('class="msg agent answered unread"', first)
+        self.assertIn("[D-1-4]", first)
+        self.assertEqual((first.count("data-task-reask"), first.count("data-task-followup")), (1, 1))
+        self.assertIn('data-task-reask="task:4"', first)
+        self.assertIn("Обсуждение 2", second)
+        self.assertIn("отправлен, ждёт ответа", second)
+        self.assertNotIn("data-task-reask", second)
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_open_action_on_a_fork_shows_its_choice_or_that_it_waits(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        cut = lambda start, stop: template[template.index(start):template.index(stop, template.index(start))]
+        script = f"""const esc = s => String(s ?? ''), scopeEntries = () => [];
+const fork = (chosen_text, title) => ({{ kind: "decision", decision: {{ chosen_text, options: [{{ id: "a", title }}, {{ id: "b", title: "Обходить" }}] }} }});
+const entryById = {{ "D-1-1": fork("a: Красное", "Красное при праве обхода"), "D-1-2": fork("", "Красное"), "S-1-1": {{ kind: "claim", claim: {{}} }} }}, verdicts = {{}};
+{cut("const chosenOption", "const stateOf")}
+{cut("const optionTitle", "function choiceStatus")}
+{cut("const shownActions", "function chooseFor")}
+console.log(actionsHtml({{ actions: [{{ kind: "open", id: "D-1-1", label: "Красное при праве обхода" }}, {{ kind: "open", id: "D-1-2" }}, {{ kind: "open", id: "S-1-1" }}] }}));"""
+
+        html = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+
+        self.assertIn(">Красное при праве обхода · выбрано: a «Красное при праве обхода»</button>", html)
+        self.assertIn(">Открыть D-1-2 · ждёт выбора</button>", html)
+        self.assertIn(">Открыть S-1-1</button>", html)
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
     def test_closed_question_keeps_an_editable_note_and_can_be_reopened(self):
