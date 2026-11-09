@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import threading
@@ -89,9 +90,28 @@ def pack_summary(name, inputs, responding=False):
 
 
 def responder_summary(inputs, responding):
+    inputs = Path(inputs)
     settings = respond.read_settings(inputs) if inputs.is_dir() else {}
+    failure = rounds.read_complete_json(inputs / RESPOND_FAILURE)
+    claim = next(({"round": item["round"], "kind": item["request"].get("kind") or "batch", "since": item["claim"].get("claimed_at")}
+                  for item in rounds.open_rounds(inputs) if (item["claim"] or {}).get("by") == respond.RESPONDER), None)
     return {"running": responding, "off": settings.get("respond") is False,
-            "session": (settings.get("session") or "")[:8], "failed": respond.failed_round(inputs)}
+            "session": (settings.get("session") or "")[:8],
+            "failed": {"round": failure.get("round"), "error": failure.get("error")} if failure else None,
+            "claim": claim, "last": last_log_line(inputs)}
+
+
+def last_log_line(inputs, limit=120):
+    """Последняя непустая строка respond.log без метки времени; журнал растёт без конца, поэтому читается только хвост."""
+    try:
+        with (inputs / respond.LOG).open("rb") as log:
+            log.seek(max(0, log.seek(0, os.SEEK_END) - 4096))
+            tail = log.read().decode(errors="replace")
+    except FileNotFoundError:
+        return None
+    line = next((line.strip() for line in reversed(tail.splitlines()) if line.strip()), "")
+    line = re.sub(r"^\[[^\]]*\] ", "", line)
+    return (line if len(line) <= limit else line[:limit - 1] + "…") or None
 
 
 def chosen_after(verdict, round_number):
@@ -226,8 +246,9 @@ def make_handler(registry, port, extra_hosts=()):
                 self.send_data(inputs / "data.json")
             elif rest == "/api/state":
                 verdicts = rounds.read_complete_json(inputs / "verdicts.json") or {}
+                responding = bool(respond.lock_holder(registry))
                 self.send_json(200, {"reviewPack": True, "pack": name, "verdicts": verdicts, "rounds": rounds.load_rounds(inputs),
-                                     "build": build_status(inputs), "respond": rounds.read_complete_json(inputs / RESPOND_FAILURE)})
+                                     "build": build_status(inputs), "respond": responder_summary(inputs, responding)})
             else:
                 self.send_json(404, {"error": "не найдено"})
 

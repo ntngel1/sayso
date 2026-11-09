@@ -728,7 +728,9 @@ class ProductQuestionTests(TaskFixture):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         start = template.index("const TASK = ")
         source = template[start:template.index("function taskView", start)]
-        script = f"""const verdicts = {{ "task:1": {{ v: "ask", note: "Почему одна точка?", sent: 1, asked_at: "2026-11-05T10:00" }},
+        state = (Path(page.__file__).parent / "templates" / "page_state.js").read_text()
+        script = f"""{state}
+const verdicts = {{ "task:1": {{ v: "ask", note: "Почему одна точка?", sent: 1, asked_at: "2026-11-05T10:00" }},
   "task:2": {{ v: "ask", note: "Что с письмами?", sent: 2, asked_at: "2026-11-05T11:00" }},
   "task:3": {{ v: "ask", note: "А партнёрам?", sent: 3, asked_at: "2026-11-05T12:00", parent: "task:1", followup_of: 1 }},
   "task:4": {{ v: "ask", note: "А кассе?", sent: 4, asked_at: "2026-11-05T13:00", parent: "task:3", followup_of: 3 }},

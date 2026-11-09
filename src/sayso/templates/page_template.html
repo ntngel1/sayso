@@ -121,6 +121,7 @@ button { font: inherit; color: inherit; }
 .c-send { font: inherit; font-size: 13px; font-weight: 500; border: 0; border-radius: 7px; padding: 6px 12px; cursor: pointer; background: var(--btn); color: var(--btn-ink); }
 .c-send { background: var(--accent); }
 .c-wait { font-size: 13px; color: var(--muted); }
+.c-wait.busy { color: var(--accent); }
 .send-error { color: var(--bad); font-size: 12.5px; }
 p.resign { color: var(--accent); font-weight: 600; }
 .resign-status { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; color: var(--accent); }
@@ -444,7 +445,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(DATA.storageKey + ':' + k, JSON.stringify(v)); } catch (e) {} }
 };
 const verdicts = {};
-const server = { rounds: [], saveTimer: null, pack: null, others: 0, build: null, respond: null };
+const server = { rounds: [], saveTimer: null, pack: null, others: 0, build: null, respond: null, buildKey: null };
 const api = (method, path, body) => fetch(path, { method, headers: { 'X-Review-Pack': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
 const pushVerdicts = () => api('PUT', 'api/verdicts', verdicts).then(response => response.json()).then(async data => {
   const sent = Object.entries(data?.questions || {});
@@ -779,7 +780,7 @@ function taskBar() {
   $('bar').innerHTML = `<b>${esc(PAGE_TITLE)}</b><span class="mono">${esc(DATA.head.slice(0, 9))}</span>
     <label class="sit">показывать по <input type="number" min="1" inputmode="numeric" id="sitting" value="${sitting.size}" aria-label="Карточек за раз"></label>
     <span class="t-screens push">${screens.map(([key, name, n, off]) => `<button type="button" class="linkish" data-phase="${key}" aria-pressed="${filter.phase === key}"${off ? ' disabled' : ''}>${name} · ${n}</button>`).join('')}${scopeButton()}</span>
-    ${buildHtml()}${unreadHtml()}${batchHtml()}<a class="back-small" href="/">все проверки${server.others ? ` (${server.others})` : ''}</a>`;
+    ${buildHtml()}${unreadHtml()}${respondHtml()}${batchHtml()}<a class="back-small" href="/">все проверки${server.others ? ` (${server.others})` : ''}</a>`;
   $('view-queue').firstElementChild.classList.toggle('screen', !!filter.phase);
   taskFilters();
 }
@@ -874,11 +875,17 @@ function taskMessagesHtml(key) {
   return `<div class="msg you"><span class="who">Ты · вопрос ${esc(taskNum(key))} · ${taskWhen(v)}</span><span class="txt">${richText(v.note)}</span></div>
     ${answer ? `<div class="msg agent ${esc(answer.status)}${taskFresh.has(key) ? ' unread' : ''}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}</span><span class="txt">${esc(answer.text)}</span>${actionsHtml(answer)}</div>` : ''}`;
 }
+function taskWaitText(sent) {
+  if (!sent) return 'отправляется…';
+  const r = responderState(server.respond, server.rounds, new Date().toISOString());
+  if (['busy', 'failed'].includes(r?.state) && r.round === sent) return r.text;
+  return r?.state === 'none' ? 'Ждёт ответчика — он не запущен' : 'отправлен, ждёт ответа…';
+}
 function taskThreadHtml(keys) {
   const root = keys[0], last = keys[keys.length - 1], topic = String(verdicts[root].note || '').replace(/\s+/g, ' ').trim();
   const tail = taskAnswer(last)
     ? `<div class="task-ask"><textarea data-task-followup="${esc(last)}" rows="1" placeholder="Продолжить"></textarea><button type="button" class="c-opt" data-task-reask="${esc(last)}">Продолжить</button></div>`
-    : `<div class="msg agent wait"><span class="who">Агент</span><span>${verdicts[last].sent ? 'отправлен, ждёт ответа…' : 'отправляется…'}</span></div>`;
+    : `<div class="msg agent wait"><span class="who">Агент</span><span>${esc(taskWaitText(verdicts[last].sent))}</span></div>`;
   return `<section class="p-card"><div class="p-head"><b>Обсуждение ${esc(taskNum(root))}</b><span class="p-status">${taskWhen(verdicts[last])}</span></div>
     <p class="c-desc">${esc(topic.length > 80 ? `${topic.slice(0, 79)}…` : topic)}</p>
     <div class="thread">${keys.map(taskMessagesHtml).join('')}</div>${tail}</section>`;
@@ -1157,24 +1164,26 @@ function alertBar(text) {
   if (bar) bar.insertAdjacentHTML('beforeend', `<span class="send-error">${esc(text)}</span>`);
 }
 
-const buildKey = (build, respond) => JSON.stringify([build && [build.behind, build.error, build.head], respond && [respond.round, respond.error]]);
+const buildKey = () => JSON.stringify([server.build && [server.build.behind, server.build.error, server.build.head],
+  responderState(server.respond, server.rounds, new Date().toISOString())]);
 function respondHtml() {
-  const r = server.respond;
-  return r ? `<span class="send-error" title="удали respond-failure.json, чтобы ответчик взял раунд снова">Ответчик упал на раунде ${esc(String(r.round))}: ${esc(r.error || '')}</span>` : '';
+  const r = responderState(server.respond, server.rounds, new Date().toISOString());
+  return r ? `<span class="${r.cls}" title="${esc(r.title)}">${esc(r.text)}</span>` : '';
 }
 function buildHtml() {
   const b = server.build;
-  if (!b || (!b.behind && !b.error)) return respondHtml();
+  if (!b || (!b.behind && !b.error)) return '';
   const where = `пакет собран на ${esc(b.built.slice(0, 9))}, в ветке ${esc(b.head.slice(0, 9))}`;
   const text = b.error ? `Пересборка упала: ${esc(b.error)}` : `Пакет отстал от ветки: ${where}`;
-  return `${respondHtml()}<span class="send-error build-stale" title="${b.error ? where : 'sayso rebuild или serve --watch'}">${text}</span>`;
+  return `<span class="send-error build-stale" title="${b.error ? where : 'sayso rebuild или serve --watch'}">${text}</span>`;
 }
 async function syncBuild() {
   try {
     const state = await (await api('GET', 'api/state')).json();
-    const changed = buildKey(state.build, state.respond) !== buildKey(server.build, server.respond);
     server.build = state.build || null;
     server.respond = state.respond || null;
+    const key = buildKey(), changed = key !== server.buildKey;
+    server.buildKey = key;
     return changed;
   } catch (err) { return false; }
 }
@@ -1201,6 +1210,7 @@ async function connect() {
   server.pack = state.pack || null;
   server.build = state.build || null;
   server.respond = state.respond || null;
+  server.buildKey = buildKey();
   await syncOthers();
   regroup();
   const kept = carry.state && restore(carry.state);
@@ -1210,7 +1220,7 @@ async function connect() {
   if (kept) restoreView(carry.state); else scrollCurrentIntoView();
   every(async () => { if (server.rounds.some(r => !r.response) && await syncRounds()) refreshQueue(); }, 4000);
   every(async () => { if (await syncOthers()) refreshQueue(); }, 10000);
-  every(async () => { if (await syncBuild()) refreshQueue(); }, 10000);
+  every(async () => { if (await syncBuild()) refreshQueue(); }, 5000);
 }
 
 const staleVerdict = (id, v) => {
@@ -1534,7 +1544,7 @@ function codeBar(visible) {
   const c = counts();
   $('bar').innerHTML = `${backHtml()}<b>${esc(PAGE_TITLE)}</b><span class="mono">${DATA.head.slice(0, 7)}</span>
     ${scopeButton()}${buildHtml()}${unreadHtml()}<span class="push">${c.done} / ${c.total}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}
-    ${batchHtml()}`;
+    ${respondHtml()}${batchHtml()}`;
 }
 
 function codeNav(visible) {

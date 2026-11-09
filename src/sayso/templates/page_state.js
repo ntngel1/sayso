@@ -112,7 +112,24 @@ function wordDiff(a, b) {
   return ops;
 }
 
+const ROUND_WORDS = { batch: 'пачку', question: 'вопрос', amendment: 'поправку' };
+function responderState(respond, rounds, nowIso) {
+  if (!respond) return null;
+  const { claim, failed } = respond;
+  if (respond.running && claim) {
+    const kind = (rounds || []).find(r => r.round === claim.round)?.request?.kind || claim.kind || 'batch';
+    const minutes = Math.floor((Date.parse(nowIso) - Date.parse(claim.since)) / 60000);
+    return { state: 'busy', round: claim.round, cls: 'c-wait busy', title: respond.last || '',
+      text: `Ответчик разбирает ${ROUND_WORDS[kind] || 'раунд'} ${claim.round} · ${minutes >= 1 ? `${minutes} мин` : 'только что'}` };
+  }
+  if (failed) return { state: 'failed', round: failed.round, cls: 'send-error', text: `Ответчик упал на раунде ${failed.round}: ${failed.error || ''}`,
+    title: 'удали respond-failure.json, чтобы ответчик взял раунд снова' };
+  if (respond.off) return { state: 'off', cls: 'c-wait', text: 'Ответчик выключен для этого пакета', title: 'pack.yaml respond: false' };
+  if (!respond.running) return { state: 'none', cls: 'send-error', text: 'Ответчика нет', title: 'запусти sayso serve --watch --respond или sayso respond' };
+  return { state: 'listening', cls: 'c-wait', text: `Ответчик слушает${respond.session ? ` · сессия ${respond.session}` : ''}`, title: respond.last || '' };
+}
+
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
 
-if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, OPEN_STATUSES, JUDGE_WORDS };
+if (typeof module !== 'undefined') module.exports = { itemState, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, OPEN_STATUSES, JUDGE_WORDS };

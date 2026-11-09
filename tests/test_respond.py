@@ -1,10 +1,13 @@
 import contextlib
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -382,7 +385,57 @@ class ServeRespondTest(unittest.TestCase):
 
         summary = serve.pack_summary("pack", self.inputs, True)["respond"]
 
-        self.assertEqual(summary, {"running": True, "off": False, "session": "01234567", "failed": 3})
+        self.assertEqual(summary, {"running": True, "off": False, "session": "01234567", "failed": {"round": 3, "error": "x"},
+                                   "claim": None, "last": None})
+
+    def pack_state(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), None)
+        port = server.server_address[1]
+        server.RequestHandlerClass = serve.make_handler(self.registry, port)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            connection = HTTPConnection("127.0.0.1", port)
+            connection.request("GET", "/p/pack/api/state", headers={"X-Review-Pack": "1"})
+            return json.loads(connection.getresponse().read())["respond"]
+        finally:
+            connection.close()
+            server.shutdown()
+            server.server_close()
+
+    def test_pack_state_shows_responder_running_while_lock_pid_is_alive(self):
+        respond.lock_path(self.registry).write_text(str(os.getpid()))
+
+        self.assertTrue(self.pack_state()["running"])
+
+    def test_pack_state_shows_no_responder_when_lock_pid_is_dead(self):
+        finished = subprocess.Popen(["true"])
+        finished.wait()
+        respond.lock_path(self.registry).write_text(str(finished.pid))
+
+        self.assertFalse(self.pack_state()["running"])
+
+    def test_pack_state_shows_round_claimed_by_responder(self):
+        rounds.create_round(self.inputs, [{"id": "C-1"}], "abc")
+        rounds.create_round(self.inputs, [{"id": "task:1"}], "abc", kind="question")
+        rounds.claim_round(self.inputs, 1, "pid 42", now=1700000000)
+        rounds.claim_round(self.inputs, 2, respond.RESPONDER, now=1700000000)
+
+        claim = self.pack_state()["claim"]
+
+        self.assertEqual(claim, {"round": 2, "kind": "question", "since": "2023-11-14T22:13:20+00:00"})
+
+    def test_pack_state_shows_responder_turned_off_by_pack(self):
+        (self.inputs / "respond.yaml").write_text(yaml.safe_dump({"repo": str(self.root), "respond": False}))
+
+        self.assertTrue(self.pack_state()["off"])
+
+    def test_pack_state_shows_last_log_line_without_time_and_cut(self):
+        respond.write_log(self.inputs, 1, "продолжаю сессию 0123")
+        respond.write_log(self.inputs, 2, "x" * 200)
+
+        last = self.pack_state()["last"]
+
+        self.assertEqual((last[:14], len(last), last[-1]), ("раунд 2: xxxxx", 120, "…"))
 
 
 if __name__ == "__main__":
