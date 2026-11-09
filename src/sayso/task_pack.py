@@ -9,7 +9,7 @@ import yaml
 
 from sayso import adapters, approvals, config, draft_pack, mutations_plan, pin_pack, pins, questions, rounds, weakening
 
-SECTIONS = ("forks", "tests", "resign", "verify", "optional", "signed")
+SECTIONS = ("forks", "tests", "resign", "retire", "verify", "optional", "signed", "retired")
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
 PIN_VERDICTS = {"approved": "тест про это", "rejected": "не про это"}
 DRAFT_KINDS = ("scenario", "decision", "assumption")
@@ -131,7 +131,7 @@ def decided_summary(spec, items, flows, signed):
             continue
         lines = {"scenarios": [], "decisions": [], "assumptions": []}
         for item in members:
-            if not item.get("readonly"):
+            if not item.get("readonly") or item["section"] == "retired":
                 continue
             source, entry = raw[item["id"]], signed.get(item["id"], {})
             line = {"id": item["id"], "title": approvals.flat(source.get("title")), "summary": approvals.flat(source.get("summary")),
@@ -167,7 +167,14 @@ def decided_markdown(sections):
 
 
 def mark_spec(item, entry):
-    """Пункт спеки: без подписи — к развилкам, подписан по прежнему тексту — к переподписи, подписан — только для чтения."""
+    """Пункт спеки: без подписи — к развилкам, подписан по прежнему тексту — к переподписи, подписан — только для чтения.
+    Снятый пункт (`retired`) без подписи снятия — к подписи снятия, со снятием подписанным — только для чтения вне очереди."""
+    current = entry is not None and entry.get("hash") == item["hash"]
+    if item.get("retired") and not current:
+        return {**item, "phase": "spec", "section": "retire", "queue": True, "mode": "draft",
+                **({"stale": draft_pack.signed_as(entry), "resign_at": entry.get("at")} if entry else {})}
+    if item.get("retired") and entry.get("verdict") == "approved":
+        return {**item, "phase": "spec", "section": "retired", "queue": False, "mode": "draft", "readonly": True, "signed": signed_text(entry)}
     if entry is None:
         return {**item, "phase": "forks", "section": "forks", "queue": True, "mode": "draft"}
     if entry.get("hash") != item["hash"]:
@@ -293,7 +300,7 @@ def pin_items(spec, journal, locate, flow_by_scenario, pinned, signed=None, resu
     items = []
     for record in pin_pack.merge_journal(journal):
         scenario = scenarios.get(record["scenario"])
-        if scenario is None:
+        if scenario is None or approvals.retired_of(scenario):
             continue
         record["mutations"] = [{**mutation, **{key: result[key] for key in TRIAGE_FIELDS if result.get(key)}}
                                for mutation in record["mutations"] for result in [mutation_result(results or {}, mutation)]]
@@ -485,13 +492,13 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
     for name in ("claims.json", "decisions.json", "assumptions.json"):
         files[name]["items"] = [mark_spec(item, signed.get(item["id"])) for item in files[name]["items"]]
     resign = {item["id"]: (kind, signed[item["id"]]["hash"]) for name, kind in zip(("claims.json", "decisions.json", "assumptions.json"), DRAFT_KINDS)
-              for item in files[name]["items"] if item["section"] == "resign"}
+              for item in files[name]["items"] if item["section"] in ("resign", "retire") and item["id"] in signed}
     versions = history(resign) if history and resign else {}
     for name, kind in zip(("claims.json", "decisions.json", "assumptions.json"), DRAFT_KINDS):
         for item in files[name]["items"]:
             if kind == "scenario" and item["section"] == "forks" and (item.get("risk") in ("medium", "low") or raw[item["id"]].get("kind") == "guard"):
                 item["group"] = True
-            if item["section"] != "resign":
+            if item["section"] not in ("resign", "retire"):
                 continue
             version = versions.get(item["id"])
             if version:
@@ -655,7 +662,7 @@ def main(argv=None, prog=None):
     spec_items = [item for item in items if item["phase"] == "spec"]
     tests = [item for item in items if "pin" in item]
     print(f"Пакет {out}: к подписи {len(queued)} — развилки {sections['forks']}, тесты {sections['tests']}, переподписи {sections['resign']}, "
-          f"проверка {sections['verify']}")
+          f"снятия {sections['retire']}, проверка {sections['verify']}")
     print(f"Спека: подписано {sum(1 for item in spec_items if item.get('readonly'))} из {len(spec_items)}; "
           f"тесты: сценариев {len(tests)}, подписано {sum(1 for item in tests if item.get('readonly'))}, не high без подписи {sections['optional']}, "
           f"тестов не найдено {len(missing)}")
@@ -683,6 +690,9 @@ def main(argv=None, prog=None):
     resign = [item["id"] for item in items if item["section"] == "resign"]
     if resign:
         print(f"Переподпись ({len(resign)}): {', '.join(resign)}")
+    retire = [item["id"] for item in items if item["section"] == "retire"]
+    if retire:
+        print(f"Снятие ({len(retire)}): {', '.join(retire)}")
     return 0
 
 

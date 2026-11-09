@@ -1644,5 +1644,59 @@ class RebuildTests(TaskFixture):
         self.assertIn("pack.yaml", err.getvalue())
 
 
+class RetiredTests(TaskFixture):
+
+    RETIRED = {"by": "D-1-1", "moved_to": ["S-1-1"], "note": "отказ по правам теперь в Тогда S-1-1"}
+
+    def retire(self, retired=RETIRED):
+        scenarios = yaml.safe_load((self.spec / "scenarios.yaml").read_text())
+        (self.spec / "scenarios.yaml").write_text(yaml.safe_dump([{**item, "retired": retired} if item["id"] == "S-1-2" else item for item in scenarios],
+                                                                 allow_unicode=True, sort_keys=False))
+
+    def test_hash_of_items_without_retired_stays_as_before(self):
+        scenario = {"id": "S-1-1", "title": "Админ возвращает продажу", "given": "продажа оплачена", "when": "админ вызывает возврат", "then": "ответ 200", "kind": "new"}
+
+        self.assertEqual((approvals.item_hash("scenario", scenario), approvals.item_hash("assumption", {"title": "Касса", "assumption": "касса отвечает"})),
+                         ("465306515a29", "c9d6e074cfd5"))
+
+    def test_retired_changes_hash_and_so_do_its_reason_and_targets(self):
+        scenario = {"title": "Админ возвращает продажу", "given": "продажа оплачена", "when": "админ вызывает возврат", "then": "ответ 200", "kind": "new"}
+        hashes = {approvals.item_hash("scenario", {**scenario, **extra}) for extra in
+                  ({}, {"retired": self.RETIRED}, {"retired": {**self.RETIRED, "moved_to": []}}, {"retired": {**self.RETIRED, "by": "AM-1-1"}},
+                   {"retired": {**self.RETIRED, "note": "другая заметка"}})}
+
+        self.assertEqual(len(hashes), 4)
+
+    def test_unsigned_retirement_goes_to_the_queue_with_previous_signature_and_signed_edit(self):
+        self.sign([*self.closed_forks(), self.signature("S-1-2", verdict="approved")])
+        self.retire()
+
+        item = self.build_task()["S-1-2"]
+
+        self.assertEqual((item["section"], item["queue"], item["mode"], item["retired"]), ("retire", True, "draft", self.RETIRED))
+        self.assertIn("текст изменился после подписи: было «верно»", item["stale"])
+        self.assertEqual([field["ops"] for field in item["signed_edit"]["fields"]], [None, None, None, None])
+        self.assertIn("снятия 1", self.output)
+
+    def test_retired_scenario_has_no_test_to_sign(self):
+        self.retire()
+
+        self.assertNotIn("pin:S-1-2", self.build_task())
+
+    def test_approve_marks_retirement_signature_and_next_build_keeps_it_out_of_the_queue(self):
+        self.sign(self.closed_forks())
+        self.retire()
+        item = self.build_task()["S-1-2"]
+
+        signed, _, _ = self.approve_task({"S-1-2": {"v": "ok", "choice": "retire", "choiceText": "снятие подтверждено", "hash": item["hash"]}})
+        retired = self.build_task()["S-1-2"]
+
+        self.assertEqual({key: value for key, value in next(entry for entry in signed if entry["id"] == "S-1-2").items() if key != "at"},
+                         {"id": "S-1-2", "hash": item["hash"], "by": "kirill", "verdict": "approved", "retired": True})
+        self.assertEqual((retired["section"], retired["queue"], retired["readonly"]), ("retired", False, True))
+        self.assertTrue(retired["signed"].startswith("снятие подтверждено, kirill"))
+        self.assertNotIn("S-1-2", [line["id"] for flow in json.loads((self.pack / "decided.json").read_text())["flows"] for line in flow["scenarios"]])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -125,10 +125,10 @@ def verify_dir(spec_dir):
 
 
 def unpinned_high(draft, signed, states, pinned):
-    """Тело теста против worktree сверяют `rebuild` и `approve`: здесь действует их пометка `stale`."""
+    """Тело теста против worktree сверяют `rebuild` и `approve`: здесь действует их пометка `stale`. Снятому сценарию тест не нужен."""
     approved = {entry.get("scenario") for entry in pinned if entry.get("verdict") == "approved" and not entry.get("stale")}
     return [point(scenario) for scenario in draft["scenario"]
-            if scenario.get("risk") == "high" and scenario.get("kind") != "guard" and scenario["id"] not in approved
+            if scenario.get("risk") == "high" and scenario.get("kind") != "guard" and scenario["id"] not in approved and not approvals.retired_of(scenario)
             and states.get(scenario["id"], ("",))[0] != "dropped"
             and (approvals.current_signature(signed, "scenario", scenario) or {}).get("verdict") == "approved"]
 

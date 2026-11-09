@@ -459,11 +459,13 @@ const TASK_GROUPS = [
   { name: 'Развилки', why: 'новые пункты спеки без подписи' },
   { name: 'Тесты', why: 'high или изменились после подписи: тест про сценарий?' },
   { name: 'Переподписи', why: 'текст изменился после подписи' },
+  { name: 'Снятие', why: 'сценарий снимается, остаток перенесён' },
   { name: 'Проверка', why: 'остаток сверки заказанного и сделанного' },
   { name: 'Тесты не high', why: 'подпись не обязательна' },
-  { name: 'Подписано', why: 'только для чтения' }
+  { name: 'Подписано', why: 'только для чтения' },
+  { name: 'Снято', why: 'снятие подписано' }
 ];
-const TASK_SECTIONS = ['forks', 'tests', 'resign', 'verify', 'optional', 'signed'];
+const TASK_SECTIONS = ['forks', 'tests', 'resign', 'retire', 'verify', 'optional', 'signed', 'retired'];
 const GROUPS = DATA.task ? TASK_GROUPS : [
   { name: 'Ответы', why: 'агент ответил на пачку' },
   { name: 'Решения', why: 'поведение выбрал не ты' },
@@ -660,7 +662,8 @@ function guardTableHtml() {
   }).join('')}</tbody></table></div>`;
 }
 
-const verdictChoices = e => sourceOf(e).verify?.choices ? sourceOf(e).verify.choices.map(c => ({ key: c.v, v: c.v, title: c.title })) : [
+const RETIRE_CHOICES = [{ key: 'retire', v: 'ok', title: 'Подтверждаю снятие', choiceText: 'снятие подтверждено' }, { key: 'bad', v: 'bad', title: 'Ошибка' }, { key: 'ask', v: 'ask', title: 'Вопрос' }];
+const verdictChoices = e => sourceOf(e).verify?.choices ? sourceOf(e).verify.choices.map(c => ({ key: c.v, v: c.v, title: c.title })) : sourceOf(e).retired ? RETIRE_CHOICES : [
   { key: 'ok', v: 'ok', title: pinMode(e) ? 'Тест про это' : smallEdit(e) ? 'Подтверждаю правку' : 'Верно' },
   { key: 'bad', v: 'bad', title: pinMode(e) ? 'Не про это — опишу' : 'Ошибка' },
   { key: 'ask', v: 'ask', title: 'Вопрос' }
@@ -1678,6 +1681,16 @@ function branchHtml(e) {
   if (c.exclusive_with?.length) lines.push(`<span class="lbl">Взаимоисключающий с</span> ${c.exclusive_with.map(id => entryById[id] ? idLink(id) : esc(id)).join(', ')}`);
   return lines.map(line => `<p class="para">${line}</p>`).join('');
 }
+function retireHtml(e) {
+  const r = sourceOf(e).retired;
+  if (!r) return '';
+  const by = String(r.by || ''), moved = r.moved_to || [];
+  const reason = /^D-/.test(by) && entryById[by] ? idLink(by) : /^AM-/.test(by) ? `<button type="button" class="linkish mono" data-phase="scope">${esc(by)}</button>` : esc(by);
+  const head = `${e.kind === 'assumption' ? 'Допущение' : 'Сценарий'} ${sourceOf(e).section !== 'retired' ? 'снимается' : e.kind === 'assumption' ? 'снято' : 'снят'}`;
+  const rest = moved.length ? `<p class="para"><span class="lbl">Остаток перенесён в</span> ${moved.map(id => entryById[id] ? idLink(id) : esc(id)).join(', ')}${r.note ? ': ' + esc(r.note) : ''}</p>`
+    : r.note ? `<p class="para"><span class="lbl">Перенесено:</span> ${esc(r.note)}</p>` : '';
+  return `<p class="c-desc resign">${head}</p><p class="para"><span class="lbl">Причина:</span> ${reason}</p>${rest}`;
+}
 function codeBody(x) {
   if (x.missing) return `<div class="c-empty">Файла нет в коммите ${esc(x.path)}</div>`;
   if (!x.lines?.length) return '<div class="c-empty">Нет строк для показа</div>';
@@ -1711,6 +1724,7 @@ function codeDetail(e, visible) {
       ${titleBlockHtml(e)}
       ${pinMode(e) ? evidenceHtml(e) : ''}
       ${pinMode(e) && sourceOf(e).scenario_signed_at ? `<p class="c-desc pin-of">Сценарий подписан ${esc(dayMonth(sourceOf(e).scenario_signed_at))}; это подпись теста к нему</p>` : ''}
+      ${retireHtml(e)}
       ${branchHtml(e)}
       ${decisionFromHtml(e)}
       ${relatedHtml(e)}
@@ -1773,7 +1787,7 @@ function choose(key) {
   if (last?.stale && pressed(e, o)) verdicts[e.id] = { history: v.history };
   else if (last && !v.sent && (resigned ? pressed(e, o) : last.choice === key)) undoRechoice(e.id);
   else if (pressed(e, o)) { if (last) return; delete verdicts[e.id]; }
-  else verdicts[e.id] = { note: v?.note || '', clarify: !!v?.clarify, v: o.v, choice: o.key, choiceText: o.title, ...(last ? { history: v.history } : {}) };
+  else verdicts[e.id] = { note: v?.note || '', clarify: !!v?.clarify, v: o.v, choice: o.key, choiceText: o.choiceText || o.title, ...(last ? { history: v.history } : {}) };
   saveVerdicts();
   if (verdicts[productKey(e.id)]?.status === 'rechoosing' && verdicts[e.id]?.v) setProduct(e.id, { status: 'closed', resolution: 'rechosen', closed_at: today() });
   if (draftMode(e)) { refreshQueue(); return; }
@@ -1796,7 +1810,7 @@ function historyWith(id, round) {
 function rechoose(id, o, round) {
   const { reply, sent, history, ...v } = verdicts[id];
   if (canRechoose(entryById[id]) && v.choice === o.key) return;
-  verdicts[id] = { ...v, note: '', clarify: false, v: o.v, choice: o.key, choiceText: o.title, history: historyWith(id, round) };
+  verdicts[id] = { ...v, note: '', clarify: false, v: o.v, choice: o.key, choiceText: o.choiceText || o.title, history: historyWith(id, round) };
   saveVerdicts();
   refreshQueue();
   if (needsNote(entryById[id])) $('note')?.focus();

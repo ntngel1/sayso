@@ -1,4 +1,5 @@
 import argparse
+from difflib import SequenceMatcher
 import json
 from pathlib import Path
 import re
@@ -417,6 +418,9 @@ VAGUE_WORDS = ("быстро", "корректно", "правильно", "ка
 VAGUE = re.compile(r"(?<!\w)(" + "|".join(re.escape(word) for word in VAGUE_WORDS) + r")\w*", re.IGNORECASE)
 TASK_ID = re.compile(r"^[SDA]-(\d+)-")
 MATRIX_FILE = "matrix-candidate.yaml"
+NEGATION = re.compile(r"(?<!\w)(нет|не|отсутству\w*)(?!\w)")
+PHRASE_BREAK = re.compile(r"[;,:]|[.!?]\s")
+SIDE_EFFECT_OVERLAP = 25
 MODES = {"full", "light"}
 LIGHT_FACTS = ("forks", "irreversible", "footprint")
 LIGHT_FOOTPRINT = 10
@@ -477,6 +481,54 @@ def draft_scenario(report, scenario, ids, decisions, foreign):
             report.warn(where, f"{field}: расплывчатое «{word}» — два человека прочтут по-разному")
 
 
+def draft_retired(report, item, name, ids):
+    if "retired" not in item:
+        return
+    where, retired = f"{name}:{item.get('id')}", item["retired"]
+    if not isinstance(retired, dict) or not approvals.flat(retired.get("by")):
+        report.error(where, "retired без by: чем снят — D-…, AM-… или причина словами")
+        return
+    if "moved_to" in retired and not isinstance(retired["moved_to"], list):
+        report.error(where, f"retired.moved_to: {retired['moved_to']!r}, ожидается список сценариев")
+    for target in listed(retired.get("moved_to")):
+        if ids.get(target) != "scenarios.yaml":
+            report.error(where, f"retired.moved_to: сценария {target} нет в scenarios.yaml")
+
+
+def vanished(report, signed, ids):
+    """Подписанный сценарий из файла не удаляют: снятие подписывает владелец, иначе подпись пропадает молча."""
+    for entry in signed:
+        item_id = str(entry.get("id") or "")
+        if item_id.startswith("S-") and entry.get("verdict") == "approved" and item_id not in ids:
+            report.error(f"scenarios.yaml:{item_id}", f"подписанный сценарий {item_id} исчез из спеки: пометь retired с причиной и moved_to или верни")
+
+
+def overlaps(text, other):
+    if len(other) < SIDE_EFFECT_OVERLAP:
+        return False
+    match = SequenceMatcher(a=text, b=other, autojunk=False).find_longest_match(0, len(text), 0, len(other))
+    return match.size >= SIDE_EFFECT_OVERLAP
+
+
+def side_effect_of(scenario, others):
+    """Побочное следствие: `then` — одна фраза с отрицанием, а предусловие — чужое действие или исход: `given` повторяет
+    чужие `when` или `then`, `when` — чужой `then`."""
+    then = norm(scenario.get("then")).rstrip(".")
+    if PHRASE_BREAK.search(then) or not NEGATION.search(then):
+        return None
+    given, when = norm(scenario.get("given")), norm(scenario.get("when"))
+    return next((other.get("id") for other in others if other is not scenario and (
+        overlaps(given, norm(other.get("when"))) or overlaps(given, norm(other.get("then"))) or overlaps(when, norm(other.get("then"))))), None)
+
+
+def side_effects(report, scenarios):
+    for scenario in scenarios:
+        main = side_effect_of(scenario, scenarios)
+        if main:
+            report.warn(f"scenarios.yaml:{scenario.get('id')}", f"{scenario.get('id')} похоже на побочное следствие {main}: "
+                                                               f"перенеси его Тогда в {main} или оставь с обоснованием")
+
+
 def draft_replaces(report, scenario, capability):
     where, replaced = f"scenarios.yaml:{scenario.get('id')}", scenario.get("replaces")
     if not replaced:
@@ -530,12 +582,14 @@ def exclusive(first, second):
 
 
 def draft_scenario_set(report, scenarios, change):
+    """Снятые сценарии остаются братьями своих позитивных, но сами не проверяются."""
+    negated = {scenario["negative_of"] for scenario in scenarios if scenario.get("negative_of")}
+    scenarios = [scenario for scenario in scenarios if not scenario.get("retired")]
     by_id = {scenario.get("id"): scenario for scenario in scenarios}
     for scenario in scenarios:
         for other in scenario.get("exclusive_with") or []:
             if other in by_id and scenario.get("id") not in (by_id[other].get("exclusive_with") or []):
                 report.warn(f"scenarios.yaml:{scenario.get('id')}", f"exclusive_with не взаимен: {other} не исключает {scenario.get('id')}; в очереди пара и так взаимна")
-    negated = {scenario["negative_of"] for scenario in scenarios if scenario.get("negative_of")}
     covered_rules = {by_id[item_id].get("rule") for item_id in negated if item_id in by_id and by_id[item_id].get("rule")}
     for scenario in scenarios:
         if (scenario.get("kind") == "new" and not scenario.get("negative_of") and scenario.get("id") not in negated
@@ -552,6 +606,7 @@ def draft_scenario_set(report, scenarios, change):
             if same and norm(first.get("then")) != norm(second.get("then")) and not exclusive(first, second):
                 report.error(f"scenarios.yaml:{first.get('id')}", f"противоречие или недостающая ветвь: у {second.get('id')} те же given и when, "
                                                                    "а then другой; разведи их exclusive_with или requires")
+    side_effects(report, scenarios)
 
 
 def draft_mode(report, draft):
@@ -657,6 +712,7 @@ def check_draft(spec_dir, pack=None):
         draft = gate.load_spec(spec_dir)
         matrix = (yaml.safe_load((spec_dir / MATRIX_FILE).read_text()) or {}) if (spec_dir / MATRIX_FILE).exists() else None
         capability = approvals.capability_scenarios(spec_dir)
+        signed = gate.read_list(spec_dir / "approvals.yaml")
     except (OSError, ValueError, yaml.YAMLError) as error:
         report.error(str(spec_dir), str(error))
         return report
@@ -673,10 +729,13 @@ def check_draft(spec_dir, pack=None):
         dependents.setdefault((scenario.get("requires") or {}).get("decision"), []).append(scenario.get("id"))
         draft_scenario(report, scenario, ids, decisions, foreign)
         draft_replaces(report, scenario, capability)
+        draft_retired(report, scenario, "scenarios.yaml", ids)
     for decision in draft["decision"]:
         draft_decision(report, decision, ids, foreign, dependents.get(decision.get("id"), []))
     for assumption in draft["assumption"]:
         draft_assumption(report, assumption)
+        draft_retired(report, assumption, "assumptions.yaml", ids)
+    vanished(report, signed, ids)
     draft_scenario_set(report, draft["scenario"], draft["change"])
     draft_mode(report, draft)
     draft_abandoned(report, draft["change"])

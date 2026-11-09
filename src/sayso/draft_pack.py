@@ -182,6 +182,8 @@ def replaced_of(scenario, capability):
 
 
 def signature_text(entry):
+    if entry.get("retired"):
+        return "снятие подтверждено"
     if "chosen" in entry:
         return f"свой вариант: {approvals.flat(entry.get('own'))}" if entry["chosen"] == "own" else f"вариант {entry['chosen']}"
     if entry.get("chosen_via") == "group":
@@ -250,6 +252,7 @@ def convert(draft, head, signed=None):
             "facts": scenario_facts(scenario, by_id, negatives.get(scenario["id"], [])),
             **({"guard": {"tests": test_names(scenario)}} if scenario.get("kind") == "guard" else {}),
             **({"replaced": replaced_of(scenario, draft.get("capability_scenarios") or {})} if scenario.get("replaces") else {}),
+            **({"retired": approvals.retired_of(scenario)} if approvals.retired_of(scenario) else {}),
             "hash": approvals.item_hash("scenario", scenario)})
 
     decision_items = []

@@ -57,7 +57,8 @@ function itemState(item, verdict, rounds, context = {}) {
   if (queueState === 'dropped') return result('dropped', branch ? `выбран другой вариант ${stateShortId(source.requires.decision)}` : source.queue_reason || 'вне выбранной ветви');
   if (queueState === 'waits_decision') return result('waits_decision', source.queue_reason || `ждёт ${stateShortId(source.requires?.decision)}`);
   if (source.locked) return result('waits_decision', 'заблок.', { detail: source.pin_reason ? `заблок. · ${PIN_REASON(source.pin_reason)}` : '' });
-  if (item.readonly && !context.rechoosing) return result('signed_readonly', source.docs ? 'документ' : '✓', { detail: source.signed || '' });
+  if (item.readonly && !context.rechoosing) return result('signed_readonly', source.docs ? 'документ' : source.section === 'retired' ? 'снят' : '✓', { detail: source.signed || '' });
+  if (!v.v && source.retired) return result('unsigned', 'снимается — подтверди');
   if (!v.v && (v.history?.at(-1)?.stale || source.stale || source.section === 'resign' || source.queue_state === 'stale'))
     return result('stale', source.resign_at ? `текст изменён после подписи ${stateDayMonth(source.resign_at)}` : 'изменён',
       source.pin_reason ? { detail: PIN_REASON(source.pin_reason) } : {});

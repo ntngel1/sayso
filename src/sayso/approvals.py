@@ -26,14 +26,27 @@ def flat(value):
     return " ".join(str(value or "").split())
 
 
+def retired_of(item):
+    retired = item.get("retired")
+    return retired if isinstance(retired, dict) else None
+
+
+def retired_text(item):
+    """Снятие входит в хэш, только когда оно есть: подпись снятия не совпадает с подписью текста, а хэши остальных пунктов прежние."""
+    retired = retired_of(item)
+    if retired is None:
+        return []
+    return [f"retired: {flat(retired.get('by'))} -> {', '.join(flat(target) for target in retired.get('moved_to') or [])}"]
+
+
 def canonical_text(kind, item):
     if kind == "scenario":
-        parts = [item.get(field) for field in ("title", "given", "when", "then", "kind")]
+        parts = [*[item.get(field) for field in ("title", "given", "when", "then", "kind")], *retired_text(item)]
     elif kind == "decision":
         parts = [item.get("title"), item.get("question"),
                  *[f"{option.get('id')}: {flat(option.get('text'))} | {flat(option.get('consequence'))}" for option in item.get("options") or []]]
     else:
-        parts = [item.get("title"), item.get("assumption")]
+        parts = [item.get("title"), item.get("assumption"), *retired_text(item)]
     return "\n".join(flat(part) for part in parts)
 
 
@@ -337,6 +350,7 @@ def build(pack, draft, by, previous=(), now=None):
                 continue
             entry = {"id": item["id"], "hash": current, "by": by, "at": at,
                      **{key: value for key, value in signed.items() if value != ""},
+                     **({"retired": True} if retired_of(item) and signed.get("verdict") == "approved" else {}),
                      **({"rechosen": True} if verdict.get("history") else {})}
             old = previous.get(item["id"])
             if old and {**old, "at": at} == entry:

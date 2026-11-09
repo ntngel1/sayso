@@ -244,6 +244,41 @@ class DraftCheckWarningsTests(DraftCheckFixture):
             "assumptions.yaml:A-7-1: название с точкой: «Касса меняет статус.»"])
 
 
+class DraftRetiredTests(DraftCheckFixture):
+
+    SIDE_EFFECT = {"id": "S-7-4", "title": "Отказ в отмене не пишет аудит", "given": "у клиента нет права отмены собранного заказа",
+                   "when": "запрос отклонён: ответ 409 cashbox_already_assembled", "then": "записи об отмене в аудите нет",
+                   "kind": "new", "risk": "low", "source": "agent-proposal", "negative_of": "S-7-1"}
+
+    def test_signed_scenario_removed_from_the_file_is_an_error(self):
+        (self.draft / "approvals.yaml").write_text(yaml.safe_dump([{"id": "S-7-9", "hash": "000000000000", "verdict": "approved"}]))
+
+        self.assertIn("scenarios.yaml:S-7-9: подписанный сценарий S-7-9 исчез из спеки: пометь retired с причиной и moved_to или верни",
+                      self.check().errors)
+
+    def test_retired_scenario_moved_to_unknown_scenario_is_an_error(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", retired={"by": "D-7-1", "moved_to": ["S-7-1", "S-7-8"], "note": "отказ — в S-7-1"}))
+
+        self.assertEqual(self.check().errors, ["scenarios.yaml:S-7-2: retired.moved_to: сценария S-7-8 нет в scenarios.yaml"])
+
+    def test_negative_outcome_of_another_scenario_outcome_is_a_side_effect_warning(self):
+        self.write(scenarios=[*edited(SCENARIOS, "S-7-2", then="ответ 409 cashbox_already_assembled, заказ не меняется"), self.SIDE_EFFECT])
+
+        self.assertIn("scenarios.yaml:S-7-4: S-7-4 похоже на побочное следствие S-7-2: перенеси его Тогда в S-7-2 или оставь с обоснованием",
+                      self.check().warnings)
+
+    def test_plain_negative_brother_is_not_a_side_effect(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", then="заказ не меняется"))
+
+        self.assertEqual([warning for warning in self.check().warnings if "побочное" in warning], [])
+
+    def test_retired_side_effect_is_not_warned(self):
+        self.write(scenarios=[*edited(SCENARIOS, "S-7-2", then="ответ 409 cashbox_already_assembled, заказ не меняется"),
+                              {**self.SIDE_EFFECT, "retired": {"by": "отказ по правам — в S-7-2", "moved_to": ["S-7-2"]}}])
+
+        self.assertEqual(self.check().warnings, [])
+
+
 class DraftCheckCommandTests(DraftCheckFixture):
 
     def run_main(self, module, argv):
