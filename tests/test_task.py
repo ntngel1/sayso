@@ -602,6 +602,7 @@ console.log(JSON.stringify(summaryBodyHtml({{ title: "T", decision: {{ summary: 
 const DATA = {{ task: true }}, esc = s => String(s ?? ''), richText = esc, flowTitle = {{ f1: "Возврат", f2: "Отмена" }};
 const sourceOf = e => e.claim || e.decision || {{}}, titleOf = e => e.title, descHtml = () => '<div class="gwt">ДАНО</div>', scenarioFactsHtml = () => '';
 const paragraphsHtml = () => '', signedTextHtml = () => '', paragraphs = () => [], paragraphHtml = () => '';
+const reportBroken = err => {{ throw err; }};
 const filter = {{ view: "queue", phase: null }}, verdicts = {{}}, currentId = "S-6169-1";
 const signed = new Set(["S-6169-1", "S-6169-3"]), unread = new Set(["S-6169-5"]);
 const reviewed = id => signed.has(id), unreadAnswer = id => unread.has(id), waitingRound = () => null, answerOf = () => null;
@@ -1731,6 +1732,16 @@ class RetiredTests(TaskFixture):
         self.assertIn("текст изменился после подписи: было «верно»", item["stale"])
         self.assertEqual([field["ops"] for field in item["signed_edit"]["fields"]], [None, None, None, None])
         self.assertIn("снятия 1", self.output)
+
+    def test_moved_to_as_string_reaches_the_pack_as_a_list_with_the_hash_of_a_list(self):
+        self.retire({**self.RETIRED, "moved_to": "S-1-1"})
+
+        item = self.build_task()["S-1-2"]
+        scenario = {"title": "Админ возвращает продажу", "given": "продажа оплачена", "when": "админ вызывает возврат", "then": "ответ 200", "kind": "new"}
+
+        self.assertEqual(item["retired"], self.RETIRED)
+        self.assertEqual(approvals.item_hash("scenario", {**scenario, "retired": {**self.RETIRED, "moved_to": "S-1-1"}}),
+                         approvals.item_hash("scenario", {**scenario, "retired": self.RETIRED}))
 
     def test_retired_scenario_has_no_test_to_sign(self):
         self.retire()

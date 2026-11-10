@@ -155,7 +155,29 @@ function implementState(rounds, unsent) {
   return { enabled: true, running: false, reason: '', round: null };
 }
 
+const NETWORK_WORDS = /fetch|network|load failed/i;
+const BUG_NAMES = ['TypeError', 'ReferenceError', 'RangeError', 'SyntaxError'];
+const isNetworkError = err => err?.name === 'NetworkError' || (err?.name === 'TypeError' && NETWORK_WORDS.test(err.message || ''));
+const isBug = err => BUG_NAMES.includes(err?.name) && !isNetworkError(err);
+const fileOf = url => String(url).split(/[?#]/)[0].split('/').pop() || 'page.html';
+function brokenPlace(err) {
+  if (err?.filename) return `${fileOf(err.filename)}:${err.lineno}`;
+  const frame = /(?:\(|@|at )((?:https?|file):[^\s()]+?):(\d+):\d+/.exec(String(err?.stack || ''));
+  return frame ? `${fileOf(frame[1])}:${frame[2]}` : '';
+}
+function brokenMessage(err, where) {
+  const message = err?.message || String(err ?? 'неизвестная ошибка'), place = brokenPlace(err);
+  return `Страница сломалась: ${message}${place ? ` (${place})` : ''}${where ? ` · ${where}` : ''}`;
+}
+const escState = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function safeHtml(id, render, report) {
+  try { return render(); } catch (err) {
+    report?.(err, `карточка ${id}`);
+    return `<section class="p-card broken" data-broken="${escState(id)}">Карточка ${escState(id)} не отрисовалась: ${escState(err?.message || err)}</section>`;
+  }
+}
+
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
 
-if (typeof module !== 'undefined') module.exports = { itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, OPEN_STATUSES, JUDGE_WORDS };
+if (typeof module !== 'undefined') module.exports = { itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS };

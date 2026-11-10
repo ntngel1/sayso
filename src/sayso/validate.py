@@ -315,6 +315,8 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
         check_branch(report, where, claim, ids, decision_by_id)
         if not claim.get("scenario"):
             check_variant_mentions(report, where, claim, decision_by_id)
+        if moved_to_problem(claim.get("retired")):
+            report.warn(where, moved_to_problem(claim["retired"]))
 
     for assumption in assumptions:
         where = f"assumptions.json:{assumption.get('id')}"
@@ -326,6 +328,8 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
             report.error(where, f"важность {assumption.get('severity')!r}")
         for ref in assumption.get("code", []):
             tree.check_ref(report, where, ref)
+        if moved_to_problem(assumption.get("retired")):
+            report.warn(where, moved_to_problem(assumption["retired"]))
 
     for decision in decisions:
         where = f"decisions.json:{decision.get('id')}"
@@ -486,6 +490,12 @@ def draft_scenario(report, scenario, ids, decisions, foreign):
             report.warn(where, f"{field}: расплывчатое «{word}» — два человека прочтут по-разному")
 
 
+def moved_to_problem(retired):
+    if isinstance(retired, dict) and "moved_to" in retired and not isinstance(retired["moved_to"], list):
+        return f"retired.moved_to: {retired['moved_to']!r}, ожидается список сценариев"
+    return None
+
+
 def draft_retired(report, item, name, ids):
     if "retired" not in item:
         return
@@ -493,8 +503,8 @@ def draft_retired(report, item, name, ids):
     if not isinstance(retired, dict) or not approvals.flat(retired.get("by")):
         report.error(where, "retired без by: чем снят — D-…, AM-… или причина словами")
         return
-    if "moved_to" in retired and not isinstance(retired["moved_to"], list):
-        report.error(where, f"retired.moved_to: {retired['moved_to']!r}, ожидается список сценариев")
+    if moved_to_problem(retired):
+        report.error(where, moved_to_problem(retired))
     for target in listed(retired.get("moved_to")):
         if ids.get(target) != "scenarios.yaml":
             report.error(where, f"retired.moved_to: сценария {target} нет в scenarios.yaml")

@@ -970,6 +970,15 @@ class ValidateTests(unittest.TestCase):
         self.assertIn("claims.json:c1: допущения a9 нет в assumptions.json", report.errors)
         self.assertIn("claims.json:c1: тест подобран по названию, тело не открывали", report.warnings)
 
+    def test_retired_moved_to_as_string_in_pack_is_a_warning_not_an_error(self):
+        self.pack["claims.json"]["items"][0]["retired"] = {"by": "d1", "moved_to": "c9"}
+        self.save()
+
+        report = validate.validate(self.root, self.inputs, self.base, self.head)
+
+        self.assertEqual(report.errors, [])
+        self.assertIn("claims.json:c1: retired.moved_to: 'c9', ожидается список сценариев", report.warnings)
+
     def test_items_whose_code_changed_after_pack_are_stale(self):
         self.write("app/A.kt", "fixed")
         after = self.commit("fix")

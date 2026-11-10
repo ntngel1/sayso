@@ -293,6 +293,7 @@ def convert(draft, head, signed=None):
             "title": assumption.get("title") or short_title(assumption.get("assumption")), **summary_of(assumption),
             "assumption": approvals.flat(assumption.get("assumption")), "code": code_refs(assumption.get("code")),
             "evidence": evidence, "probe": probe if isinstance(probe, dict) else {"query": approvals.flat(probe), "result": ""},
+            **({"retired": approvals.retired_of(assumption)} if approvals.retired_of(assumption) else {}),
             "hash": approvals.item_hash("assumption", assumption)})
 
     if signed is not None:

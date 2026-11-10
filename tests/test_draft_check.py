@@ -276,6 +276,11 @@ class DraftRetiredTests(DraftCheckFixture):
 
         self.assertEqual(self.check().errors, ["scenarios.yaml:S-7-2: retired.moved_to: сценария S-7-8 нет в scenarios.yaml"])
 
+    def test_retired_moved_to_as_string_is_an_error(self):
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", retired={"by": "D-7-1", "moved_to": "S-7-1", "note": "отказ — в S-7-1"}))
+
+        self.assertEqual(self.check().errors, ["scenarios.yaml:S-7-2: retired.moved_to: 'S-7-1', ожидается список сценариев"])
+
     def test_negative_outcome_of_another_scenario_outcome_is_a_side_effect_warning(self):
         self.write(scenarios=[*edited(SCENARIOS, "S-7-2", then="ответ 409 cashbox_already_assembled, заказ не меняется"), self.SIDE_EFFECT])
 

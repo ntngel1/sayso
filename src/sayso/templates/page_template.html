@@ -291,6 +291,9 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .p-card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
 .p-card.closed .p-status { color: var(--ink); }
 .p-card.lifted .para.ng { text-decoration: line-through; color: var(--muted); }
+.p-card.broken { border-color: var(--bad); background: var(--bad-soft); color: var(--bad); font-size: 13px; padding: 8px 12px; }
+.page-broken { display: inline-flex; gap: 8px; align-items: baseline; padding: 4px 10px; border-radius: 7px; background: var(--bad-soft); font-weight: 600; }
+.page-broken .linkish { color: var(--bad) !important; text-decoration: underline; }
 .p-reopen { align-self: flex-start; font-size: 12.5px; color: var(--muted) !important; }
 .p-head { display: flex; gap: 12px; justify-content: space-between; align-items: baseline; flex-wrap: wrap; }
 .p-status { font-size: 12.5px; color: var(--muted); }
@@ -432,6 +435,25 @@ details.patch-more summary { cursor: pointer; color: var(--muted); font-size: 12
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/scala.min.js"></script>
 <script>
+/* обработчики стоят до всего остального кода: любое падение видно владельцу, а не пустая страница */
+const BROKEN = new Set();
+const brokenHtml = () => [...BROKEN].map(text => `<span class="send-error page-broken">${escState(text)} <button type="button" class="linkish" onclick="location.reload()">Обновить</button></span>`).join('');
+function showBroken() {
+  const bar = document.getElementById('bar'), host = bar || document.getElementById('view-queue') || document.body;
+  if (!host) return;
+  host.querySelectorAll(':scope > .page-broken').forEach(node => node.remove());
+  host.insertAdjacentHTML(bar ? 'beforeend' : 'afterbegin', brokenHtml());
+}
+function reportBroken(err, where) {
+  const text = brokenMessage(err, where);
+  console.error(text, err);
+  if (BROKEN.has(text)) return;
+  BROKEN.add(text);
+  showBroken();
+}
+const reportBug = (err, where) => isBug(err) && (reportBroken(err, where), true);
+window.addEventListener('error', event => reportBroken({ name: event.error?.name, message: event.error?.message || event.message, filename: event.filename, lineno: event.lineno }));
+window.addEventListener('unhandledrejection', event => reportBroken(event.reason));
 /*__STATE__*/
 function app(DATA, carry) {
 const life = carry.life;
@@ -440,6 +462,7 @@ const every = (handler, ms) => { const timer = setInterval(handler, ms); life.si
 const REPO = DATA.browseUrl;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const eachSafe = (list, idOf, render) => list.map(x => safeHtml(idOf(x), () => render(x), reportBroken)).join('');
 const store = {
   get(k) { try { return JSON.parse(localStorage.getItem(DATA.storageKey + ':' + k) || 'null'); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem(DATA.storageKey + ':' + k, JSON.stringify(v)); } catch (e) {} }
@@ -453,7 +476,7 @@ const pushVerdicts = () => api('PUT', 'api/verdicts', verdicts).then(response =>
   sent.forEach(([id, round]) => { if (!verdicts[id]) return; delete verdicts[id].ask_now; if (id.startsWith('product:')) markProductSent(id, round); else verdicts[id].sent = round; });
   await syncRounds();
   refreshQueue();
-}).catch(() => {});
+}).catch(err => reportBug(err, 'сохранение оценок'));
 const saveVerdicts = () => { clearTimeout(server.saveTimer); server.saveTimer = setTimeout(pushVerdicts, 300); };
 
 const TASK_GROUPS = [
@@ -753,10 +776,13 @@ function listHtml(visible) {
   return visible.map(e => {
     const f = queueFlowOf(e), head = f !== flow ? `<div class="l-flow">${esc(flowName(f))}</div>` : '';
     flow = f;
-    const status = rowStatus(e);
-    const test = pinMode(e) ? '<span class="l-tag">тест</span>' : '';
-    return `${head}<button type="button" class="${['l-row', status.cls, test && 'test', e.id === currentId && 'current', unreadAnswer(e.id) && 'unread'].filter(Boolean).join(' ')}" data-item="${esc(e.id)}" title="${esc(e.id)}"><span class="l-id">${esc(shortId(e.id))}</span><span class="l-text">${test}${esc(sourceOf(e).summary || titleOf(e))}</span><span class="l-st${status.ref ? ' linkish' : ''}"${status.ref ? ` data-ref="${esc(status.ref)}"` : ''} title="${esc(status.title || status.text)}">${esc(status.text)}</span></button>`;
+    return head + safeHtml(e.id, () => listRowHtml(e), reportBroken);
   }).join('') || '<p class="empty">В этом фильтре пусто.</p>';
+}
+function listRowHtml(e) {
+  const status = rowStatus(e);
+  const test = pinMode(e) ? '<span class="l-tag">тест</span>' : '';
+  return `<button type="button" class="${['l-row', status.cls, test && 'test', e.id === currentId && 'current', unreadAnswer(e.id) && 'unread'].filter(Boolean).join(' ')}" data-item="${esc(e.id)}" title="${esc(e.id)}"><span class="l-id">${esc(shortId(e.id))}</span><span class="l-text">${test}${esc(sourceOf(e).summary || titleOf(e))}</span><span class="l-st${status.ref ? ' linkish' : ''}"${status.ref ? ` data-ref="${esc(status.ref)}"` : ''} title="${esc(status.title || status.text)}">${esc(status.text)}</span></button>`;
 }
 const byEvidence = () => entries.filter(e => pinMode(e) && inQueue(e) && sourceOf(e).evidence_of?.enough && !reviewed(e.id));
 function acceptByEvidence() {
@@ -785,7 +811,7 @@ function taskBar() {
   $('bar').innerHTML = `<b>${esc(PAGE_TITLE)}</b><span class="mono">${esc(DATA.head.slice(0, 9))}</span>
     <label class="sit">показывать по <input type="number" min="1" inputmode="numeric" id="sitting" value="${sitting.size}" aria-label="Карточек за раз"></label>
     <span class="t-screens push">${screens.map(([key, name, n, off]) => `<button type="button" class="linkish" data-phase="${key}" aria-pressed="${filter.phase === key}"${off ? ' disabled' : ''}>${name} · ${n}</button>`).join('')}${scopeButton()}</span>
-    ${buildHtml()}${unreadHtml()}${respondHtml()}${batchHtml()}${implementHtml()}<a class="back-small" href="/">все проверки${server.others ? ` (${server.others})` : ''}</a>`;
+    ${buildHtml()}${unreadHtml()}${respondHtml()}${batchHtml()}${implementHtml()}<a class="back-small" href="/">все проверки${server.others ? ` (${server.others})` : ''}</a>${brokenHtml()}`;
   $('view-queue').firstElementChild.classList.toggle('screen', !!filter.phase);
   taskFilters();
 }
@@ -826,9 +852,9 @@ function decisionFromHtml(e) {
 }
 function decidedView() {
   $('code-pane').innerHTML = `<div class="c-body p-list-view decided">${(DECIDED.flows || []).map(section => `<section id="flow-${esc(section.flow || 'common')}"><h2>${esc(section.title)}</h2><ul>
-    ${section.scenarios.map(line => decidedRow(line, `${idLink(line.id)} · `)).join('')}
-    ${section.decisions.map(line => decidedRow(line, `${idLink(line.id)} → <b>${esc(line.chosen)}</b> · `)).join('')}
-    ${section.assumptions.map(line => decidedRow(line, `${idLink(line.id)} (${esc(line.status)}) · `)).join('')}
+    ${eachSafe(section.scenarios, line => line.id, line => decidedRow(line, `${idLink(line.id)} · `))}
+    ${eachSafe(section.decisions, line => line.id, line => decidedRow(line, `${idLink(line.id)} → <b>${esc(line.chosen)}</b> · `))}
+    ${eachSafe(section.assumptions, line => line.id, line => decidedRow(line, `${idLink(line.id)} (${esc(line.status)}) · `))}
     ${section.waiting.length ? `<li class="d-wait">ждут решения: ${section.waiting.map(idLink).join(', ')}</li>` : ''}</ul></section>`).join('') || '<p class="empty">Подписанного пока нет.</p>'}</div>`;
   $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Что уже решено — по потокам: подписанные сценарии, выбранные варианты развилок, допущения. Только чтение; id открывает карточку.</p>
     <button type="button" class="c-send" data-decided-copy>Скопировать как текст</button><span class="hint" id="decided-copied"></span></div>`;
@@ -947,7 +973,7 @@ async function startImplement() {
   refreshQueue();
 }
 function taskView() {
-  const cards = implementRounds().map(implementCardHtml).join('') + taskThreads().map(taskThreadHtml).join('');
+  const cards = eachSafe(implementRounds(), r => `раунд ${r.round}`, implementCardHtml) + eachSafe(taskThreads(), keys => keys[0], taskThreadHtml);
   $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Вопросы по задаче</h2></div>${taskBoxHtml()}${cards || '<p class="empty">Вопросов по задаче ещё нет — задай в шапке.</p>'}</div>`;
   $('detail').innerHTML = '<div class="c-side-body"><p class="c-desc">Вопрос по задаче целиком, не по пункту: уходит агенту сразу отдельным раундом, ответ приходит сюда. Вопрос из шапки открывает обсуждение, «Продолжить» задаёт следующий вопрос в нём — агент отвечает с учётом сказанного.</p></div>';
 }
@@ -996,7 +1022,7 @@ const productPlain = () => productOpen().map(q => `${q.id} · ${q.title} · вы
 function productView() {
   $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Вопросы продукту</h2>
     <button type="button" class="c-send" data-product-copy ${productOpen().length ? '' : 'disabled'}>Скопировать все открытые</button><span class="hint" id="product-copied"></span></div>
-    ${PRODUCT.map(productCardHtml).join('') || '<p class="empty">Предварительных подписей с вопросом нет.</p>'}</div>`;
+    ${eachSafe(PRODUCT, q => q.id, productCardHtml) || '<p class="empty">Предварительных подписей с вопросом нет.</p>'}</div>`;
   $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Вопросы из предварительных подписей. «Задал» — вопрос ушёл продукту; «выбор подтверждён» и «снять» закрывают его, и при sayso approve с подписи снимается пометка «предварительно». «Выбрать заново» открывает пункт — после нового выбора вопрос закрыт как «выбрано заново».</p></div>`;
 }
 const productDrafts = () => PRODUCT.filter(q => {
@@ -1078,8 +1104,8 @@ function liftedCardHtml(entry) {
 function scopeView() {
   const kept = scopeEntries().filter(x => !x.amendment), lifted = scopeEntries().filter(x => x.amendment);
   $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Рамки — что намеренно не делаем</h2></div>
-    ${scopeEntries().length ? `<h3 class="label">В рамке · ${kept.length}</h3>${kept.map(scopeCardHtml).join('')}` : '<p class="empty">В change.yaml нет non_goals.</p>'}
-    ${lifted.length ? `<h3 class="label">Снято из рамок · ${lifted.length}</h3>${lifted.map(liftedCardHtml).join('')}` : ''}</div>`;
+    ${scopeEntries().length ? `<h3 class="label">В рамке · ${kept.length}</h3>${eachSafe(kept, x => `рамка ${x.index}`, scopeCardHtml)}` : '<p class="empty">В change.yaml нет non_goals.</p>'}
+    ${lifted.length ? `<h3 class="label">Снято из рамок · ${lifted.length}</h3>${eachSafe(lifted, x => `рамка ${x.index}`, liftedCardHtml)}` : ''}</div>`;
   const amendments = (SCOPE?.amendments || []).map(a => `<li>${esc(a.id)} — ${esc(a.what)} (${esc([`пункт ${(a.removes_non_goals || []).join(', ')}`, a.round ? `раунд ${a.round}` : ''].filter(Boolean).join(', '))})</li>`).join('');
   $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Пункты non_goals из change.yaml: расширять рамку агенту нельзя. «Снять из рамок» — твоё решение: уходит агенту сразу отдельным раундом, агент вписывает поправку в change.yaml и готовит дельту спеки. После пересборки пакета пункт уходит в «Снято из рамок». Номер пункта — индекс в non_goals, с нуля.</p>
     ${amendments ? `<p class="c-desc">Поправки:</p><ul class="c-desc">${amendments}</ul>` : ''}</div>`;
@@ -1250,7 +1276,7 @@ async function syncBuild() {
     const key = buildKey(), changed = key !== server.buildKey;
     server.buildKey = key;
     return changed;
-  } catch (err) { return false; }
+  } catch (err) { reportBug(err, 'состояние сборки'); return false; }
 }
 
 async function syncRounds() {
@@ -1259,7 +1285,7 @@ async function syncRounds() {
     const before = JSON.stringify(server.rounds.map(r => [r.round, !!r.response]));
     server.rounds = state.rounds || [];
     return before !== JSON.stringify(server.rounds.map(r => [r.round, !!r.response]));
-  } catch (err) { return false; }
+  } catch (err) { reportBug(err, 'раунды'); return false; }
 }
 
 async function connect() {
@@ -1267,7 +1293,7 @@ async function connect() {
   try {
     const response = await api('GET', 'api/state');
     state = response.ok ? await response.json() : null;
-  } catch (err) { state = null; }
+  } catch (err) { if (reportBug(err, 'подключение к серверу')) return; }
   if (!state?.reviewPack) { showNoServer(); return; }
   Object.assign(verdicts, state.verdicts || {});
   server.rounds = state.rounds || [];
@@ -1310,7 +1336,7 @@ async function syncOthers() {
     const changed = others !== server.others;
     server.others = others;
     return changed;
-  } catch (err) { return false; }
+  } catch (err) { reportBug(err, 'другие проверки'); return false; }
 }
 
 const backHtml = () => `<a class="back" href="/">← Проверки${server.others ? ` <span class="back-cnt">${server.others}</span>` : ''}</a>`;
@@ -1609,7 +1635,7 @@ function codeBar(visible) {
   const c = counts();
   $('bar').innerHTML = `${backHtml()}<b>${esc(PAGE_TITLE)}</b><span class="mono">${DATA.head.slice(0, 7)}</span>
     ${scopeButton()}${buildHtml()}${unreadHtml()}<span class="push">${c.done} / ${c.total}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}
-    ${respondHtml()}${batchHtml()}`;
+    ${respondHtml()}${batchHtml()}${brokenHtml()}`;
 }
 
 function codeNav(visible) {
@@ -1618,11 +1644,11 @@ function codeNav(visible) {
     $('nav').innerHTML = listHtml(visible) + (rest > 0 ? `<button type="button" class="l-row l-more" data-unfold><span></span><span class="l-text">Дальше · ${rest}</span><span></span></button>` : '');
     return;
   }
-  $('nav').innerHTML = visible.map(e => {
+  $('nav').innerHTML = eachSafe(visible, e => e.id, e => {
     const v = markOf(e.id), state = stateOf(e), off = ROW_CLASS[state.status] === 'off' ? state.reason : '';
     const cls = (e.id === currentId ? 'current' : v === 'answer' || v === 'resign' ? 'ans' : v ? 'done' : off ? 'off' : e.base === 0 || e.tier <= 1 ? 'hot' : '') + (unreadAnswer(e.id) ? ' unread' : '');
     return `<button type="button" class="c-dot ${cls}" data-item="${esc(e.id)}" title="${esc(e.id)}: ${esc(titleOf(e))}${v === 'resign' ? ' · подпиши заново' : off ? ` · ${esc(off)}` : ''}" aria-label="${esc(e.id)}${v === 'resign' ? ', подпиши заново' : ''}"><i></i></button>`;
-  }).join('');
+  });
 }
 
 const slotVariant = e => e.claim?.variant === 'B' && !!e.claim.slots?.length;
@@ -1701,12 +1727,12 @@ function ungroup(id) {
 }
 function groupDetail(e) {
   const members = groupMembers(), left = members.filter(m => !reviewed(m.id));
-  $('code-pane').innerHTML = `<div class="c-body p-list-view">${members.map(m => {
+  $('code-pane').innerHTML = `<div class="c-body p-list-view">${eachSafe(members, m => m.id, m => {
     const done = reviewed(m.id), c = sourceOf(m);
     return `<div class="g-row ${done ? 'done' : ''}"><input type="checkbox" data-group-check="${esc(m.id)}" ${done ? 'checked disabled' : groupUnchecked.has(m.id) ? '' : 'checked'} aria-label="${esc(m.id)}">
       <div class="g-text"><span class="mono">${esc(m.id)}${c.risk ? ' · ' + esc(RISK[c.risk] || c.risk) : ''}</span><span class="g-sum">${richText(c.summary || titleOf(m))}</span>${c.summary ? `<span class="g-title">${esc(titleOf(m))}</span>` : ''}</div>
       <span class="g-state">${done ? '✓' : ''}</span>${done ? '' : `<button type="button" class="linkish" data-ungroup="${esc(m.id)}">открыть отдельно</button>`}</div>`;
-  }).join('')}</div>`;
+  })}</div>`;
   $('detail').innerHTML = `<div class="c-side-body"><div class="c-meta"><span class="badge">группа</span></div>
       <h1>Группа: ${members.length} ${plural(members.length, 'сценарий', 'сценария', 'сценариев')} среднего и низкого риска</h1>
       <p class="c-desc">Новые сценарии без высокого риска и текущее поведение (guard) подписываются одной подписью. Сними отметку, чтобы оставить сценарий без подписи, или открой его отдельной карточкой.</p>
@@ -1740,7 +1766,7 @@ function fixedRowHtml(m) {
 }
 function fixedDetail(e) {
   const members = fixedMembers(), picked = fixedToSign().length;
-  $('code-pane').innerHTML = `<div class="c-body p-list-view">${members.map(fixedRowHtml).join('')}</div>`;
+  $('code-pane').innerHTML = `<div class="c-body p-list-view">${eachSafe(members, m => m.id, fixedRowHtml)}</div>`;
   $('detail').innerHTML = `<div class="c-side-body"><div class="c-meta"><span class="badge">${esc(KIND.fixed)}</span></div>
       <h1>Исправлено агентом · ${members.length}</h1>
       <p class="c-desc">Агент исправил пункты по твоим замечаниям. Подтверждение подписывает новый текст каждого отмеченного пункта; сними отметку или открой пункт отдельно, если исправление не устраивает.</p>
@@ -1790,7 +1816,7 @@ function branchHtml(e) {
 function retireHtml(e) {
   const r = sourceOf(e).retired;
   if (!r) return '';
-  const by = String(r.by || ''), moved = r.moved_to || [];
+  const by = String(r.by || ''), moved = [].concat(r.moved_to || []);
   const reason = /^D-/.test(by) && entryById[by] ? idLink(by) : /^AM-/.test(by) ? `<button type="button" class="linkish mono" data-phase="scope">${esc(by)}</button>` : esc(by);
   const head = `${e.kind === 'assumption' ? 'Допущение' : 'Сценарий'} ${sourceOf(e).section !== 'retired' ? 'снимается' : e.kind === 'assumption' ? 'снято' : 'снят'}`;
   const rest = moved.length ? `<p class="para"><span class="lbl">Остаток перенесён в</span> ${moved.map(id => entryById[id] ? idLink(id) : esc(id)).join(', ')}${r.note ? ': ' + esc(r.note) : ''}</p>`
@@ -1816,16 +1842,22 @@ function codeDetail(e, visible) {
   }
   const ex = e.excerpts || [];
   if (codeTab >= ex.length) codeTab = 0;
+  $('code-pane').innerHTML = safeHtml(e.id, () => codePaneHtml(e, ex), reportBroken);
+  $('detail').innerHTML = safeHtml(e.id, () => cardHtml(e, ex), reportBroken);
+}
+function codePaneHtml(e, ex) {
   const first = ex[0] ? refLabel(ex[0].ref).file : '';
   const tests = e.claim?.pin?.tests, shown = tests?.filter(t => t.found);
   const tabLabel = (x, n) => { if (shown) return `Тест ${tests.indexOf(shown[n]) + 1}`; const r = refLabel(x.ref); return n > 0 && r.file === first ? r.line : r.file + r.line; };
   const test = shown?.[codeTab];
   const testHead = test ? `<div class="c-test-head"><b>Тест ${tests.indexOf(test) + 1} из ${tests.length} · ${esc(test.module)} · ${esc(test.suite.split('.').pop())}</b><span>«${esc(test.name)}»</span></div>` : '';
-  $('code-pane').innerHTML = ex.length
+  return ex.length
     ? `<div class="c-tabs" role="tablist">${ex.map((x, n) => `<button type="button" class="c-tab" role="tab" data-codetab="${n}" aria-selected="${n === codeTab}">${esc(tabLabel(x, n))}</button>`).join('')}</div>
        <div class="c-body">${testHead}${codeBody(ex[codeTab])}</div>`
     : e.decision?.cause ? causePaneHtml(e.decision) : `<div class="c-empty">У этого пункта нет ссылок на код.</div>`;
-  $('detail').innerHTML = `<div class="c-side-body">
+}
+function cardHtml(e, ex) {
+  return `<div class="c-side-body">
       <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${!DATA.task && flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
       ${titleBlockHtml(e)}
       ${pinMode(e) ? evidenceHtml(e) : ''}
@@ -2190,13 +2222,14 @@ async function refreshData() {
     boot.builtAt = data.built_at;
     boot.running = app(data, { life: new AbortController(), state });
   } catch (err) {
+    reportBug(err, 'обновление пакета');
   } finally {
     boot.busy = false;
   }
 }
 (async () => {
   let data = null;
-  try { data = await loadData(); } catch (err) { data = null; }
+  try { data = await loadData(); } catch (err) { if (reportBug(err, 'загрузка data.json')) return; }
   if (!data) { document.getElementById('view-queue').innerHTML = '<p class="no-data">Открой страницу через sayso serve</p>'; return; }
   boot.builtAt = data.built_at;
   boot.running = app(data, { life: new AbortController() });

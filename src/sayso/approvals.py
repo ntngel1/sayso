@@ -28,8 +28,12 @@ def flat(value):
 
 
 def retired_of(item):
+    """moved_to строкой агенты пишут вместо списка: в пакет и в хэш оно идёт списком, черновая проверка это отвергает."""
     retired = item.get("retired")
-    return retired if isinstance(retired, dict) else None
+    if not isinstance(retired, dict):
+        return None
+    moved = retired.get("moved_to")
+    return {**retired, "moved_to": [moved] if moved else []} if isinstance(moved, str) else retired
 
 
 def retired_text(item):
