@@ -875,7 +875,73 @@ class WatchTests(unittest.TestCase):
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
         (self.inputs / "pack.json").write_text(json.dumps({"head": head[:9]}))
 
-        self.assertEqual(serve.build_status(self.inputs), {"built": head[:9], "head": head, "behind": False, "error": None, "draft": None})
+        self.assertEqual(serve.build_status(self.inputs), {"built": head[:9], "head": head, "behind": False, "error": None, "errors": [],
+                                                               "draft": None})
+
+    def git_head(self):
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self):
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "next"], cwd=self.repo, check=True)
+
+    def touch_spec(self):
+        path = self.spec / "scenarios.yaml"
+        os.utime(path, (path.stat().st_atime, path.stat().st_mtime + 10))
+
+    def test_failed_rebuild_keeps_validator_errors_from_output(self):
+        output = "Ошибки (2):\n  scenarios.yaml:S-1-1: нет then\n  claims.json:c1: нет кода\nПредупреждения (1):\n  мелочь\n"
+        failing = lambda args, **kwargs: subprocess.CompletedProcess(args, 1, output + "Страница не собрана: исправь пакет\n", "")
+        seen = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            serve.watch_once(self.registry, seen, failing)
+            self.touch_spec()
+            serve.watch_once(self.registry, seen, failing)
+
+        failure = json.loads((self.inputs / "rebuild-failure.json").read_text())
+        self.assertEqual((failure["error"], failure["errors"]),
+                         ("Страница не собрана: исправь пакет", ["scenarios.yaml:S-1-1: нет then", "claims.json:c1: нет кода"]))
+
+    def test_failure_is_hidden_once_pack_is_built_on_later_head_and_shown_on_current_one(self):
+        failed_at = self.git_head()
+        rounds.write_json(self.inputs / "rebuild-failure.json", {"head": failed_at, "error": "упала", "errors": ["S-1-1: нет then"]})
+        (self.inputs / "pack.json").write_text(json.dumps({"head": failed_at[:9]}))
+        current = serve.build_status(self.inputs)
+        self.commit()
+        (self.inputs / "pack.json").write_text(json.dumps({"head": self.git_head()[:9]}))
+
+        stale = serve.build_status(self.inputs)
+
+        self.assertEqual((current["error"], current["errors"]), ("упала", ["S-1-1: нет then"]))
+        self.assertEqual((stale["error"], stale["errors"]), (None, []))
+
+    def test_pack_is_not_rebuilt_while_its_round_is_claimed_and_is_rebuilt_after(self):
+        rounds.create_round(self.inputs, [{"id": "c1"}], "abc")
+        seen = {}
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+            rounds.claim_round(self.inputs, 1, "sayso respond")
+            self.touch_spec()
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+            self.commit()
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+            during = list(self.calls)
+            rounds.write_json(self.inputs / "rounds" / "1-response.json", {"round": 1, "items": []})
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+            serve.watch_once(self.registry, seen, self.run_rebuild)
+
+        self.assertEqual((during, len(self.calls)), ([], 1))
+        self.assertEqual(out.getvalue().count("pack: пересборка отложена, ответчик разбирает раунд 1"), 1)
+
+    def test_failure_lines_take_last_error_block_and_cut_it_to_eight(self):
+        output = "\n".join(["Ошибки (1):", "  старая", "Ошибки (10):", *[f"  ошибка {n}" for n in range(10)], "Предупреждения (1):", "  мелочь",
+                            "Страница не собрана"])
+
+        self.assertEqual(serve.failure_lines(output), [*[f"ошибка {n}" for n in range(7)], "и ещё 3"])
+
+    def test_failure_lines_without_error_block_give_last_three_lines(self):
+        output = "Traceback (most recent call last):\n  File \"x.py\"\n\n    raise\nKeyError: 'spec'\n"
+
+        self.assertEqual(serve.failure_lines(output), ['File "x.py"', "raise", "KeyError: 'spec'"])
 
     def test_build_status_gives_first_ten_draft_errors_with_total(self):
         errors = [{"where": f"scenarios.yaml:S-1-{n}", "message": "источник 'review'"} for n in range(12)]

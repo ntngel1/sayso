@@ -12,6 +12,7 @@ from sayso import page, pins, rounds, task_pack, validate
 OPTIONAL = (("repo_extra", "--repo-extra"), ("mutations", "--mutations"), ("weakening", "--weakening"), ("judge", "--judge"),
             ("verify", "--verify"), ("rework_done", "--rework-done"), ("config", "--config"))
 DRAFT_CHECK = "draft-check.json"
+REBUILD_FAILURE = "rebuild-failure.json"
 
 
 def load(pack):
@@ -71,7 +72,10 @@ def main(argv=None, prog=None):
     print(f"Черновик: ошибок {len(checked['errors'])}, предупреждений {checked['warnings']}")
     # page берёт репозиторий из текущего каталога
     with contextlib.chdir(saved["repo"]):
-        return page.main(page_args(saved, pack, head), prog="sayso page")
+        code = page.main(page_args(saved, pack, head), prog="sayso page")
+    if code == 0:
+        (pack / REBUILD_FAILURE).unlink(missing_ok=True)
+    return code
 
 
 if __name__ == "__main__":

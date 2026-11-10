@@ -785,7 +785,12 @@ function listHtml(visible) {
     const f = queueFlowOf(e), head = f !== flow ? `<div class="l-flow">${esc(flowName(f))}</div>` : '';
     flow = f;
     return head + safeHtml(e.id, () => listRowHtml(e), reportBroken);
-  }).join('') || '<p class="empty">В этом фильтре пусто.</p>';
+  }).join('') || emptyListHtml();
+}
+function emptyListHtml() {
+  const hint = DATA.task && filter.view === 'queue' && !filter.phase
+    ? lockedTestsHint(LOCK, entries.map(e => ({ id: e.id, mode: modeOf(e), section: sourceOf(e).section })), verdicts) : [];
+  return hint.length ? hint.map(line => `<p class="empty">${esc(line)}</p>`).join('') : '<p class="empty">В этом фильтре пусто.</p>';
 }
 function listRowHtml(e) {
   const status = rowStatus(e);
@@ -1263,7 +1268,7 @@ function alertBar(text) {
   if (bar) bar.insertAdjacentHTML('beforeend', `<span class="send-error">${esc(text)}</span>`);
 }
 
-const buildKey = () => JSON.stringify([server.build && [server.build.behind, server.build.error, server.build.head,
+const buildKey = () => JSON.stringify([server.build && [server.build.behind, server.build.error, server.build.errors?.length, server.build.errors?.[0], server.build.head,
   server.build.draft?.total, server.build.draft?.errors?.[0]],
   responderState(server.respond, server.rounds, new Date().toISOString())]);
 function respondHtml() {
@@ -1276,8 +1281,10 @@ function buildHtml() {
   const banner = draft ? `<button type="button" class="send-error draft-errors" data-draft-errors title="${esc(draft.title)}">${esc(draft.text)}</button>` : '';
   if (!b || (!b.behind && !b.error)) return banner;
   const where = `пакет собран на ${esc(b.built.slice(0, 9))}, в ветке ${esc(b.head.slice(0, 9))}`;
-  const text = b.error ? `Пересборка упала: ${esc(b.error)}` : `Пакет отстал от ветки: ${where}`;
-  return `<span class="send-error build-stale" title="${b.error ? where : 'sayso rebuild или serve --watch'}">${text}</span>${banner}`;
+  const reason = b.errors?.length ? b.errors[0] : b.error;
+  const text = b.error ? `Пересборка упала: ${esc(reason)}` : `Пакет отстал от ветки: ${where}`;
+  const title = b.error ? (b.errors?.length ? b.errors.join('\n') : where) : 'sayso rebuild или serve --watch';
+  return `<span class="send-error build-stale" title="${esc(title)}">${text}</span>${banner}`;
 }
 function openDraftErrors() {
   const draft = server.build?.draft;

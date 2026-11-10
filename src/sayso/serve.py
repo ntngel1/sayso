@@ -1,6 +1,7 @@
 import argparse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import itertools
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,6 @@ MAX_BODY = 2 * 1024 * 1024
 DEFAULT_REGISTRY = Path(os.environ.get("REVIEW_PACK_HOME", Path.home() / ".review-pack")) / "packs.json"
 PACKS_PAGE = Path(__file__).parent / "templates" / "packs_template.html"
 WATCH_SECONDS = 5
-REBUILD_FAILURE = "rebuild-failure.json"
 RESPOND_FAILURE = "respond-failure.json"
 
 
@@ -348,9 +348,11 @@ def build_status(inputs):
     repo = (yaml.safe_load(saved_path.read_text()) or {}).get("repo")
     built = (rounds.read_complete_json(inputs / "pack.json") or {}).get("head", "")
     head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() if repo else ""
-    failure = rounds.read_complete_json(inputs / REBUILD_FAILURE) or {}
+    failure = rounds.read_complete_json(inputs / rebuild.REBUILD_FAILURE) or {}
+    if built and head.startswith(built) and failure.get("head") != head:
+        failure = {}
     return {"built": built, "head": head, "behind": bool(built and head and not head.startswith(built)), "error": failure.get("error"),
-            "draft": draft_status(inputs)}
+            "errors": failure.get("errors") or [], "draft": draft_status(inputs)}
 
 
 def draft_status(inputs):
@@ -371,8 +373,26 @@ def watched_state(saved):
     return sorted((str(path), path.stat().st_mtime) for path in paths if path.exists()), head
 
 
+def failure_lines(output, limit=8):
+    """Строки последнего блока «Ошибки (N):» отчёта валидатора; без блока — хвост вывода."""
+    lines = output.splitlines()
+    starts = [index for index, line in enumerate(lines) if line.startswith("Ошибки (")]
+    if not starts:
+        return [line.strip() for line in lines if line.strip()][-3:]
+    errors = [line.strip() for line in itertools.takewhile(lambda line: line.startswith("  "), lines[starts[-1] + 1:])]
+    return errors if len(errors) <= limit else [*errors[:limit - 1], f"и ещё {len(errors) - limit + 1}"]
+
+
+def claimed_round(inputs, now=None):
+    """Раунд без ответа с живым захватом: ответчик коммитит промежуточную спеку, пересборка на ней падала бы зря."""
+    now = time.time() if now is None else now
+    return next((item["round"] for item in rounds.open_rounds(inputs)
+                 if item["claim"] and now - item["claim"].get("ts", now) < rounds.CLAIM_TTL_SECONDS), None)
+
+
 def watch_once(registry, seen, run=subprocess.run):
-    """Один обход пакетов с pack.yaml: первый раз запоминает состояние, при изменении пересобирает. По одному, по очереди."""
+    """Один обход пакетов с pack.yaml: первый раз запоминает состояние, при изменении пересобирает. По одному, по очереди.
+    Пока раунд пакета захвачен, пересборка откладывается, а состояние не запоминается: после раунда пакет пересоберётся."""
     for name, pack in load_registry(registry).items():
         saved_path = Path(pack["inputs"]) / "pack.yaml"
         if not saved_path.exists():
@@ -380,14 +400,22 @@ def watch_once(registry, seen, run=subprocess.run):
         saved = yaml.safe_load(saved_path.read_text()) or {}
         state = watched_state(saved)
         if name in seen and seen[name] != state:
+            working = claimed_round(pack["inputs"])
+            if working is not None:
+                if seen.get((name, "deferred")) != working:
+                    print(f"{name}: пересборка отложена, ответчик разбирает раунд {working}", flush=True)
+                    seen[(name, "deferred")] = working
+                continue
+            seen.pop((name, "deferred"), None)
             result = run([sys.executable, "-m", "sayso.cli", "rebuild", pack["inputs"]], capture_output=True, text=True)
             tail = (result.stderr or result.stdout or "").strip().splitlines()[-1:] or [""]
             print(f"{name}: пересборка {'готова' if result.returncode == 0 else 'упала: ' + tail[0]}", flush=True)
-            failure = Path(pack["inputs"]) / REBUILD_FAILURE
+            failure = Path(pack["inputs"]) / rebuild.REBUILD_FAILURE
             if result.returncode == 0:
                 failure.unlink(missing_ok=True)
             else:
-                rounds.write_json(failure, {"head": state[1], "error": tail[0]})
+                output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+                rounds.write_json(failure, {"head": state[1], "error": tail[0], "errors": failure_lines(output)})
             state = watched_state(saved)
         seen[name] = state
 

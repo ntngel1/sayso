@@ -189,7 +189,17 @@ function draftBanner(draft) {
 }
 const draftRef = error => String(error?.where || '').match(/\b[SDA]-\d+-\d+\b/)?.[0] || null;
 
+function lockedTestsHint(lock, items, verdicts) {
+  if (!lock?.tests_locked) return [];
+  const tests = items.filter(item => item.mode === 'pin' && item.section === 'tests' && !verdicts[item.id]?.v).length;
+  if (!tests) return [];
+  const forks = lock.open_forks || [], reworks = lock.open_reworks || [];
+  const after = [forks.length && `подписи развилок: ${forks.join(', ')}`, reworks.length && `принятия переделок: ${reworks.join(', ')}`].filter(Boolean).join(' и ');
+  const chosen = [...forks, ...reworks].some(id => verdicts[id]?.v && !verdicts[id].sent);
+  return [`Карточки тестов (${tests}) откроются после ${after}`, ...(chosen ? ['Выбор по ним сделан, нажми «Отправить агенту»'] : [])];
+}
+
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
 
-if (typeof module !== 'undefined') module.exports = { draftBanner, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS };
+if (typeof module !== 'undefined') module.exports = { draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS };

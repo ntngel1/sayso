@@ -1726,6 +1726,15 @@ class RebuildTests(TaskFixture):
         self.assertEqual(code, 0)
         self.assertEqual([entry["message"] for entry in checked["errors"]], ["черновая проверка упала: 'change'"])
 
+    def test_successful_rebuild_removes_watch_failure(self):
+        self.build_task()
+        (self.pack / rebuild.REBUILD_FAILURE).write_text('{"head": "abc", "error": "упала"}')
+
+        code, _, _ = self.rebuild_check()
+
+        self.assertEqual(code, 0)
+        self.assertFalse((self.pack / rebuild.REBUILD_FAILURE).exists())
+
     def test_rebuild_without_saved_arguments_explains_what_to_do(self):
         self.pack.mkdir()
 
