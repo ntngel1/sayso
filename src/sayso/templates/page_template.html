@@ -899,9 +899,9 @@ function rootOf(key) {
 function taskThreads() {
   const threads = new Map();
   taskKeys().forEach(key => { const root = rootOf(key); threads.set(root, [...(threads.get(root) || []), key]); });
-  const last = keys => keys[keys.length - 1], at = keys => verdicts[last(keys)].asked_at || verdicts[last(keys)].at || '';
-  return [...threads.values()].sort((a, b) => at(b).localeCompare(at(a)) || taskNum(last(b)) - taskNum(last(a)));
+  return [...threads.values()].sort((a, b) => threadAt(b).localeCompare(threadAt(a)) || taskNum(b[b.length - 1]) - taskNum(a[a.length - 1]));
 }
+const threadAt = keys => verdicts[keys[keys.length - 1]].asked_at || verdicts[keys[keys.length - 1]].at || '';
 function askTask(text, followup) {
   const note = (text || '').trim();
   if (!note) return false;
@@ -986,7 +986,10 @@ async function startImplement() {
   refreshQueue();
 }
 function taskView() {
-  const cards = eachSafe(implementRounds(), r => `раунд ${r.round}`, implementCardHtml) + eachSafe(taskThreads(), keys => keys[0], taskThreadHtml);
+  const feed = taskFeed([
+    ...implementRounds().map(r => ({ at: r.request.created || '', live: !r.response, id: `раунд ${r.round}`, html: () => implementCardHtml(r) })),
+    ...taskThreads().map(keys => ({ at: threadAt(keys), id: keys[0], html: () => taskThreadHtml(keys) }))]);
+  const cards = eachSafe(feed, x => x.id, x => x.html());
   $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Вопросы по задаче</h2></div>${taskBoxHtml()}${cards || '<p class="empty">Вопросов по задаче ещё нет — задай в шапке.</p>'}</div>`;
   $('detail').innerHTML = '<div class="c-side-body"><p class="c-desc">Вопрос по задаче целиком, не по пункту: уходит агенту сразу отдельным раундом, ответ приходит сюда. Вопрос из шапки открывает обсуждение, «Продолжить» задаёт следующий вопрос в нём — агент отвечает с учётом сказанного.</p></div>';
 }
@@ -1394,8 +1397,17 @@ function renderQueueShell() {
 function refreshQueue() {
   if (life.signal.aborted) return;
   const typing = ['task-question', 'scope-what'].includes(document.activeElement?.id) ? [document.activeElement.id, document.activeElement.selectionStart] : null;
+  const view = viewKey(), scroll = scrollState();
   renderQueue();
   if (typing) { const box = $(typing[0]); box?.focus(); box?.setSelectionRange(typing[1], typing[1]); }
+  if (viewKey() === view) restoreScroll(scroll);
+}
+const viewKey = () => JSON.stringify([filter.phase, currentId, codeTab]);
+const SCROLLED = ['nav', 'detail', 'code-pane'];
+const scrollState = () => ({ window: window.scrollY, ...Object.fromEntries(SCROLLED.map(id => [id, $(id)?.scrollTop || 0])) });
+function restoreScroll(scroll) {
+  SCROLLED.forEach(id => { const el = $(id); if (el) el.scrollTop = scroll[id]; });
+  window.scrollTo(window.scrollX, scroll.window);
 }
 function renderQueue() {
   regroup();
