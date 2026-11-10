@@ -127,6 +127,11 @@ button.draft-errors { font: inherit; font-size: 12.5px; border: 0; background: n
 .draft-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
 .draft-list .mono { color: var(--muted); margin-right: 6px; }
 p.resign { color: var(--accent); font-weight: 600; }
+.retire-box { padding: 12px 14px; border-left: 3px solid var(--bad); background: var(--bad-soft); border-radius: 6px; display: flex; flex-direction: column; gap: 6px; }
+.retire-box h3 { margin: 0; font-size: 15px; font-weight: 600; color: var(--bad); }
+.retire-box .para { margin: 0; }
+.retire-box.done { border-color: var(--line); background: var(--hover); }
+.retire-box.done h3 { color: var(--muted); }
 .resign-status { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; color: var(--accent); }
 .c-dot.ans i { background: var(--accent); }
 .task-head { flex: 1 0 100%; display: flex; flex-direction: column; gap: 8px; white-space: normal; padding-bottom: 6px; }
@@ -1839,12 +1844,14 @@ function branchHtml(e) {
 function retireHtml(e) {
   const r = sourceOf(e).retired;
   if (!r) return '';
-  const by = String(r.by || ''), moved = [].concat(r.moved_to || []);
+  const by = String(r.by || ''), moved = [].concat(r.moved_to || []), done = sourceOf(e).section === 'retired', asm = e.kind === 'assumption';
   const reason = /^D-/.test(by) && entryById[by] ? idLink(by) : /^AM-/.test(by) ? `<button type="button" class="linkish mono" data-phase="scope">${esc(by)}</button>` : esc(by);
-  const head = `${e.kind === 'assumption' ? 'Допущение' : 'Сценарий'} ${sourceOf(e).section !== 'retired' ? 'снимается' : e.kind === 'assumption' ? 'снято' : 'снят'}`;
+  const head = `${asm ? 'Допущение' : 'Сценарий'} ${!done ? 'снимается' : asm ? 'снято' : 'снят'}`;
+  const why = done ? '' : `<p class="para">${asm ? 'Допущение убирают из реестра' : 'Пункт убирают из спецификации'}, подпись нужна на само снятие, а не на текст</p>`;
   const rest = moved.length ? `<p class="para"><span class="lbl">Остаток перенесён в</span> ${moved.map(id => entryById[id] ? idLink(id) : esc(id)).join(', ')}${r.note ? ': ' + esc(r.note) : ''}</p>`
     : r.note ? `<p class="para"><span class="lbl">Перенесено:</span> ${esc(r.note)}</p>` : '';
-  return `<p class="c-desc resign">${head}</p><p class="para"><span class="lbl">Причина:</span> ${reason}</p>${rest}`;
+  const hint = done ? '' : '<p class="para">Подтверди снятие кнопкой «Подтверждаю снятие» ниже или отметь ошибку</p>';
+  return `<div class="retire-box${done ? ' done' : ''}"><h3>${head}</h3>${why}<p class="para"><span class="lbl">Причина:</span> ${reason}</p>${rest}${hint}</div>`;
 }
 function codeBody(x) {
   if (x.missing) return `<div class="c-empty">Файла нет в коммите ${esc(x.path)}</div>`;
@@ -1879,9 +1886,10 @@ function codePaneHtml(e, ex) {
        <div class="c-body">${testHead}${codeBody(ex[codeTab])}</div>`
     : e.decision?.cause ? causePaneHtml(e.decision) : `<div class="c-empty">У этого пункта нет ссылок на код.</div>`;
 }
+const retireBadge = e => !sourceOf(e).retired ? '' : sourceOf(e).section !== 'retired' ? '<span class="badge hot">снимается</span>' : '<span class="badge">снят</span>';
 function cardHtml(e, ex) {
   return `<div class="c-side-body">
-      <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${!DATA.task && flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
+      <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${retireBadge(e)}${!DATA.task && flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
       ${titleBlockHtml(e)}
       ${pinMode(e) ? evidenceHtml(e) : ''}
       ${pinMode(e) && sourceOf(e).scenario_signed_at ? `<p class="c-desc pin-of">Сценарий подписан ${esc(dayMonth(sourceOf(e).scenario_signed_at))}; это подпись теста к нему</p>` : ''}
