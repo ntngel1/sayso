@@ -476,7 +476,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(DATA.storageKey + ':' + k, JSON.stringify(v)); } catch (e) {} }
 };
 const verdicts = {};
-const server = { rounds: [], saveTimer: null, pack: null, others: 0, build: null, respond: null, buildKey: null };
+const server = { rounds: [], saveTimer: null, pack: null, others: 0, build: null, respond: null, buildKey: null, respondKey: null };
 const api = (method, path, body) => fetch(path, { method, headers: { 'X-Review-Pack': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
 const pushVerdicts = () => api('PUT', 'api/verdicts', verdicts).then(response => response.json()).then(async data => {
   const sent = Object.entries(data?.questions || {});
@@ -824,7 +824,7 @@ function taskBar() {
   $('bar').innerHTML = `<b>${esc(PAGE_TITLE)}</b><span class="mono">${esc(DATA.head.slice(0, 9))}</span>
     <label class="sit">показывать по <input type="number" min="1" inputmode="numeric" id="sitting" value="${sitting.size}" aria-label="Карточек за раз"></label>
     <span class="t-screens push">${screens.map(([key, name, n, off]) => `<button type="button" class="linkish" data-phase="${key}" aria-pressed="${filter.phase === key}"${off ? ' disabled' : ''}>${name} · ${n}</button>`).join('')}${scopeButton()}</span>
-    ${buildHtml()}${unreadHtml()}${respondHtml()}${batchHtml()}${implementHtml()}<a class="back-small" href="/">все проверки${server.others ? ` (${server.others})` : ''}</a>${brokenHtml()}`;
+    ${buildHtml()}${unreadHtml()}<span id="respond-slot">${respondHtml()}</span>${batchHtml()}<span id="implement-slot">${implementHtml()}</span><a class="back-small" href="/">все проверки${server.others ? ` (${server.others})` : ''}</a>${brokenHtml()}`;
   $('view-queue').firstElementChild.classList.toggle('screen', !!filter.phase);
   taskFilters();
 }
@@ -931,11 +931,12 @@ function taskWaitSteps(sent) {
   return r?.state === 'busy' && r.round === sent && r.recent.length
     ? `<span class="o-sub">${r.recent.map(esc).join('<br>')}</span>` : '';
 }
+const waitInnerHtml = sent => `<span class="who">Агент</span><span>${esc(taskWaitText(sent))}</span>${taskWaitSteps(sent)}`;
 function taskThreadHtml(keys) {
   const root = keys[0], last = keys[keys.length - 1], topic = String(verdicts[root].note || '').replace(/\s+/g, ' ').trim();
   const tail = taskAnswer(last)
     ? `<div class="task-ask"><textarea data-task-followup="${esc(last)}" rows="1" placeholder="Продолжить"></textarea><button type="button" class="c-opt" data-task-reask="${esc(last)}">Продолжить</button></div>`
-    : `<div class="msg agent wait"><span class="who">Агент</span><span>${esc(taskWaitText(verdicts[last].sent))}</span>${taskWaitSteps(verdicts[last].sent)}</div>`;
+    : `<div class="msg agent wait" data-wait="${esc(verdicts[last].sent || '')}">${waitInnerHtml(verdicts[last].sent)}</div>`;
   return `<section class="p-card"><div class="p-head"><b>Обсуждение ${esc(taskNum(root))}</b><span class="p-status">${taskWhen(verdicts[last])}</span></div>
     <p class="c-desc">${esc(topic.length > 80 ? `${topic.slice(0, 79)}…` : topic)}</p>
     <div class="thread">${keys.map(taskMessagesHtml).join('')}</div>${tail}</section>`;
@@ -952,7 +953,7 @@ function implementCardHtml(r) {
   return `<section class="p-card"><div class="p-head"><b>Работа · раунд ${esc(r.round)}</b><span class="p-status">${esc((r.request.created || '').slice(0, 16).replace('T', ' '))}</span></div>
     <div class="thread">${r.request.note ? `<div class="msg you"><span class="who">Ты · что учесть</span><span class="txt">${richText(r.request.note)}</span></div>` : ''}
     ${answer ? `<div class="msg agent ${esc(answer.status || 'fixed')}${taskFresh.has(key) ? ' unread' : ''}"><span class="who">Агент · работа по раунду ${esc(r.round)}</span><span class="txt">${esc(answer.note || '')}</span></div>`
-      : `<div class="msg agent wait"><span class="who">Агент</span><span>${esc(taskWaitText(r.round))}</span>${taskWaitSteps(r.round)}</div>`}</div></section>`;
+      : `<div class="msg agent wait" data-wait="${esc(r.round)}">${waitInnerHtml(r.round)}</div>`}</div></section>`;
 }
 function implementHtml() {
   const state = implementState(server.rounds, unsentCount());
@@ -1271,9 +1272,9 @@ function alertBar(text) {
   if (bar) bar.insertAdjacentHTML('beforeend', `<span class="send-error">${esc(text)}</span>`);
 }
 
-const buildKey = () => JSON.stringify([server.build && [server.build.behind, server.build.error, server.build.errors?.length, server.build.errors?.[0], server.build.head,
-  server.build.draft?.total, server.build.draft?.errors?.[0]],
-  responderState(server.respond, server.rounds, new Date().toISOString())]);
+const buildKey = () => JSON.stringify(server.build && [server.build.behind, server.build.error, server.build.errors?.length, server.build.errors?.[0], server.build.head,
+  server.build.draft?.total, server.build.draft?.errors?.[0]]);
+const respondKey = () => JSON.stringify(responderState(server.respond, server.rounds, new Date().toISOString()));
 function respondHtml() {
   const r = responderState(server.respond, server.rounds, new Date().toISOString());
   return r ? `<span class="${r.cls}" title="${esc(r.title)}">${esc(r.text)}</span>` : '';
@@ -1311,10 +1312,18 @@ async function syncBuild() {
     const state = await (await api('GET', 'api/state')).json();
     server.build = state.build || null;
     server.respond = state.respond || null;
-    const key = buildKey(), changed = key !== server.buildKey;
-    server.buildKey = key;
+    const build = buildKey(), respond = respondKey();
+    const changed = build !== server.buildKey ? 'build' : respond !== server.respondKey ? 'respond' : null;
+    Object.assign(server, { buildKey: build, respondKey: respond });
     return changed;
-  } catch (err) { reportBug(err, 'состояние сборки'); return false; }
+  } catch (err) { reportBug(err, 'состояние сборки'); return null; }
+}
+function refreshRespond() {
+  if (life.signal.aborted) return;
+  const slot = (id, html) => { const el = $(id); if (el) el.innerHTML = html; };
+  slot('respond-slot', respondHtml());
+  slot('implement-slot', implementHtml());
+  document.querySelectorAll('[data-wait]').forEach(el => { el.innerHTML = waitInnerHtml(el.dataset.wait ? Number(el.dataset.wait) : null); });
 }
 
 async function syncRounds() {
@@ -1340,6 +1349,7 @@ async function connect() {
   server.build = state.build || null;
   server.respond = state.respond || null;
   server.buildKey = buildKey();
+  server.respondKey = respondKey();
   await syncOthers();
   regroup();
   const kept = carry.state && restore(carry.state);
@@ -1349,7 +1359,7 @@ async function connect() {
   if (kept) restoreView(carry.state); else scrollCurrentIntoView();
   every(async () => { if (server.rounds.some(r => !r.response) && await syncRounds()) refreshQueue(); }, 4000);
   every(async () => { if (await syncOthers()) refreshQueue(); }, 10000);
-  every(async () => { if (await syncBuild()) refreshQueue(); }, 5000);
+  every(async () => { const changed = await syncBuild(); if (changed === 'build') refreshQueue(); else if (changed === 'respond') refreshRespond(); }, 5000);
 }
 
 const staleVerdict = (id, v) => {
@@ -1403,10 +1413,10 @@ function refreshQueue() {
   if (viewKey() === view) restoreScroll(scroll);
 }
 const viewKey = () => JSON.stringify([filter.phase, currentId, codeTab]);
-const SCROLLED = ['nav', 'detail', 'code-pane'];
-const scrollState = () => ({ window: window.scrollY, ...Object.fromEntries(SCROLLED.map(id => [id, $(id)?.scrollTop || 0])) });
+const scrolled = () => ({ nav: $('nav'), detail: $('detail'), pane: $('code-pane')?.firstElementChild });
+const scrollState = () => ({ window: window.scrollY, ...Object.fromEntries(Object.entries(scrolled()).map(([key, el]) => [key, el?.scrollTop || 0])) });
 function restoreScroll(scroll) {
-  SCROLLED.forEach(id => { const el = $(id); if (el) el.scrollTop = scroll[id]; });
+  Object.entries(scrolled()).forEach(([key, el]) => { if (el) el.scrollTop = scroll[key]; });
   window.scrollTo(window.scrollX, scroll.window);
 }
 function renderQueue() {
@@ -1682,7 +1692,7 @@ function codeBar(visible) {
   const c = counts();
   $('bar').innerHTML = `${backHtml()}<b>${esc(PAGE_TITLE)}</b><span class="mono">${DATA.head.slice(0, 7)}</span>
     ${scopeButton()}${buildHtml()}${unreadHtml()}<span class="push">${c.done} / ${c.total}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}
-    ${respondHtml()}${batchHtml()}${brokenHtml()}`;
+    <span id="respond-slot">${respondHtml()}</span>${batchHtml()}${brokenHtml()}`;
 }
 
 function codeNav(visible) {
@@ -2224,7 +2234,7 @@ listen('keydown', e => {
 function snapshot() {
   const focused = document.activeElement;
   return { currentId, filter: { ...filter }, codeTab, codeShown, sittingOpen: sitting.open, seen: [...seenInQueue], taskDraft,
-    scroll: { window: window.scrollY, nav: $('nav')?.scrollTop || 0, detail: $('detail')?.scrollTop || 0, pane: $('code-pane')?.scrollTop || 0 },
+    scroll: scrollState(),
     focus: focused?.id ? { id: focused.id, start: focused.selectionStart ?? null, end: focused.selectionEnd ?? null } : null };
 }
 function restore(state) {
@@ -2240,8 +2250,7 @@ function restore(state) {
 }
 function restoreView(state) {
   $('view-queue').firstElementChild.classList.toggle('show-code', codeShown);
-  window.scrollTo(0, state.scroll.window);
-  [['nav', 'nav'], ['detail', 'detail'], ['code-pane', 'pane']].forEach(([id, key]) => { if ($(id)) $(id).scrollTop = state.scroll[key]; });
+  restoreScroll(state.scroll);
   const box = state.focus && $(state.focus.id);
   if (!box) return;
   box.focus({ preventScroll: true });
