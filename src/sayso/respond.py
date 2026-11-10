@@ -71,12 +71,14 @@ def repo_of(inputs):
 
 @functools.cache
 def installed_plugin_dir(run=subprocess.run):
-    """Каталог установленного плагина sayso: скилл читает свои `references/*.md`, а `claude -p` вне рабочих каталогов читать не даёт."""
+    """Каталоги установленного плагина sayso: скилл читает свои `references/*.md`, а `claude -p` вне рабочих каталогов читать не даёт.
+    У плагина из локальной папки два каталога — копия в кэше и исходная папка (`readFromFolder`), скилл читается из исходной."""
     try:
         listed = json.loads(run(["claude", "plugin", "list", "--json"], capture_output=True, text=True, timeout=30).stdout or "[]")
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return ""
-    return next((plugin.get("installPath") or "" for plugin in listed if isinstance(plugin, dict) and str(plugin.get("id", "")).startswith("sayso@")), "")
+        return ()
+    ours = [plugin for plugin in listed if isinstance(plugin, dict) and str(plugin.get("id", "")).startswith("sayso@")]
+    return tuple(dict.fromkeys(path for plugin in ours for path in (plugin.get("installPath"), plugin.get("readFromFolder")) if path))
 
 
 def claude_command(inputs, number, options, session, fresh, repo, plugin_dir=None):
@@ -84,8 +86,8 @@ def claude_command(inputs, number, options, session, fresh, repo, plugin_dir=Non
                "--permission-mode", options.permission_mode, "--output-format", "stream-json", "--verbose"]
     if not inputs.is_relative_to(repo):
         command += ["--add-dir", str(inputs)]
-    plugin = options.plugin_dir or (installed_plugin_dir() if plugin_dir is None else plugin_dir)
-    if plugin:
+    plugins = (options.plugin_dir,) if options.plugin_dir else (installed_plugin_dir() if plugin_dir is None else plugin_dir)
+    for plugin in plugins:
         command += ["--add-dir", plugin]
     if options.plugin_dir:
         command += ["--plugin-dir", options.plugin_dir]

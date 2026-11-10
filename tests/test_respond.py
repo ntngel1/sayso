@@ -117,7 +117,7 @@ class RespondTest(unittest.TestCase):
         self.inputs = self.pack("pack")
         self.options = respond.argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60)
         self.real_plugin_dir = respond.installed_plugin_dir
-        self.enterContext(unittest.mock.patch.object(respond, "installed_plugin_dir", return_value=""))
+        self.enterContext(unittest.mock.patch.object(respond, "installed_plugin_dir", return_value=()))
 
     def pack(self, name):
         inputs = self.root / name
@@ -291,21 +291,23 @@ class RespondTest(unittest.TestCase):
     def test_installed_plugin_dir_is_added_to_working_dirs_so_the_skill_can_read_its_references(self):
         self.ask()
         claude = FakeClaude()
-        with unittest.mock.patch.object(respond, "installed_plugin_dir", return_value="/home/me/.claude/plugins/cache/sayso/sayso/0.1.0"):
+        with unittest.mock.patch.object(respond, "installed_plugin_dir", return_value=("/home/me/.claude/plugins/cache/sayso/sayso/0.1.0", "/home/me/sayso/plugin")):
             self.once(claude)
 
         command = claude.calls[0][0]
-        self.assertIn("/home/me/.claude/plugins/cache/sayso/sayso/0.1.0", [command[i + 1] for i, arg in enumerate(command) if arg == "--add-dir"])
+        added = [command[i + 1] for i, arg in enumerate(command) if arg == "--add-dir"]
+        self.assertEqual(added[-2:], ["/home/me/.claude/plugins/cache/sayso/sayso/0.1.0", "/home/me/sayso/plugin"])
         self.assertNotIn("--plugin-dir", command)
 
     def test_installed_plugin_dir_comes_from_claude_plugin_list(self):
-        listing = '[{"id": "revdiff@revdiff", "installPath": "/p/revdiff"}, {"id": "sayso@sayso", "installPath": "/p/sayso/plugin"}]'
+        listing = ('[{"id": "revdiff@revdiff", "installPath": "/p/revdiff"}, {"id": "sayso@sayso", "installPath": "/p/cache/sayso", "readFromFolder": "/p/sayso/plugin"},'
+                   ' {"id": "sayso@sayso", "scope": "local", "installPath": "/p/cache/sayso", "readFromFolder": "/p/sayso/plugin"}]')
         run = lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=listing, stderr="")
         broken = lambda *a, **k: (_ for _ in ()).throw(OSError("нет claude"))
 
         with unittest.mock.patch.object(respond, "installed_plugin_dir", self.real_plugin_dir):
-            self.assertEqual(respond.installed_plugin_dir.__wrapped__(run), "/p/sayso/plugin")
-            self.assertEqual(respond.installed_plugin_dir.__wrapped__(broken), "")
+            self.assertEqual(respond.installed_plugin_dir.__wrapped__(run), ("/p/cache/sayso", "/p/sayso/plugin"))
+            self.assertEqual(respond.installed_plugin_dir.__wrapped__(broken), ())
 
     def test_packs_take_turns_one_round_each_with_one_claude_at_a_time(self):
         other = self.pack("other")
@@ -454,7 +456,7 @@ class ServeRespondTest(unittest.TestCase):
         serve.register(self.registry, self.inputs)
         self.options = respond.argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60)
         self.real_plugin_dir = respond.installed_plugin_dir
-        self.enterContext(unittest.mock.patch.object(respond, "installed_plugin_dir", return_value=""))
+        self.enterContext(unittest.mock.patch.object(respond, "installed_plugin_dir", return_value=()))
 
     def test_watch_step_runs_responder_after_rebuilds(self):
         rounds.create_round(self.inputs, [{"id": "C-1"}], "abc", kind="question")
