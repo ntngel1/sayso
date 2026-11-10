@@ -35,13 +35,15 @@ def page_args(saved, pack, head):
             "--out", str(Path(pack) / "page.html"), *(["--config", saved["config"]] if saved.get("config") else [])]
 
 
-def draft_check(pack, spec, head):
-    """Черновая проверка спеки в draft-check.json пакета: ошибки не валят пересборку, но страница их показывает."""
+def draft_check(pack, saved, head):
+    """Черновая проверка спеки и журнала исполнителя в draft-check.json пакета: ошибки не валят пересборку, но страница их показывает."""
+    spec = saved["spec"]
     try:
         found = validate.check_draft(spec, pack).found
     except Exception as error:
         found = {"errors": [{"where": str(spec), "message": f"черновая проверка упала: {error}"}], "warnings": []}
-    result = {"head": head, "errors": found["errors"], "warnings": len(found["warnings"]), "at": datetime.now().isoformat(timespec="seconds")}
+    errors = found["errors"] + validate.pack_journal_errors(saved)
+    result = {"head": head, "errors": errors, "warnings": len(found["warnings"]), "at": datetime.now().isoformat(timespec="seconds")}
     rounds.write_json(Path(pack) / DRAFT_CHECK, result)
     return result
 
@@ -65,7 +67,7 @@ def main(argv=None, prog=None):
     marked = pins.mark_stale_file(pack, saved["spec"])
     if marked:
         print(f"Подписи тестов устарели, тело изменилось: помечено stale в {pins.PINS_FILE} — {marked}")
-    checked = draft_check(pack, saved["spec"], head)
+    checked = draft_check(pack, saved, head)
     print(f"Черновик: ошибок {len(checked['errors'])}, предупреждений {checked['warnings']}")
     # page берёт репозиторий из текущего каталога
     with contextlib.chdir(saved["repo"]):

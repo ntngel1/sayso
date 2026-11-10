@@ -181,14 +181,17 @@ def response_warnings(response):
 
 
 def draft_problems(inputs):
-    """Ошибки черновика спеки из pack.yaml пакета; у пакета, собранного до pack.yaml, спеки не узнать — пусто."""
+    """Ошибки черновика спеки и журнала исполнителя из pack.yaml пакета; у пакета, собранного до pack.yaml, спеки не узнать — пусто."""
     # rebuild и validate сами импортируют rounds: импорт на уровне модуля замкнул бы цикл
     from sayso import rebuild, validate
     try:
-        spec = rebuild.load(inputs).get("spec")
+        saved = rebuild.load(inputs)
     except FileNotFoundError:
         return []
-    return [f"черновик: {error}" for error in validate.check_draft(spec, inputs).errors] if spec else []
+    if not saved.get("spec"):
+        return []
+    return ([f"черновик: {error}" for error in validate.check_draft(saved["spec"], inputs).errors]
+            + [f"журнал: {error['where']}: {error['message']}" for error in validate.pack_journal_errors(saved)])
 
 
 def main(argv=None, prog=None):

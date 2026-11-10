@@ -8,7 +8,7 @@ import sys
 
 import yaml
 
-from sayso import adapters, approvals, archive, config, draft_pack, gate, pins, rounds, task_pack
+from sayso import adapters, approvals, archive, config, draft_pack, gate, pin_pack, pins, rounds, task_pack
 
 DEFAULT_TEST_PATH = re.compile(r"(^|/)tests?/")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
@@ -783,14 +783,11 @@ def test_path(settings):
     return adapters.load(settings["test_index"]).TEST_PATH if settings["test_index"] else DEFAULT_TEST_PATH
 
 
-def capability_main(args):
-    root = config.repo_root(args.repo)
-    try:
-        adapter = adapters.load(config.load(args.config, root)["test_index"])
-    except (ValueError, FileNotFoundError) as error:
-        print(error, file=sys.stderr)
-        return 1
-    extras = {prefix: config.repo_root(path) for prefix, (path, _) in task_pack.repo_extras(args.repo_extra).items()}
+def test_locator(repo, repo_extra="", config_path=None):
+    """Тело теста по адаптеру проекта: в основном worktree или в соседнем — по префиксу модуля либо по `repo` теста."""
+    root = config.repo_root(repo)
+    adapter = adapters.load(config.load(config_path, root)["test_index"])
+    extras = {prefix: config.repo_root(path) for prefix, (path, _) in task_pack.repo_extras(repo_extra).items()}
 
     def locate(test):
         found = task_pack.locate_test(adapter, root, extras, test)
@@ -798,6 +795,49 @@ def capability_main(args):
             found = adapter.test_source(extras[test["repo"]], *(str(test.get(key) or "") for key in ("module", "suite", "name")))
         return found
 
+    return locate
+
+
+def check_journal(spec_dir, journal_path, locate):
+    """Журнал исполнителя против спеки: из него строятся карточки «тест про это». Тест, которого нет в worktree,
+    не подписать; сценарий с тестами без записи — без карточки; подписанный high без записи — тоже."""
+    spec_dir, journal_path = Path(spec_dir), Path(journal_path)
+    if not journal_path.exists():
+        return [{"where": journal_path.name, "message": "файла нет"}]
+    draft = gate.load_spec(spec_dir)
+    signed = {entry.get("id"): entry for entry in gate.read_list(spec_dir / "approvals.yaml")}
+    states = approvals.branch_states(draft, signed, approvals.exclusive_pairs(draft["scenario"]))
+    scenarios = {scenario.get("id"): scenario for scenario in draft["scenario"] if not approvals.retired_of(scenario)}
+    records = {record["scenario"]: record for record in pin_pack.merge_journal(pin_pack.load_journal(journal_path))}
+    errors = [{"where": f"{journal_path.name}:{record['scenario']}", "message": f"тест «{test.get('suite')} {test.get('name')}» не найден в worktree"}
+              for record in records.values() if record["scenario"] in scenarios for test in record["tests"] if locate(test) is None]
+    for scenario_id, scenario in scenarios.items():
+        if scenario_id in records:
+            continue
+        signed_high = (scenario.get("risk") == "high" and scenario.get("kind") != "guard" and states.get(scenario_id, ("",))[0] != "dropped"
+                       and (approvals.current_signature(signed, "scenario", scenario) or {}).get("verdict") == "approved")
+        if scenario.get("tests") or signed_high:
+            errors.append({"where": f"{journal_path.name}:{scenario_id}", "message": "нет записи в журнале, карточку теста не собрать"})
+    return errors
+
+
+def pack_journal_errors(saved):
+    """Ошибки журнала пакета по аргументам pack.yaml; сбой адаптера — одна ошибка, а не падение пересборки или проверки."""
+    if not saved.get("spec") or not saved.get("journal"):
+        return []
+    try:
+        locate = test_locator(saved["repo"], saved.get("repo_extra") or "", saved.get("config") or None)
+        return check_journal(saved["spec"], saved["journal"], locate)
+    except Exception as error:
+        return [{"where": Path(saved["journal"]).name, "message": f"проверка журнала упала: {error}"}]
+
+
+def capability_main(args):
+    try:
+        locate = test_locator(args.repo, args.repo_extra, args.config)
+    except (ValueError, FileNotFoundError) as error:
+        print(error, file=sys.stderr)
+        return 1
     report = check_capability(args.spec, locate)
     print(report.json() if args.json else report.text())
     return 1 if report.errors else 0
