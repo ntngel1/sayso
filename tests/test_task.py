@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -1688,6 +1689,42 @@ class RebuildTests(TaskFixture):
         self.assertEqual(code, 0)
         self.assertEqual(yaml.safe_load((self.spec / "pins.yaml").read_text()), [{**old, "stale": True}])
         self.assertIn("помечено stale в pins.yaml — 1", out.getvalue())
+
+    def rebuild_check(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = rebuild.main([str(self.pack)])
+        return code, json.loads((self.pack / "draft-check.json").read_text()), out.getvalue()
+
+    def test_rebuild_writes_empty_draft_check_for_clean_draft(self):
+        self.build_task()
+
+        code, checked, out = self.rebuild_check()
+
+        self.assertEqual((code, checked["errors"], checked["warnings"]), (0, [], 0))
+        self.assertTrue(self.head.startswith(checked["head"]))
+        self.assertIn("Черновик: ошибок 0, предупреждений 0", out)
+
+    def test_rebuild_records_draft_errors_without_failing(self):
+        self.build_task()
+        scenarios = yaml.safe_load((self.spec / "scenarios.yaml").read_text())
+        (self.spec / "scenarios.yaml").write_text(yaml.safe_dump([{**item, "source": "review"} if item["id"] == "S-1-1" else item for item in scenarios],
+                                                                 allow_unicode=True, sort_keys=False))
+
+        code, checked, out = self.rebuild_check()
+
+        self.assertEqual(code, 0)
+        self.assertEqual([entry["where"] for entry in checked["errors"]], ["scenarios.yaml:S-1-1"])
+        self.assertIn("источник 'review'", checked["errors"][0]["message"])
+        self.assertIn("Черновик: ошибок 1", out)
+
+    def test_rebuild_survives_crashed_draft_check_and_records_it_as_error(self):
+        self.build_task()
+
+        with mock.patch.object(validate, "check_draft", side_effect=KeyError("change")):
+            code, checked, _ = self.rebuild_check()
+
+        self.assertEqual(code, 0)
+        self.assertEqual([entry["message"] for entry in checked["errors"]], ["черновая проверка упала: 'change'"])
 
     def test_rebuild_without_saved_arguments_explains_what_to_do(self):
         self.pack.mkdir()

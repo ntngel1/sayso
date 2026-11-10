@@ -1,15 +1,17 @@
 import argparse
 import contextlib
+from datetime import datetime
 from pathlib import Path
 import subprocess
 import sys
 
 import yaml
 
-from sayso import page, pins, task_pack
+from sayso import page, pins, rounds, task_pack, validate
 
 OPTIONAL = (("repo_extra", "--repo-extra"), ("mutations", "--mutations"), ("weakening", "--weakening"), ("judge", "--judge"),
             ("verify", "--verify"), ("rework_done", "--rework-done"), ("config", "--config"))
+DRAFT_CHECK = "draft-check.json"
 
 
 def load(pack):
@@ -33,6 +35,17 @@ def page_args(saved, pack, head):
             "--out", str(Path(pack) / "page.html"), *(["--config", saved["config"]] if saved.get("config") else [])]
 
 
+def draft_check(pack, spec, head):
+    """Черновая проверка спеки в draft-check.json пакета: ошибки не валят пересборку, но страница их показывает."""
+    try:
+        found = validate.check_draft(spec, pack).found
+    except Exception as error:
+        found = {"errors": [{"where": str(spec), "message": f"черновая проверка упала: {error}"}], "warnings": []}
+    result = {"head": head, "errors": found["errors"], "warnings": len(found["warnings"]), "at": datetime.now().isoformat(timespec="seconds")}
+    rounds.write_json(Path(pack) / DRAFT_CHECK, result)
+    return result
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Пересборка пакета задачи по аргументам из pack.yaml: task-pack и страница")
     parser.add_argument("pack", help="каталог пакета с pack.yaml")
@@ -52,6 +65,8 @@ def main(argv=None, prog=None):
     marked = pins.mark_stale_file(pack, saved["spec"])
     if marked:
         print(f"Подписи тестов устарели, тело изменилось: помечено stale в {pins.PINS_FILE} — {marked}")
+    checked = draft_check(pack, saved["spec"], head)
+    print(f"Черновик: ошибок {len(checked['errors'])}, предупреждений {checked['warnings']}")
     # page берёт репозиторий из текущего каталога
     with contextlib.chdir(saved["repo"]):
         return page.main(page_args(saved, pack, head), prog="sayso page")

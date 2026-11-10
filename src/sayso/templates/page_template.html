@@ -123,6 +123,9 @@ button { font: inherit; color: inherit; }
 .c-wait { font-size: 13px; color: var(--muted); }
 .c-wait.busy { color: var(--accent); }
 .send-error { color: var(--bad); font-size: 12.5px; }
+button.draft-errors { font: inherit; font-size: 12.5px; border: 0; background: none; padding: 0; cursor: pointer; text-align: left; text-decoration: underline dotted; }
+.draft-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.draft-list .mono { color: var(--muted); margin-right: 6px; }
 p.resign { color: var(--accent); font-weight: 600; }
 .resign-status { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; color: var(--accent); }
 .c-dot.ans i { background: var(--accent); }
@@ -1255,7 +1258,8 @@ function alertBar(text) {
   if (bar) bar.insertAdjacentHTML('beforeend', `<span class="send-error">${esc(text)}</span>`);
 }
 
-const buildKey = () => JSON.stringify([server.build && [server.build.behind, server.build.error, server.build.head],
+const buildKey = () => JSON.stringify([server.build && [server.build.behind, server.build.error, server.build.head,
+  server.build.draft?.total, server.build.draft?.errors?.[0]],
   responderState(server.respond, server.rounds, new Date().toISOString())]);
 function respondHtml() {
   const r = responderState(server.respond, server.rounds, new Date().toISOString());
@@ -1263,10 +1267,29 @@ function respondHtml() {
 }
 function buildHtml() {
   const b = server.build;
-  if (!b || (!b.behind && !b.error)) return '';
+  const draft = draftBanner(b?.draft);
+  const banner = draft ? `<button type="button" class="send-error draft-errors" data-draft-errors title="${esc(draft.title)}">${esc(draft.text)}</button>` : '';
+  if (!b || (!b.behind && !b.error)) return banner;
   const where = `пакет собран на ${esc(b.built.slice(0, 9))}, в ветке ${esc(b.head.slice(0, 9))}`;
   const text = b.error ? `Пересборка упала: ${esc(b.error)}` : `Пакет отстал от ветки: ${where}`;
-  return `<span class="send-error build-stale" title="${b.error ? where : 'sayso rebuild или serve --watch'}">${text}</span>`;
+  return `<span class="send-error build-stale" title="${b.error ? where : 'sayso rebuild или serve --watch'}">${text}</span>${banner}`;
+}
+function openDraftErrors() {
+  const draft = server.build?.draft;
+  if (!draft?.total) return;
+  const rest = draft.total - draft.errors.length;
+  const row = error => { const ref = draftRef(error);
+    return `<li>${entryById[ref] ? `<button type="button" class="linkish mono" data-ref="${esc(ref)}">${esc(ref)}</button>` : ''}<span class="mono">${esc(error.where)}</span>${esc(error.message)}</li>`; };
+  $('dispatch').innerHTML = `<section class="dlg" role="dialog" aria-modal="true" aria-labelledby="draft-errors-title">
+    <header class="dlg-head"><h1 id="draft-errors-title">Черновик с ошибками: ${esc(draft.total)}</h1>
+      <p>Агент нарушил формат спеки. Пакет собран, но пункты с ошибками могут показываться неверно. Ошибки исправляет агент в следующем раунде.</p></header>
+    <div class="dlg-body"><ul class="draft-list" id="draft-errors">${draft.errors.map(row).join('')}</ul>
+      ${rest > 0 ? `<p class="hint">и ещё ${esc(rest)}: полный список — sayso validate draft</p>` : ''}</div>
+    <footer class="dlg-foot"><span class="keys"><span class="k">Esc</span> вернуться</span>
+      <button type="button" class="dlg-btn" data-dclose>Вернуться к проверке</button></footer>
+  </section>`;
+  $('dispatch').hidden = false;
+  $('dispatch').querySelector('[data-dclose]').focus();
 }
 async function syncBuild() {
   try {
@@ -2062,6 +2085,8 @@ listen('click', e => {
   if (t === $('dispatch')) { closeDispatch(); return; }
   if (hit('[data-dispatch]')) { openDispatch(); return; }
   if (hit('[data-implement]')) { openImplement(); return; }
+  if (hit('[data-draft-errors]')) { openDraftErrors(); return; }
+  if ((el = hit('#draft-errors [data-ref]'))) { closeDispatch(); openEntry(el.dataset.ref); return; }
   if (hit('[data-implement-go]')) { startImplement(); return; }
   if (hit('[data-dsend]')) { sendBatch(); return; }
   if (hit('[data-dclose]')) { closeDispatch(); return; }
@@ -2124,6 +2149,10 @@ listen('input', e => {
 });
 listen('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.code === 'KeyK') { e.preventDefault(); $('palette').hidden ? openPalette() : closePalette(); return; }
+  if (!$('dispatch').hidden && $('draft-errors')) {
+    if (e.key === 'Escape') { e.preventDefault(); closeDispatch(); }
+    return;
+  }
   if (!$('dispatch').hidden && $('implement-note')) {
     if (e.key === 'Escape') { e.preventDefault(); closeDispatch(); }
     else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); startImplement(); }

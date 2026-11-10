@@ -581,6 +581,15 @@ class ServeTests(unittest.TestCase):
         self.assertEqual((json.loads(data)["pack"], json.loads(data)["verdicts"]["c1"]["v"]), ("pr1", "bad"))
         self.assertIn("at", json.loads(data)["verdicts"]["c1"])
 
+    def test_state_carries_draft_check_of_the_pack(self):
+        (self.inputs / "pack.yaml").write_text("{}\n")
+        error = {"where": "scenarios.yaml:S-1-2", "message": "retired.moved_to: 'S-1-1', ожидается список сценариев"}
+        rounds.write_json(self.inputs / "draft-check.json", {"head": "abc", "errors": [error], "warnings": 0, "at": "2026-11-10T10:00:00"})
+
+        build = json.loads(self.call("GET", "/p/pr1/api/state")[1])["build"]
+
+        self.assertEqual(build["draft"], {"errors": [error], "total": 1, "warnings": 0})
+
     def test_saved_verdict_is_stamped_with_item_hash_and_pack_head_only_when_choice_changes(self):
         rounds.write_json(self.inputs / "decisions.json", {"head": "abc", "items": [{"id": "D-1", "hash": "111111111111"}]})
         (self.inputs / "pack.json").write_text(json.dumps({"head": "abc"}))
@@ -866,7 +875,15 @@ class WatchTests(unittest.TestCase):
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True, check=True).stdout.strip()
         (self.inputs / "pack.json").write_text(json.dumps({"head": head[:9]}))
 
-        self.assertEqual(serve.build_status(self.inputs), {"built": head[:9], "head": head, "behind": False, "error": None})
+        self.assertEqual(serve.build_status(self.inputs), {"built": head[:9], "head": head, "behind": False, "error": None, "draft": None})
+
+    def test_build_status_gives_first_ten_draft_errors_with_total(self):
+        errors = [{"where": f"scenarios.yaml:S-1-{n}", "message": "источник 'review'"} for n in range(12)]
+        rounds.write_json(self.inputs / "draft-check.json", {"head": "abc", "errors": errors, "warnings": 3, "at": "2026-11-10T10:00:00"})
+
+        draft = serve.build_status(self.inputs)["draft"]
+
+        self.assertEqual((draft["errors"], draft["total"], draft["warnings"]), (errors, 12, 3))
 
 
 class ValidateTests(unittest.TestCase):

@@ -177,7 +177,19 @@ function safeHtml(id, render, report) {
   }
 }
 
+const DRAFT_LINE = 90;
+const draftLine = error => `${error.where}: ${error.message}`;
+const clip = (text, size) => text.length > size ? text.slice(0, size - 1) + '…' : text;
+function draftBanner(draft) {
+  if (!draft?.total) return null;
+  const errors = draft.errors || [];
+  const shown = errors.slice(0, 10), rest = draft.total - shown.length;
+  const lines = [...shown.map(draftLine), ...(rest > 0 ? [`и ещё ${rest}`] : [])];
+  return { text: `Черновик с ошибками: ${draft.total}${errors.length ? ` · ${clip(draftLine(errors[0]), DRAFT_LINE)}` : ''}`, title: lines.join('\n') };
+}
+const draftRef = error => String(error?.where || '').match(/\b[SDA]-\d+-\d+\b/)?.[0] || null;
+
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
 
-if (typeof module !== 'undefined') module.exports = { itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS };
+if (typeof module !== 'undefined') module.exports = { draftBanner, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS };

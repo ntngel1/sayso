@@ -13,7 +13,7 @@ import urllib.request
 
 import yaml
 
-from sayso import approvals, respond, rounds
+from sayso import approvals, rebuild, respond, rounds
 
 MARKER_HEADER = "X-Review-Pack"
 MAX_BODY = 2 * 1024 * 1024
@@ -349,7 +349,16 @@ def build_status(inputs):
     built = (rounds.read_complete_json(inputs / "pack.json") or {}).get("head", "")
     head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() if repo else ""
     failure = rounds.read_complete_json(inputs / REBUILD_FAILURE) or {}
-    return {"built": built, "head": head, "behind": bool(built and head and not head.startswith(built)), "error": failure.get("error")}
+    return {"built": built, "head": head, "behind": bool(built and head and not head.startswith(built)), "error": failure.get("error"),
+            "draft": draft_status(inputs)}
+
+
+def draft_status(inputs):
+    checked = rounds.read_complete_json(inputs / rebuild.DRAFT_CHECK)
+    if not isinstance(checked, dict):
+        return None
+    errors = checked.get("errors") or []
+    return {"errors": errors, "total": len(errors), "warnings": checked.get("warnings") or 0}
 
 
 def watched_state(saved):
