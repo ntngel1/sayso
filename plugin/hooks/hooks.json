@@ -1,11 +1,19 @@
 {
-  "description": "Запрет агенту писать решения владельца в approvals.yaml, pins.yaml и waivers.yaml; напоминание о непересобранном пакете перед концом хода",
+  "description": "Запрет агенту писать решения владельца в approvals.yaml, pins.yaml и waivers.yaml; ошибки черновика спеки сразу после его правки; напоминание о непересобранном пакете и ошибках черновика перед концом хода",
   "hooks": {
     "PreToolUse": [
       {
         "matcher": "Write|Edit|MultiEdit",
         "hooks": [
           {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/hooks/guard_approvals.py", "timeout": 10}
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/hooks/check_draft.py", "timeout": 20}
         ]
       }
     ],

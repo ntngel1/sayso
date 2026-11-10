@@ -9,6 +9,7 @@ import time
 TIMEOUT = 8
 BUDGET = 24
 MAX_IDS = 8
+MAX_DRAFT_ERRORS = 3
 
 
 class HookError(Exception):
@@ -64,8 +65,21 @@ def task_status(pack, cwd):
     return facts
 
 
-def check(pack, facts):
+def draft_errors(facts, cwd):
+    """draft-check.json пакета мог устареть, если агент исправил спеку и не пересобрал: проверяется сама спека.
+    Сбой валидатора не мешает остальным проверкам пакета."""
+    try:
+        result = run(["sayso", "validate", "draft", "--spec", facts["spec"], "--json"], cwd)
+        return json.loads(result.stdout).get("errors") or []
+    except (HookError, ValueError, AttributeError):
+        return []
+
+
+def check(pack, facts, errors=()):
     found = []
+    if errors:
+        first = "; ".join(f"{error.get('where')}: {error.get('message')}" for error in errors[:MAX_DRAFT_ERRORS])
+        found.append(f"{pack}: черновик спеки с ошибками ({len(errors)}): {first}; исправь и пересобери `sayso rebuild {pack}`")
     state = facts["pack"]
     if state["behind"]:
         found.append(f"{pack}: собран не на голове worktree ({state['head'][:9]}, а HEAD {state['worktree_head'][:9]}), "
@@ -93,7 +107,7 @@ def main():
     try:
         for done, pack in enumerate(packs):
             facts = task_status(pack, cwd)
-            found += check(pack, facts) if facts else []
+            found += check(pack, facts, draft_errors(facts, cwd)) if facts else []
     except OutOfTime:
         print(f"sayso stop-хук: не успел проверить {len(packs) - done} пакетов", file=sys.stderr)
     except (HookError, OSError, ValueError, KeyError) as error:

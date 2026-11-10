@@ -180,6 +180,17 @@ def response_warnings(response):
             and not any(action.get("kind") == "open" and str(action.get("id", "")).startswith("D-") for action in item.get("actions") or [])]
 
 
+def draft_problems(inputs):
+    """Ошибки черновика спеки из pack.yaml пакета; у пакета, собранного до pack.yaml, спеки не узнать — пусто."""
+    # rebuild и validate сами импортируют rounds: импорт на уровне модуля замкнул бы цикл
+    from sayso import rebuild, validate
+    try:
+        spec = rebuild.load(inputs).get("spec")
+    except FileNotFoundError:
+        return []
+    return [f"черновик: {error}" for error in validate.check_draft(spec, inputs).errors] if spec else []
+
+
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Пачки замечаний review-pack: ожидание и проверка ответа")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -226,6 +237,7 @@ def main(argv=None, prog=None):
         return 1
     response = json.loads(response_path.read_text())
     problems = check_response(json.loads(request_path.read_text()), response, pack_items(args.inputs), pack_scope(args.inputs))
+    problems += draft_problems(args.inputs)
     for warning in response_warnings(response):
         print(f"предупреждение: {warning}")
     print("\n".join(problems) if problems else f"Ответ на пачку {args.round} в порядке")

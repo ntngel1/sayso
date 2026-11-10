@@ -12,6 +12,8 @@ import yaml
 HOOK = Path(__file__).parent.parent / "plugin" / "hooks" / "stop_gate.py"
 FAKE_SAYSO = """#!/bin/sh
 [ "$1 $2 $4" = "status --pack --json" ] && cat "$(dirname "$0")/status.json"
+[ "$1 $2 $3 $5" = "validate draft --spec --json" ] && cat "$(dirname "$0")/draft.json" 2>/dev/null
+exit 0
 """
 
 
@@ -89,6 +91,18 @@ class StopHookTests(unittest.TestCase):
         self.assertEqual(output["decision"], "block")
         self.assertIn(f"{self.pack}: пункты устарели: C-1, D-2, перепроверь их и пересобери: `sayso rebuild {self.pack}`", output["reason"])
 
+    def test_draft_errors_of_spec_block_with_first_three(self):
+        errors = [{"where": f"scenarios.yaml:S-1-{index}", "message": "new без негативного брата"} for index in range(1, 5)]
+        (self.bin / "draft.json").write_text(json.dumps({"errors": errors, "warnings": []}))
+
+        _, output = self.run_hook()
+
+        self.assertEqual(output["decision"], "block")
+        self.assertIn(f"{self.pack}: черновик спеки с ошибками (4): scenarios.yaml:S-1-1: new без негативного брата; "
+                      "scenarios.yaml:S-1-2: new без негативного брата; scenarios.yaml:S-1-3: new без негативного брата; "
+                      f"исправь и пересобери `sayso rebuild {self.pack}`", output["reason"])
+        self.assertIn("долг: 3 (fail)", output["reason"])
+
     def test_fresh_pack_stays_silent(self):
         self.assertEqual(self.run_hook(), (0, None))
 
@@ -142,7 +156,7 @@ class StopHookTests(unittest.TestCase):
 
         self.run_hook()
 
-        self.assertEqual((self.bin / "calls.txt").read_text(), f"status --pack {self.pack} --json\n")
+        self.assertEqual((self.bin / "calls.txt").read_text(), f"status --pack {self.pack} --json\nvalidate draft --spec {self.saved['spec']} --json\n")
 
     def test_failing_command_does_not_block(self):
         (self.bin / "sayso").write_text("#!/bin/sh\necho boom >&2\nexit 3\n")

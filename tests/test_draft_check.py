@@ -7,7 +7,7 @@ import unittest
 
 import yaml
 
-from sayso import draft_pack, validate
+from sayso import draft_pack, rounds, validate
 
 CHANGE = {"task": "KO-7", "goal": "Клиент отменяет заказ сам", "touches": ["refunds: возврат билетов не меняется"], "repos": ["online"]}
 
@@ -464,6 +464,25 @@ class DraftModeTests(DraftCheckFixture):
         self.write(change={**CHANGE, "abandoned": {"at": "2026-11-06", "by": "kirill"}})
 
         self.assertEqual(self.check().errors, ["change.yaml: abandoned без reason: почему брошено?"])
+
+
+
+class RoundsCheckDraftTests(DraftCheckFixture):
+
+    def test_rounds_check_prints_draft_errors_of_pack_spec_and_fails(self):
+        pack = Path(self.tmp.name) / "pack"
+        pack.mkdir()
+        (pack / "pack.yaml").write_text(yaml.safe_dump({"spec": str(self.draft)}))
+        self.write(scenarios=edited(SCENARIOS, "S-7-2", negative_of=None))
+        rounds.create_round(pack, [{"id": "task:7"}], "abc", kind="question")
+        rounds.write_json(rounds.rounds_dir(pack) / "1-response.json", {"round": 1, "items": [{"id": "task:7", "status": "answered", "text": "Да"}]})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = rounds.main(["check", "--inputs", str(pack), "--round", "1"])
+
+        self.assertEqual(code, 1)
+        self.assertIn("черновик: scenarios.yaml:S-7-1: new без негативного брата: ни один сценарий не ссылается на него через negative_of",
+                      out.getvalue().splitlines())
 
 
 if __name__ == "__main__":
