@@ -9,6 +9,7 @@ import threading
 import time
 
 STATUSES = {"fixed", "answered", "disagree", "needs-owner"}
+OWNER_STATUSES = {"disagree", "needs-owner"}
 CLAIM_TTL_SECONDS = 2 * 3600
 REQUEST = re.compile(r"^(\d+)-request\.json$")
 OWN_ROUNDS = {"question", "amendment", "implement"}
@@ -64,10 +65,11 @@ def pending_round(inputs):
     return next((item for item in open_rounds(inputs) if item["request"].get("kind") not in OWN_ROUNDS), None)
 
 
-def create_round(inputs, items, head, confirmed=None, kind=None, note=""):
+def create_round(inputs, items, head, confirmed=None, kind=None, note="", then_implement=None, after=None):
     """`kind: question` — вопрос с карточки, `kind: amendment` — снятие пункта рамок: уходят сразу отдельным раундом,
     даже если пачка или другие вопросы ещё без ответа. `kind: implement` — «работай» по подписанному, без пунктов, с
-    необязательной `note` владельца; уходит, только когда ни один раунд не ждёт ответа: агент меняет код и пакет."""
+    необязательной `note` владельца; уходит, только когда ни один раунд не ждёт ответа: агент меняет код и пакет.
+    `then_implement` пачки — после её ответа сервер сам заведёт раунд implement с `after` — номером пачки."""
     if kind == IMPLEMENT:
         busy = next(iter(open_rounds(inputs)), None)
         if busy:
@@ -79,9 +81,29 @@ def create_round(inputs, items, head, confirmed=None, kind=None, note=""):
     number = max((item["round"] for item in load_rounds(inputs)), default=0) + 1
     request = {"round": number, "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "head": head, "items": items, "confirmed": confirmed or [], **({"kind": kind} if kind else {}),
-               **({"note": note} if kind == IMPLEMENT else {})}
+               **({"note": note} if kind == IMPLEMENT else {}),
+               **({"then_implement": then_implement} if then_implement is not None else {}),
+               **({"after": after} if after is not None else {})}
     write_json(rounds_dir(inputs) / f"{number}-request.json", request)
     return number
+
+
+def chain_implement(inputs):
+    """Раунд implement после последней пачки с `then_implement`, когда на неё пришёл ответ и ни один раунд не ждёт ответа.
+    Если в ответе есть пункты, которые владелец решает сам, работа не стартует. Возвращает (номер пачки, номер раунда)."""
+    history = load_rounds(inputs)
+    asked = [item for item in history if item["request"].get("then_implement") is not None]
+    if not asked or any(item["response"] is None for item in history):
+        return None
+    batch = asked[-1]
+    # ручной «Запустить работу» после пачки уже сделал то, что просила галочка
+    if any(item["request"].get("kind") == IMPLEMENT and item["round"] > batch["round"] for item in history):
+        return None
+    if any(answer.get("status") in OWNER_STATUSES for answer in batch["response"].get("items") or []):
+        return None
+    head = (read_complete_json(Path(inputs) / "pack.json") or {}).get("head", "")
+    note = (batch["request"]["then_implement"] or {}).get("note", "")
+    return batch["round"], create_round(inputs, [], head, kind=IMPLEMENT, note=note, after=batch["round"])
 
 
 def claim_round(inputs, number, by, now=None):

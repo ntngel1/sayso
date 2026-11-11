@@ -141,7 +141,7 @@ function responderState(respond, rounds, nowIso) {
       text: `${what} · ${minutes >= 1 ? `${minutes} мин` : 'только что'}${detail ? ` · ${detail}` : ''}` };
   }
   if (failed) return { state: 'failed', round: failed.round, cls: 'send-error', text: `Ответчик упал на раунде ${failed.round}: ${failed.error || ''}`,
-    title: 'удали respond-failure.json, чтобы ответчик взял раунд снова' };
+    title: 'нажми «повторить» — ответчик возьмёт раунд снова' };
   if (respond.off) return { state: 'off', cls: 'c-wait', text: 'Ответчик выключен для этого пакета', title: 'pack.yaml respond: false' };
   if (!respond.running) return { state: 'none', cls: 'send-error', text: 'Ответчика нет', title: 'запусти sayso serve --watch --respond или sayso respond' };
   return { state: 'listening', cls: 'c-wait', text: `Ответчик слушает${respond.session ? ` · сессия ${respond.session}` : ''}`, title: respond.last || '' };
@@ -150,6 +150,8 @@ function responderState(respond, rounds, nowIso) {
 function implementState(rounds, unsent) {
   const open = (rounds || []).find(r => !r.response);
   if (open?.request.kind === 'implement') return { enabled: false, running: true, reason: `Работа идёт · раунд ${open.round}`, round: open.round };
+  const chained = (rounds || []).find(r => !r.response && r.request.then_implement);
+  if (chained) return { enabled: false, running: false, queued: true, reason: `Работа начнётся после раунда ${chained.round}`, round: chained.round };
   if (open) return { enabled: false, running: false, reason: `Идёт раунд ${open.round}`, round: open.round };
   if (unsent) return { enabled: false, running: false, reason: `Сначала отправь оценки: ${unsent}`, round: null };
   return { enabled: true, running: false, reason: '', round: null };

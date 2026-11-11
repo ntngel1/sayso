@@ -22,6 +22,7 @@ DEFAULT_REGISTRY = Path(os.environ.get("REVIEW_PACK_HOME", Path.home() / ".revie
 PACKS_PAGE = Path(__file__).parent / "templates" / "packs_template.html"
 WATCH_SECONDS = 5
 RESPOND_FAILURE = "respond-failure.json"
+CHAIN_LOCK = threading.Lock()
 
 
 def load_registry(registry):
@@ -170,6 +171,24 @@ def only_confirmations(inputs, body):
     return True
 
 
+def chain_implement(name, inputs):
+    # Цепочку зовут и запрос пачки, и сторож из своего потока: без замка оба увидят свободный пакет и заведут по раунду
+    with CHAIN_LOCK:
+        chained = rounds.chain_implement(Path(inputs))
+    if not chained:
+        return None
+    print(f"{name}: раунд {chained[1]}, работа по подписанному после раунда {chained[0]}", flush=True)
+    return chained[1]
+
+
+def chain_all(registry):
+    for name, pack in load_registry(registry).items():
+        try:
+            chain_implement(name, pack["inputs"])
+        except (OSError, ValueError) as error:
+            print(f"{name}: работа по подписанному не заведена: {error}", flush=True)
+
+
 def make_handler(registry, port, extra_hosts=()):
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", *extra_hosts}
 
@@ -299,6 +318,11 @@ def make_handler(registry, port, extra_hosts=()):
             if not self.trusted():
                 return
             name, inputs, rest = self.route()
+            if inputs is not None and rest == "/api/respond/retry":
+                (inputs / RESPOND_FAILURE).unlink(missing_ok=True)
+                print(f"{name}: ответчик возьмёт упавший раунд снова", flush=True)
+                self.send_json(200, {"ok": True})
+                return
             if inputs is None or rest != "/api/rounds":
                 self.send_json(404, {"error": "не найдено"})
                 return
@@ -307,12 +331,17 @@ def make_handler(registry, port, extra_hosts=()):
             except ValueError as error:
                 self.send_json(400, {"error": str(error)})
                 return
+            if (body.get("kind") == rounds.IMPLEMENT or body.get("then_implement")) and not (inputs / approvals.TASK_FILE).exists():
+                self.send_json(400, {"error": "запуск работы — только для пакета задачи"})
+                return
             if body.get("kind") == rounds.IMPLEMENT:
                 self.start_implement(name, inputs, body)
                 return
+            then = {"note": str(body.get("note") or "").strip()} if body.get("then_implement") else None
             try:
                 body = with_rewrites(inputs, body)
-                number = rounds.create_round(inputs, body.get("items") or [], body.get("head", ""), body.get("confirmed") or [])
+                number = rounds.create_round(inputs, body.get("items") or [], body.get("head", ""), body.get("confirmed") or [],
+                                             then_implement=then)
             except ValueError as error:
                 self.send_json(409, {"error": str(error)})
                 return
@@ -320,15 +349,13 @@ def make_handler(registry, port, extra_hosts=()):
                 rounds.write_json(rounds.rounds_dir(inputs) / f"{number}-response.json",
                                   {"round": number, "status": "fixed", "note": "только подтверждения", "items": []})
                 print(f"{name}: пачка {number}, только подтверждения ({len(body['confirmed'])}), закрыта без агента", flush=True)
-                self.send_json(200, {"round": number})
+                implement = chain_implement(name, inputs) if then else None
+                self.send_json(200, {"round": number, **({"implement": implement} if implement else {})})
                 return
             print(f"{name}: пачка {number}, замечаний {len(body.get('items') or [])}, подтверждено {len(body.get('confirmed') or [])}", flush=True)
             self.send_json(200, {"round": number})
 
         def start_implement(self, name, inputs, body):
-            if not (inputs / approvals.TASK_FILE).exists():
-                self.send_json(400, {"error": "запуск работы — только для пакета задачи"})
-                return
             try:
                 number = rounds.create_round(inputs, [], body.get("head", ""), kind=rounds.IMPLEMENT, note=str(body.get("note") or "").strip())
             except ValueError as error:
@@ -420,12 +447,18 @@ def watch_once(registry, seen, run=subprocess.run):
         seen[name] = state
 
 
-def watch_step(registry, seen, responder=None, run=subprocess.run, popen=subprocess.Popen):
-    """Оборот сторожа: пересборки, затем шаг ответчика. Ответчик claude не ждёт, поэтому долгий раунд не задерживает пересборки."""
+def watch_step(registry, seen, responder=None, run=subprocess.run, popen=subprocess.Popen, rebuilds=True):
+    """Оборот сторожа: пересборки (с --watch), раунды implement после закрытых пачек с `then_implement`, затем шаг ответчика.
+    Ответчик claude не ждёт, поэтому долгий раунд не задерживает пересборки."""
+    if rebuilds:
+        try:
+            watch_once(registry, seen, run)
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            print(f"Наблюдение за пакетами: {error}", flush=True)
     try:
-        watch_once(registry, seen, run)
-    except (OSError, ValueError, yaml.YAMLError) as error:
-        print(f"Наблюдение за пакетами: {error}", flush=True)
+        chain_all(registry)
+    except (OSError, ValueError) as error:
+        print(f"Работа по подписанному: {error}", flush=True)
     if responder is None:
         return
     options, state = responder
@@ -435,10 +468,10 @@ def watch_step(registry, seen, responder=None, run=subprocess.run, popen=subproc
         print(f"Ответчик: {error}", flush=True)
 
 
-def watch(registry, responder=None):
+def watch(registry, responder=None, rebuilds=True):
     seen = {}
     while True:
-        watch_step(registry, seen, responder)
+        watch_step(registry, seen, responder, rebuilds=rebuilds)
         time.sleep(WATCH_SECONDS)
 
 
@@ -514,8 +547,8 @@ def run_server(args, name, url):
     if args.respond:
         responder = respond.resolve_options(args, args.registry), state
         respond.release_own_claims(respond.registry_packs(args.registry))
+    threading.Thread(target=watch, args=(args.registry, responder, args.watch), daemon=True).start()
     if args.watch:
-        threading.Thread(target=watch, args=(args.registry, responder), daemon=True).start()
         print("Пакеты с pack.yaml пересобираются при изменении спеки, журнала, мутаций и HEAD", flush=True)
     if responder:
         print("Ответчик разбирает раунды всех пакетов, кроме тех, где в pack.yaml respond: false", flush=True)

@@ -373,6 +373,36 @@ class RoundsTests(unittest.TestCase):
         request = rounds.load_rounds(self.inputs)[1]["request"]
         self.assertEqual((number, request["kind"], request["items"], request["note"]), (2, "implement", [], "без миграций"))
 
+    def chained_batch(self, status="fixed"):
+        rounds.create_round(self.inputs, [{"id": "c1"}], "abc", then_implement={"note": "без миграций"})
+        self.respond(1, [{"id": "c1", "status": status, "text": "сделал"}])
+
+    def test_answer_needing_owner_does_not_start_work(self):
+        self.chained_batch("needs-owner")
+
+        self.assertIsNone(rounds.chain_implement(self.inputs))
+        self.assertEqual(len(rounds.load_rounds(self.inputs)), 1)
+
+    def test_chain_starts_work_once(self):
+        self.chained_batch()
+        rounds.write_json(self.inputs / "pack.json", {"head": "def"})
+
+        first = rounds.chain_implement(self.inputs)
+        self.respond(2, [])
+        second = rounds.chain_implement(self.inputs)
+
+        request = rounds.load_rounds(self.inputs)[1]["request"]
+        self.assertEqual((first, second), ((1, 2), None))
+        self.assertEqual((request["kind"], request["after"], request["note"], request["head"]), ("implement", 1, "без миграций", "def"))
+
+    def test_chain_waits_while_another_round_is_open(self):
+        self.chained_batch()
+        rounds.create_round(self.inputs, [{"id": "task:1"}], "abc", kind="question")
+
+        self.assertIsNone(rounds.chain_implement(self.inputs))
+        self.respond(2, [{"id": "task:1", "status": "answered", "text": "да"}])
+        self.assertEqual(rounds.chain_implement(self.inputs), (1, 3))
+
     def test_implement_answer_needs_report_note_and_no_items(self):
         request = {"kind": "implement", "items": [], "note": ""}
         report = {"status": "fixed", "note": "Коммиты abc1234: S-3 и S-5; D-2 ждёт выбора", "items": []}
@@ -780,6 +810,53 @@ class ServeTests(unittest.TestCase):
         self.assertEqual((busy[0], json.loads(busy[1])["error"]), (409, "идёт раунд 1"))
         self.assertEqual((status, json.loads(data)), (200, {"round": 2}))
         self.assertEqual((request["kind"], request["items"], request["note"]), ("implement", [], "без миграций"))
+
+    def test_batch_of_confirmations_with_then_implement_starts_work_at_once(self):
+        (self.inputs / "task.json").write_text("{}")
+        rounds.write_json(self.inputs / "pack.json", {"head": "abc"})
+        rounds.write_json(self.inputs / "verdicts.json", {"c1": {"v": "ok", "choice": "ok"}})
+        batch = {"head": "abc", "items": [], "confirmed": [{"id": "c1", "choice": "ok"}], "then_implement": True, "note": " без миграций "}
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            status, data, _ = self.call("POST", "/p/pr1/api/rounds", batch)
+
+        sent, work = (json.loads((self.inputs / "rounds" / f"{n}-request.json").read_text()) for n in (1, 2))
+        self.assertEqual((status, json.loads(data)), (200, {"round": 1, "implement": 2}))
+        self.assertEqual(sent["then_implement"], {"note": "без миграций"})
+        self.assertEqual((work["kind"], work["after"], work["note"], work["head"]), ("implement", 1, "без миграций", "abc"))
+        self.assertIn("pr1: раунд 2, работа по подписанному после раунда 1", out.getvalue())
+
+    def test_batch_with_remarks_and_then_implement_starts_work_only_after_the_answer(self):
+        (self.inputs / "task.json").write_text("{}")
+        batch = {"head": "abc", "items": [{"id": "c1", "verdict": "bad"}], "then_implement": True}
+        with contextlib.redirect_stdout(io.StringIO()):
+            status, data, _ = self.call("POST", "/p/pr1/api/rounds", batch)
+            serve.watch_step(self.registry, {}, rebuilds=False)
+            waiting = len(rounds.load_rounds(self.inputs))
+            rounds.write_json(rounds.rounds_dir(self.inputs) / "1-response.json", {"round": 1, "items": [{"id": "c1", "status": "fixed", "text": "сделал"}]})
+            serve.watch_step(self.registry, {}, rebuilds=False)
+
+        work = rounds.load_rounds(self.inputs)[1]["request"]
+        self.assertEqual((status, json.loads(data), waiting), (200, {"round": 1}, 1))
+        self.assertEqual((work["kind"], work["after"], work["note"]), ("implement", 1, ""))
+
+    def test_then_implement_outside_task_pack_is_refused(self):
+        batch = {"head": "abc", "items": [{"id": "c1", "verdict": "bad"}], "then_implement": True}
+
+        status, data, _ = self.call("POST", "/p/pr1/api/rounds", batch)
+
+        self.assertEqual((status, json.loads(data)["error"]), (400, "запуск работы — только для пакета задачи"))
+        self.assertEqual(rounds.load_rounds(self.inputs), [])
+
+    def test_retry_drops_responder_failure(self):
+        rounds.write_json(self.inputs / "respond-failure.json", {"round": 3, "error": "таймаут"})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            first = self.call("POST", "/p/pr1/api/respond/retry")
+            again = self.call("POST", "/p/pr1/api/respond/retry")
+
+        self.assertEqual([(status, json.loads(data)) for status, data, _ in (first, again)], [(200, {"ok": True})] * 2)
+        self.assertFalse((self.inputs / "respond-failure.json").exists())
 
     def test_creates_round_and_refuses_second_until_answered(self):
         status, data, _ = self.call("POST", "/p/pr1/api/rounds", {"head": "abc", "items": [{"id": "c1"}]})

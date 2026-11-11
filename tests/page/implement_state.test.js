@@ -17,6 +17,8 @@ const cases = [
     { enabled: false, running: false, reason: 'Идёт раунд 4', round: 4 }],
   ['an open implement round shows work in progress', [answered(1), open(5, 'implement')], 2,
     { enabled: false, running: true, reason: 'Работа идёт · раунд 5', round: 5 }],
+  ['an open batch that asked for work afterwards shows work as queued', [answered(1), { ...open(2), request: { items: [], then_implement: { note: '' } } }], 0,
+    { enabled: false, running: false, queued: true, reason: 'Работа начнётся после раунда 2', round: 2 }],
   ['a pack without rounds can start at once', undefined, 0,
     { enabled: true, running: false, reason: '', round: null }],
 ];

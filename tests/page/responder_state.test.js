@@ -32,6 +32,8 @@ const cases = [
     { state: 'none', cls: 'send-error', text: 'Ответчика нет', title: 'запусти sayso serve --watch --respond или sayso respond' }],
   ['failure wins over listening', respond({ failed: { round: 3, error: 'claude завершился с кодом 1' } }),
     { state: 'failed', round: 3, cls: 'send-error', text: 'Ответчик упал на раунде 3: claude завершился с кодом 1' }],
+  ['failure points to the retry button', respond({ failed: { round: 3, error: 'нет ответа' } }),
+    { state: 'failed', title: 'нажми «повторить» — ответчик возьмёт раунд снова' }],
 ];
 
 for (const [name, given, expected] of cases) {

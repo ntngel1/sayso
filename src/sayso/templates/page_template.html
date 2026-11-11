@@ -957,7 +957,7 @@ function implementCardHtml(r) {
 }
 function implementHtml() {
   const state = implementState(server.rounds, unsentCount());
-  if (state.running) return `<span class="c-wait">${esc(state.reason)}</span>`;
+  if (state.running || state.queued) return `<span class="c-wait">${esc(state.reason)}</span>`;
   return `<button type="button" class="c-opt" data-implement${state.enabled ? '' : ` disabled title="${esc(state.reason)}"`}>Запустить работу</button>`;
 }
 function openImplement() {
@@ -1202,8 +1202,10 @@ function draftKind(e) {
   return { kind: 'fix', what: [want, v.note].filter(Boolean).join(' — ') || 'Без комментария' };
 }
 
+const dispatchPlan = { implement: null, note: '' };
 function openDispatch() {
   if (roundInProgress()) return;
+  Object.assign(dispatchPlan, { implement: null, note: '' });
   renderDispatch();
   $('dispatch').hidden = false;
   $('dispatch').querySelector('[data-dsend]')?.focus();
@@ -1217,6 +1219,12 @@ function heldWarnings() {
   }).filter(Boolean);
 }
 
+function dispatchImplementHtml(left) {
+  dispatchPlan.implement ??= left === 0;
+  const note = `<label for="dispatch-note">Что важно учесть</label><textarea id="dispatch-note" rows="3" placeholder="Необязательно">${esc(dispatchPlan.note)}</textarea>`;
+  return `<div class="note-box"><label class="clarify"><input type="checkbox" id="dispatch-implement"${dispatchPlan.implement ? ' checked' : ''}>После ответа начать работу по подписанному</label>
+    ${dispatchPlan.implement ? note : ''}</div>`;
+}
 function renderDispatch() {
   const draft = draftItems().map(e => ({ e, ...draftKind(e) }));
   const confirmed = confirmedItems();
@@ -1234,8 +1242,9 @@ function renderDispatch() {
       ${section('ask', 'Подтверждения', 'подписи, выборы, тесты — агент их не трогает', confirmed.map(e => row(e, verdicts[e.id].choiceText || 'верно')))}
       ${heldWarnings().map(w => `<p class="send-error">${esc(w)}</p>`).join('')}
       <span class="dlg-left">Не разобрано ${left} — ${plural(left, 'останется', 'останутся', 'останутся')} в очереди.</span>
+      ${DATA.task ? dispatchImplementHtml(left) : ''}
     </div>
-    <footer class="dlg-foot"><span class="keys"><span class="k">Enter</span> отправить · <span class="k">Esc</span> вернуться</span>
+    <footer class="dlg-foot"><span class="keys"><span class="k">Enter</span> отправить${DATA.task ? ' · в поле <span class="k">⌘↵</span>' : ''} · <span class="k">Esc</span> вернуться</span>
       <button type="button" class="dlg-btn" data-dclose>Вернуться к проверке</button>
       <button type="button" class="dlg-btn primary" data-dsend ${total ? '' : 'disabled'}>Отправить · ${total}</button></footer>
   </section>`;
@@ -1252,8 +1261,9 @@ async function sendBatch() {
     return reply ? { ...base, followup_of: reply.round, note: reply.note || '' } : { ...base, verdict: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '', ...followupOf(e, v) };
   });
   const confirmedPayload = confirmed.map(e => ({ id: e.id, kind: e.kind, title: titleOf(e), choice: verdicts[e.id].choice, choiceText: verdicts[e.id].choiceText, ...(verdicts[e.id].via ? { via: verdicts[e.id].via } : {}) }));
+  const chain = DATA.task && dispatchPlan.implement ? { then_implement: true, note: dispatchPlan.note.trim() } : {};
   let response;
-  try { response = await api('POST', 'api/rounds', { head: DATA.head, items: payload, confirmed: confirmedPayload }); } catch (err) { response = null; }
+  try { response = await api('POST', 'api/rounds', { head: DATA.head, items: payload, confirmed: confirmedPayload, ...chain }); } catch (err) { response = null; }
   if (!response?.ok) { closeDispatch(); alertBar('Не отправить: сервер не ответил или прошлая пачка ещё без ответа'); return; }
   const { round } = await response.json();
   items.forEach(e => {
@@ -1277,7 +1287,15 @@ const buildKey = () => JSON.stringify(server.build && [server.build.behind, serv
 const respondKey = () => JSON.stringify(responderState(server.respond, server.rounds, new Date().toISOString()));
 function respondHtml() {
   const r = responderState(server.respond, server.rounds, new Date().toISOString());
-  return r ? `<span class="${r.cls}" title="${esc(r.title)}">${esc(r.text)}</span>` : '';
+  const retry = r?.state === 'failed' ? ` <button type="button" class="linkish" data-respond-retry>повторить</button>` : '';
+  return r ? `<span class="${r.cls}" title="${esc(r.title)}">${esc(r.text)}${retry}</span>` : '';
+}
+async function retryRespond() {
+  let response;
+  try { response = await api('POST', 'api/respond/retry'); } catch (err) { response = null; }
+  if (!response?.ok) { alertBar('Не повторить: сервер не ответил'); return; }
+  await syncBuild();
+  refreshRespond();
 }
 function buildHtml() {
   const b = server.build;
@@ -2122,6 +2140,7 @@ listen('click', e => {
   if (t === $('dispatch')) { closeDispatch(); return; }
   if (hit('[data-dispatch]')) { openDispatch(); return; }
   if (hit('[data-implement]')) { openImplement(); return; }
+  if (hit('[data-respond-retry]')) { retryRespond(); return; }
   if (hit('[data-draft-errors]')) { openDraftErrors(); return; }
   if ((el = hit('#draft-errors [data-ref]'))) { closeDispatch(); openEntry(el.dataset.ref); return; }
   if (hit('[data-implement-go]')) { startImplement(); return; }
@@ -2164,6 +2183,12 @@ listen('change', e => {
     refreshQueue();
     return;
   }
+  if (e.target.id === 'dispatch-implement') {
+    dispatchPlan.implement = e.target.checked;
+    renderDispatch();
+    ($('dispatch-note') || $('dispatch-implement')).focus();
+    return;
+  }
   const member = e.target.dataset?.groupCheck;
   if (member) { if (e.target.checked) groupUnchecked.delete(member); else groupUnchecked.add(member); refreshQueue(); return; }
   const fixed = e.target.dataset?.fixedCheck;
@@ -2176,6 +2201,7 @@ listen('input', e => {
   const replyId = e.target.dataset?.noteReply;
   if (replyId && replyOf(replyId)) { replyOf(replyId).note = e.target.value; saveVerdicts(); return; }
   if (e.target.id === 'task-question') { taskDraft = e.target.value; return; }
+  if (e.target.id === 'dispatch-note') { dispatchPlan.note = e.target.value; return; }
   if (e.target.dataset?.scopeWhat !== undefined) { scopeDrafts[e.target.dataset.scopeWhat] = e.target.value; return; }
   const productNote = e.target.dataset?.productNote;
   if (productNote) { setProduct(productNote, { note: e.target.value }); if (DATA.task) taskBar(); return; }
@@ -2197,6 +2223,7 @@ listen('keydown', e => {
   }
   if (!$('dispatch').hidden) {
     if (e.key === 'Escape') { e.preventDefault(); closeDispatch(); }
+    else if (e.key === 'Enter' && e.target.id === 'dispatch-note' && !(e.metaKey || e.ctrlKey)) return;
     else if (e.key === 'Enter' && !e.target.closest('button[data-dclose]')) { e.preventDefault(); sendBatch(); }
     return;
   }
