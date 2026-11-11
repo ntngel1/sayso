@@ -309,6 +309,8 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .p-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .p-actions .c-opt { border: 1px solid var(--line); }
 .task-ask { display: flex; gap: 8px; align-items: flex-start; }
+.task-feed { flex: 1 0 auto; justify-content: flex-end; }
+.task-foot { position: sticky; bottom: 0; margin: 0 -24px -20px; padding: 12px 24px max(20px, env(safe-area-inset-bottom, 0px)); background: var(--panel); border-top: 1px solid var(--line); }
 .task-ask textarea { flex: 1; font: inherit; font-size: 13px; min-height: 32px; border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; resize: vertical; color: var(--ink); background: var(--panel); }
 .g-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto; gap: 10px; align-items: baseline; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .g-row.done { opacity: .55; }
@@ -820,7 +822,7 @@ function taskFilters() {
     + '<button type="button" class="linkish push" data-palette>поиск <span class="k">⌘K</span></button>';
 }
 function taskBar() {
-  const screens = [['decided', 'Итог', DECIDED.count || 0], ['product', 'Продукту', productOpen().length, !PRODUCT.length], ['taskq', 'Вопросы по задаче', taskThreads().length + implementRounds().length]];
+  const screens = [['decided', 'Итог', DECIDED.count || 0], ['product', 'Продукту', productOpen().length, !PRODUCT.length], ['taskq', 'Вопросы по задаче', taskKeys().length + implementRounds().length]];
   $('bar').innerHTML = `<b>${esc(PAGE_TITLE)}</b><span class="mono">${esc(DATA.head.slice(0, 9))}</span>
     <label class="sit">показывать по <input type="number" min="1" inputmode="numeric" id="sitting" value="${sitting.size}" aria-label="Карточек за раз"></label>
     <span class="t-screens push">${screens.map(([key, name, n, off]) => `<button type="button" class="linkish" data-phase="${key}" aria-pressed="${filter.phase === key}"${off ? ' disabled' : ''}>${name} · ${n}</button>`).join('')}${scopeButton()}</span>
@@ -891,17 +893,6 @@ let taskDraft = '';
 const taskNum = key => Number(key.slice(TASK.length));
 const taskKeys = () => Object.keys(verdicts).filter(key => key.startsWith(TASK) && verdicts[key]?.v === 'ask').sort((a, b) => taskNum(a) - taskNum(b));
 const taskFresh = new Set();
-function rootOf(key) {
-  const seen = new Set([key]);
-  for (let parent = verdicts[key]?.parent; verdicts[parent]?.v === 'ask' && !seen.has(parent); parent = verdicts[key].parent) { seen.add(parent); key = parent; }
-  return key;
-}
-function taskThreads() {
-  const threads = new Map();
-  taskKeys().forEach(key => { const root = rootOf(key); threads.set(root, [...(threads.get(root) || []), key]); });
-  return [...threads.values()].sort((a, b) => threadAt(b).localeCompare(threadAt(a)) || taskNum(b[b.length - 1]) - taskNum(a[a.length - 1]));
-}
-const threadAt = keys => verdicts[keys[keys.length - 1]].asked_at || verdicts[keys[keys.length - 1]].at || '';
 function askTask(text, followup) {
   const note = (text || '').trim();
   if (!note) return false;
@@ -912,13 +903,20 @@ function askTask(text, followup) {
   pushVerdicts();
   return true;
 }
-const taskBoxHtml = () => `<div class="task-ask"><textarea id="task-question" rows="1" placeholder="Вопрос по задаче — уйдёт агенту сразу">${esc(taskDraft)}</textarea><button type="button" class="c-send" data-task-ask>Спросить</button></div>`;
-const taskAnswer = key => server.rounds.find(r => r.round === verdicts[key].sent)?.response?.items?.find(i => i.id === key);
-const taskWhen = v => esc((v.asked_at || v.at || '').replace('T', ' '));
+function sendTaskQuestion() {
+  if (!askTask(taskDraft, taskFollowup(taskKeys(), verdicts, server.rounds))) { $('task-question')?.focus(); return; }
+  taskDraft = '';
+  if (filter.phase === 'taskq') refreshQueue(); else setPhase('taskq');
+  chatToEnd();
+}
+const taskBoxHtml = () => `<div class="task-ask task-foot"><textarea id="task-question" rows="1" placeholder="Вопрос по задаче — уйдёт агенту сразу">${esc(taskDraft)}</textarea><button type="button" class="c-send" data-task-ask>Спросить</button></div>`;
+const taskAnswer = key => taskAnswerIn(key, verdicts[key], server.rounds);
+const stamp = at => (at || '').slice(0, 16).replace('T', ' ');
+const taskAt = key => verdicts[key].asked_at || verdicts[key].at || '';
 function taskMessagesHtml(key) {
   const v = verdicts[key], answer = taskAnswer(key);
-  return `<div class="msg you"><span class="who">Ты · вопрос ${esc(taskNum(key))} · ${taskWhen(v)}</span><span class="txt">${richText(v.note)}</span></div>
-    ${answer ? `<div class="msg agent ${esc(answer.status)}${taskFresh.has(key) ? ' unread' : ''}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}</span><span class="txt">${esc(answer.text)}</span>${actionsHtml(answer)}</div>` : ''}`;
+  return `<div class="msg you"><span class="who">Ты · вопрос ${esc(taskNum(key))} · ${esc(stamp(taskAt(key)))}</span><span class="txt">${richText(v.note)}</span></div>
+    ${answer ? `<div class="msg agent ${esc(answer.status)}${taskFresh.has(key) ? ' unread' : ''}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}</span><span class="txt">${esc(answer.text)}</span>${actionsHtml(answer)}</div>` : waitHtml(v.sent)}`;
 }
 function taskWaitText(sent) {
   if (!sent) return 'отправляется…';
@@ -931,29 +929,20 @@ function taskWaitSteps(sent) {
   return r?.state === 'busy' && r.round === sent && r.recent.length
     ? `<span class="o-sub">${r.recent.map(esc).join('<br>')}</span>` : '';
 }
-const waitInnerHtml = sent => `<span class="who">Агент</span><span>${esc(taskWaitText(sent))}</span>${taskWaitSteps(sent)}`;
-function taskThreadHtml(keys) {
-  const root = keys[0], last = keys[keys.length - 1], topic = String(verdicts[root].note || '').replace(/\s+/g, ' ').trim();
-  const tail = taskAnswer(last)
-    ? `<div class="task-ask"><textarea data-task-followup="${esc(last)}" rows="1" placeholder="Продолжить"></textarea><button type="button" class="c-opt" data-task-reask="${esc(last)}">Продолжить</button></div>`
-    : `<div class="msg agent wait" data-wait="${esc(verdicts[last].sent || '')}">${waitInnerHtml(verdicts[last].sent)}</div>`;
-  return `<section class="p-card"><div class="p-head"><b>Обсуждение ${esc(taskNum(root))}</b><span class="p-status">${taskWhen(verdicts[last])}</span></div>
-    <p class="c-desc">${esc(topic.length > 80 ? `${topic.slice(0, 79)}…` : topic)}</p>
-    <div class="thread">${keys.map(taskMessagesHtml).join('')}</div>${tail}</section>`;
-}
-const implementRounds = () => server.rounds.filter(r => r.request.kind === 'implement').reverse();
+const waitInnerHtml = (sent, who) => `<span class="who">${esc(who)}</span><span>${esc(taskWaitText(sent))}</span>${taskWaitSteps(sent)}`;
+const waitHtml = (sent, who = 'Агент') => `<div class="msg agent wait" data-wait="${esc(sent || '')}" data-who="${esc(who)}">${waitInnerHtml(sent, who)}</div>`;
+const implementRounds = () => server.rounds.filter(r => r.request.kind === 'implement');
 const implementKey = r => `implement:${r.round}`;
 const implementUnread = () => implementRounds().filter(r => r.response && !readAnswers.has(implementKey(r)));
 function markImplementRead() {
   implementUnread().forEach(r => { taskFresh.add(implementKey(r)); readAnswers.add(implementKey(r)); });
   store.set('read', [...readAnswers]);
 }
-function implementCardHtml(r) {
-  const answer = r.response, key = implementKey(r);
-  return `<section class="p-card"><div class="p-head"><b>Работа · раунд ${esc(r.round)}</b><span class="p-status">${esc((r.request.created || '').slice(0, 16).replace('T', ' '))}</span></div>
-    <div class="thread">${r.request.note ? `<div class="msg you"><span class="who">Ты · что учесть</span><span class="txt">${richText(r.request.note)}</span></div>` : ''}
-    ${answer ? `<div class="msg agent ${esc(answer.status || 'fixed')}${taskFresh.has(key) ? ' unread' : ''}"><span class="who">Агент · работа по раунду ${esc(r.round)}</span><span class="txt">${esc(answer.note || '')}</span></div>`
-      : `<div class="msg agent wait" data-wait="${esc(r.round)}">${waitInnerHtml(r.round)}</div>`}</div></section>`;
+function implementMessagesHtml(r) {
+  const answer = r.response, key = implementKey(r), when = stamp(r.request.created);
+  const who = `Агент · работа по раунду ${r.round}${r.request.note ? '' : ` · запущена ${when}`}`;
+  return `${r.request.note ? `<div class="msg you"><span class="who">Ты · что учесть · ${esc(when)}</span><span class="txt">${richText(r.request.note)}</span></div>` : ''}
+    ${answer ? `<div class="msg agent ${esc(answer.status || 'fixed')}${taskFresh.has(key) ? ' unread' : ''}"><span class="who">${esc(who)}</span><span class="txt">${esc(answer.note || '')}</span></div>` : waitHtml(r.round, who)}`;
 }
 function implementHtml() {
   const state = implementState(server.rounds, unsentCount());
@@ -988,11 +977,12 @@ async function startImplement() {
 }
 function taskView() {
   const feed = taskFeed([
-    ...implementRounds().map(r => ({ at: r.request.created || '', live: !r.response, id: `раунд ${r.round}`, html: () => implementCardHtml(r) })),
-    ...taskThreads().map(keys => ({ at: threadAt(keys), id: keys[0], html: () => taskThreadHtml(keys) }))]);
-  const cards = eachSafe(feed, x => x.id, x => x.html());
-  $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Вопросы по задаче</h2></div>${taskBoxHtml()}${cards || '<p class="empty">Вопросов по задаче ещё нет — задай в шапке.</p>'}</div>`;
-  $('detail').innerHTML = '<div class="c-side-body"><p class="c-desc">Вопрос по задаче целиком, не по пункту: уходит агенту сразу отдельным раундом, ответ приходит сюда. Вопрос из шапки открывает обсуждение, «Продолжить» задаёт следующий вопрос в нём — агент отвечает с учётом сказанного.</p></div>';
+    ...implementRounds().map(r => ({ at: r.request.created || '', live: !r.response, id: `раунд ${r.round}`, html: () => implementMessagesHtml(r) })),
+    ...taskKeys().map(key => ({ at: taskAt(key), id: key, html: () => taskMessagesHtml(key) }))]);
+  const messages = eachSafe(feed, x => x.id, x => x.html());
+  $('code-pane').innerHTML = `<div class="c-body p-list-view"><div class="p-top"><h2>Вопросы по задаче</h2></div>
+    <div class="thread task-feed">${messages || '<p class="empty">Вопросов по задаче ещё нет — напиши первый в поле внизу.</p>'}</div>${taskBoxHtml()}</div>`;
+  $('detail').innerHTML = '<div class="c-side-body"><p class="c-desc">Вопрос по задаче целиком, не по пункту: уходит агенту сразу отдельным раундом, ответ и отчёты о работе приходят сюда одной лентой, новые внизу. Новый вопрос агент получает вместе с прежним разговором и отвечает с учётом сказанного.</p></div>';
 }
 const PRODUCT = DATA.product || [];
 const productKey = id => 'product:' + id;
@@ -1338,10 +1328,11 @@ async function syncBuild() {
 }
 function refreshRespond() {
   if (life.signal.aborted) return;
-  const slot = (id, html) => { const el = $(id); if (el) el.innerHTML = html; };
+  const slot = (id, html) => { const el = $(id); if (el) el.innerHTML = html; }, end = filter.phase === 'taskq' && chatAtEnd();
   slot('respond-slot', respondHtml());
   slot('implement-slot', implementHtml());
-  document.querySelectorAll('[data-wait]').forEach(el => { el.innerHTML = waitInnerHtml(el.dataset.wait ? Number(el.dataset.wait) : null); });
+  document.querySelectorAll('[data-wait]').forEach(el => { el.innerHTML = waitInnerHtml(el.dataset.wait ? Number(el.dataset.wait) : null, el.dataset.who); });
+  if (end) chatToEnd();
 }
 
 async function syncRounds() {
@@ -1425,11 +1416,16 @@ function renderQueueShell() {
 function refreshQueue() {
   if (life.signal.aborted) return;
   const typing = ['task-question', 'scope-what'].includes(document.activeElement?.id) ? [document.activeElement.id, document.activeElement.selectionStart] : null;
-  const view = viewKey(), scroll = scrollState();
+  const view = viewKey(), scroll = scrollState(), end = filter.phase === 'taskq' && chatAtEnd();
   renderQueue();
   if (typing) { const box = $(typing[0]); box?.focus(); box?.setSelectionRange(typing[1], typing[1]); }
   if (viewKey() === view) restoreScroll(scroll);
+  if (filter.phase === 'taskq' && (end || viewKey() !== view)) chatToEnd();
 }
+const chatScroller = () => { const el = $('code-pane')?.firstElementChild;
+  return el && getComputedStyle(el).overflowY !== 'visible' ? el : document.scrollingElement; };
+const chatAtEnd = () => { const el = chatScroller(); return el.scrollHeight - el.scrollTop - el.clientHeight < 40; };
+const chatToEnd = () => { const el = chatScroller(); el.scrollTop = el.scrollHeight; };
 const viewKey = () => JSON.stringify([filter.phase, currentId, codeTab]);
 const scrolled = () => ({ nav: $('nav'), detail: $('detail'), pane: $('code-pane')?.firstElementChild });
 const scrollState = () => ({ window: window.scrollY, ...Object.fromEntries(Object.entries(scrolled()).map(([key, el]) => [key, el?.scrollTop || 0])) });
@@ -2157,12 +2153,7 @@ listen('click', e => {
   if ((el = hit('[data-ungroup]'))) { ungroup(el.dataset.ungroup); return; }
   if ((el = hit('[data-unfix]'))) { unfix(el.dataset.unfix); return; }
   if ((el = hit('[data-rule-sign]'))) { signRule(el.dataset.ruleSign); return; }
-  if (hit('[data-task-ask]')) { if (askTask(taskDraft)) { taskDraft = ''; setPhase('taskq'); } else $('task-question')?.focus(); return; }
-  if ((el = hit('[data-task-reask]'))) {
-    const key = el.dataset.taskReask, box = document.querySelector(`[data-task-followup="${key}"]`);
-    if (!askTask(box?.value, { key, round: verdicts[key].sent })) box?.focus();
-    return;
-  }
+  if (hit('[data-task-ask]')) { sendTaskQuestion(); return; }
   if ((el = hit('[data-product-ask]'))) { if (!productAsk(el.dataset.productAsk)) document.querySelector(`[data-product-note="${el.dataset.productAsk}"]`)?.focus(); return; }
   if ((el = hit('[data-product-act]'))) { productAct(el.dataset.productId, el.dataset.productAct); return; }
   if (hit('[data-decided-copy]')) { navigator.clipboard?.writeText(DECIDED.markdown || '').then(() => { $('decided-copied').textContent = 'скопировано'; }).catch(() => { $('decided-copied').textContent = 'буфер недоступен'; }); return; }
@@ -2238,7 +2229,7 @@ listen('keydown', e => {
     if (e.key === 'Escape') e.target.blur();
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.dataset.productNote) { e.preventDefault(); productAsk(e.target.dataset.productNote); return; }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'scope-what') { e.preventDefault(); sendScope(Number(e.target.dataset.scopeWhat)); return; }
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'task-question') { e.preventDefault(); if (askTask(taskDraft)) { taskDraft = ''; setPhase('taskq'); } return; }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'task-question') { e.preventDefault(); sendTaskQuestion(); return; }
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && e.target.id === 'note') { e.preventDefault(); e.target.blur(); if (!askNow(e.target.dataset.note)) nextUnreviewed(); }
     return;
   }

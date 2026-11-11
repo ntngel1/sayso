@@ -726,45 +726,45 @@ class ProductQuestionTests(TaskFixture):
         self.assertNotIn("task:1", out.getvalue())
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
-    def test_task_questions_are_grouped_into_discussions_with_one_continue_box_on_the_last_answer(self):
+    def test_task_questions_answers_and_work_rounds_form_one_stream_oldest_first_with_one_box_below(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         start = template.index("const TASK = ")
-        source = template[start:template.index("function taskView", start)]
+        source = template[start:template.index("const PRODUCT = ", start)]
         state = (Path(page.__file__).parent / "templates" / "page_state.js").read_text()
         script = f"""{state}
 const verdicts = {{ "task:1": {{ v: "ask", note: "Почему одна точка?", sent: 1, asked_at: "2026-11-05T10:00" }},
   "task:2": {{ v: "ask", note: "Что с письмами?", sent: 2, asked_at: "2026-11-05T11:00" }},
-  "task:3": {{ v: "ask", note: "А партнёрам?", sent: 3, asked_at: "2026-11-05T12:00", parent: "task:1", followup_of: 1 }},
+  "task:3": {{ v: "ask", note: "А партнёрам?", sent: 3, asked_at: "2026-11-05T12:00", parent: "task:2", followup_of: 2 }},
   "task:4": {{ v: "ask", note: "А кассе?", sent: 4, asked_at: "2026-11-05T13:00", parent: "task:3", followup_of: 3 }},
-  "task:5": {{ v: "ask", note: "Кому именно?", sent: 5, asked_at: "2026-11-05T09:00", parent: "task:2", followup_of: 2 }}, "D-1": {{ v: "ok" }} }};
+  "task:5": {{ v: "ask", note: "Кому именно?", sent: 5, asked_at: "2026-11-05T09:00" }}, "D-1": {{ v: "ok" }} }};
 const answer = (round, id, text) => ({{ round, request: {{ items: [{{ id }}] }}, response: {{ items: [{{ id, status: "answered", text }}] }} }});
 const server = {{ rounds: [answer(1, "task:1", "Так решили."), answer(2, "task:2", "Не шлём."), answer(3, "task:3", "Тоже одна."), answer(4, "task:4", "И кассе."),
-  {{ round: 5, request: {{ items: [{{ id: "task:5" }}] }}, response: null }}] }};
+  {{ round: 5, request: {{ items: [{{ id: "task:5" }}] }}, response: null }},
+  {{ round: 6, request: {{ kind: "implement", items: [], note: "Без миграций", created: "2026-11-05T12:30:00+00:00" }}, response: {{ status: "fixed", items: [], note: "Сделано." }} }}] }};
 const esc = s => String(s ?? ''), richText = esc, ASTATUS = {{ answered: "Ответ" }}, actionsHtml = answer => (answer.actions || []).map(a => `[${{a.id}}]`).join('');
+const els = {{}}, $ = id => (els[id] ||= {{}}), eachSafe = (list, idOf, render) => list.map(render).join(''), readAnswers = new Set(), store = {{ set() {{}} }};
 {source}
 server.rounds[3].response.items[0].actions = [{{ kind: "open", id: "D-1-4" }}];
 taskFresh.add("task:4");
-const threads = taskThreads();
-console.log(JSON.stringify([threads, threads.map(taskThreadHtml)]));"""
+taskView();
+console.log(JSON.stringify(els["code-pane"].innerHTML));"""
 
-        threads, (first, second) = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+        html = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 
-        self.assertEqual(threads, [["task:1", "task:3", "task:4"], ["task:2", "task:5"]])
-        self.assertIn("Обсуждение 1", first)
-        self.assertEqual(first.count('class="msg you"'), 3)
-        self.assertLess(first.index("Почему одна точка?"), first.index("Так решили."))
-        self.assertLess(first.index("Так решили."), first.index("А партнёрам?"))
-        self.assertLess(first.index("А кассе?"), first.index("И кассе."))
-        self.assertIn('class="msg agent answered unread"', first)
-        self.assertIn("[D-1-4]", first)
-        self.assertEqual((first.count("data-task-reask"), first.count("data-task-followup")), (1, 1))
-        self.assertIn('data-task-reask="task:4"', first)
-        self.assertIn("Обсуждение 2", second)
-        self.assertIn("отправлен, ждёт ответа", second)
-        self.assertNotIn("data-task-reask", second)
+        order = ["Кому именно?", "отправлен, ждёт ответа", "Почему одна точка?", "Так решили.", "Что с письмами?", "Не шлём.",
+                 "А партнёрам?", "Тоже одна.", "Без миграций", "Агент · работа по раунду 6", "Сделано.", "А кассе?", "И кассе.", 'id="task-question"']
+        self.assertEqual([html.index(text) for text in order], sorted(html.index(text) for text in order))
+        self.assertEqual((html.count('class="msg you"'), html.count('id="task-question"')), (6, 1))
+        self.assertIn("Ты · вопрос 5 · 2026-11-05 09:00", html)
+        self.assertIn("Ты · что учесть · 2026-11-05 12:30", html)
+        self.assertIn('data-wait="5"', html)
+        self.assertIn('class="msg agent answered unread"', html)
+        self.assertIn("[D-1-4]", html)
+        self.assertNotIn("Обсуждение", html)
+        self.assertNotIn("Продолжить", html)
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
-    def test_waiting_discussion_lists_what_the_responder_is_doing_on_its_round(self):
+    def test_waiting_question_lists_what_the_responder_is_doing_on_its_round(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         start = template.index("const TASK = ")
         source = template[start:template.index("function taskView", start)]
@@ -777,7 +777,7 @@ const server = {{ rounds: [{{ round: 1, request: {{ kind: "question", items: [{{
     progress: {{ steps: 2, last: "читает A.scala", recent: ["ищет refund", "читает A.scala"] }} }} }};
 const esc = s => String(s ?? ''), richText = esc, ASTATUS = {{}}, actionsHtml = () => '';
 {source}
-console.log(JSON.stringify(taskThreadHtml(taskThreads()[0])));"""
+console.log(JSON.stringify(taskMessagesHtml("task:1")));"""
 
         html = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 

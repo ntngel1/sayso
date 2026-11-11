@@ -203,6 +203,11 @@ function lockedTestsHint(lock, items, verdicts) {
 
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
-const taskFeed = items => [...items].sort((a, b) => (b.at || '').localeCompare(a.at || '') || Number(!!b.live) - Number(!!a.live));
+const taskFeed = items => [...items].sort((a, b) => (a.at || '').localeCompare(b.at || '') || Number(!!a.live) - Number(!!b.live));
+const taskAnswerIn = (key, verdict, rounds) => rounds.find(r => r.round === verdict?.sent)?.response?.items?.find(i => i.id === key);
+function taskFollowup(keys, verdicts, rounds) {
+  const key = keys.findLast(k => taskAnswerIn(k, verdicts[k], rounds));
+  return key ? { key, round: verdicts[key].sent } : null;
+}
 
-if (typeof module !== 'undefined') module.exports = { taskFeed, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS };
+if (typeof module !== 'undefined') module.exports = { taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS };
