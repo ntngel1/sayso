@@ -801,7 +801,10 @@ function listRowHtml(e) {
 }
 const byEvidence = () => entries.filter(e => pinMode(e) && inQueue(e) && sourceOf(e).evidence_of?.enough && !reviewed(e.id));
 function acceptByEvidence() {
-  byEvidence().forEach(e => { verdicts[e.id] = { note: '', clarify: false, v: 'ok', choice: 'evidence', choiceText: 'по доказательствам' }; });
+  byEvidence().forEach(e => {
+    const history = verdicts[e.id]?.history;
+    verdicts[e.id] = { note: '', clarify: false, v: 'ok', choice: 'evidence', choiceText: 'по доказательствам', ...(history ? { history } : {}) };
+  });
   saveVerdicts();
   refreshQueue();
 }
@@ -1353,7 +1356,7 @@ async function connect() {
   if (!state?.reviewPack) { showNoServer(); return; }
   Object.assign(verdicts, state.verdicts || {});
   server.rounds = state.rounds || [];
-  demoteStale();
+  if (demoteStale()) saveVerdicts();
   server.pack = state.pack || null;
   server.build = state.build || null;
   server.respond = state.respond || null;
@@ -1376,10 +1379,11 @@ const staleVerdict = (id, v) => {
   return !!v?.v && (v.hash ? !!item.verdict_hash && v.hash !== item.verdict_hash : !!item.stale);
 };
 function demoteStale() {
-  Object.entries(verdicts).forEach(([id, v]) => {
-    if (!staleVerdict(id, v) || (draftItem(entryById[id]) && answerOf(id))) return;
+  const demoted = Object.entries(verdicts).filter(([id, v]) => staleVerdict(id, v) && !(draftItem(entryById[id]) && answerOf(id)));
+  demoted.forEach(([id, v]) => {
     verdicts[id] = { history: [...(v.history || []), { round: v.sent || 0, v: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '', sent: v.sent, reply: v.reply, stale: true }] };
   });
+  return demoted.length;
 }
 const previousChoice = (e, last) => {
   const index = /^opt(\d+)$/.exec(last.choice || '');

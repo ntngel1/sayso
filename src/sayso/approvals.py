@@ -107,21 +107,28 @@ def verdict_hash(item):
 
 
 def stamp(previous, verdicts, packed, head):
-    """Вердикт помечается хэшем пункта, когда владелец меняет оценку, выбор или историю выборов; заметки, ответы и отправка
-    сохраняют прежнюю пометку — принятый ответ на старый текст не делает старый выбор подписью нового."""
+    """Вердикт помечается хэшем пункта, когда владелец меняет оценку, выбор или историю выборов либо ставит оценку заново
+    поверх отправленной; заметки, ответы и отправка сохраняют прежнюю пометку — принятый ответ на старый текст не делает
+    старый выбор подписью нового."""
     stamped = {}
     for item_id, verdict in verdicts.items():
         old = (previous or {}).get(item_id) or {}
         kept = {key: old[key] for key in ("hash", "head", "at") if key in old}
         if not isinstance(verdict, dict):
             stamped[item_id] = verdict
-        elif old and (old.get("v"), old.get("choice"), len(old.get("history") or [])) == (verdict.get("v"), verdict.get("choice"), len(verdict.get("history") or [])):
+        elif old and not regiven(old, verdict) and (old.get("v"), old.get("choice"), len(old.get("history") or [])) == (verdict.get("v"), verdict.get("choice"), len(verdict.get("history") or [])):
             stamped[item_id] = {**{key: value for key, value in verdict.items() if key not in ("hash", "head", "at")}, **kept}
         else:
             current = verdict_hash(packed.get(item_id) or {})
             rest = {key: value for key, value in verdict.items() if key not in ("hash", "head", "at")}
             stamped[item_id] = {**rest, **({"hash": current, "head": head} if current else {}), "at": datetime.now().isoformat(timespec="seconds")}
     return stamped
+
+
+def regiven(old, verdict):
+    """Оценка дана заново, хоть и совпала с прежней: страница теряет `sent` оценки, только когда её ставят снова.
+    Вопросу `sent` проставляет сервер, страница узнаёт о нём позже — у вопроса пропажа `sent` ничего не значит."""
+    return verdict.get("v") in ("ok", "bad") and "sent" in old and "sent" not in verdict
 
 
 def question_item(item_id, item, verdict):
@@ -406,7 +413,8 @@ def reworked(entries, draft):
 
 
 def verdict_report(pack, draft):
-    """Устаревшие вердикты и вердикты без хэша: первые не применяются, вторые применяются с предупреждением."""
+    """Устаревшие вердикты и вердикты без хэша: первые не применяются, вторые применяются с предупреждением.
+    Устаревшие pin-оценки называет `pins.build` среди пропущенных."""
     verdicts = rounds.read_complete_json(Path(pack) / "verdicts.json") or {}
     packed = packed_items(pack)
     current = {**{item.get("id"): {"hash": item_hash(kind, item), **{key: packed.get(item.get("id"), {}).get(key) for key in ("stale", "readonly")}}
@@ -416,7 +424,7 @@ def verdict_report(pack, draft):
     for item_id, verdict in verdicts.items():
         if item_id in current and isinstance(verdict, dict) and verdict.get("v") in ("ok", "bad") and not current[item_id].get("readonly"):
             state = verdict_state(verdict, current[item_id])
-            if state != "ok":
+            if state == "legacy" or (state == "stale" and not item_id.startswith(PIN_PREFIX)):
                 report[state].append(item_id)
     return report
 

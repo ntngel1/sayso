@@ -220,6 +220,79 @@ class VerdictHashTests(TaskFixture):
 
         self.assertEqual(approvals.stamp(old, new, {"D-1": {"hash": "bbbbbbbbbbbb"}}, "h2")["D-1"]["hash"], "bbbbbbbbbbbb")
 
+    def test_same_verdict_given_again_after_sending_is_stamped_again(self):
+        old = {"pin:S-1": {"v": "ok", "choice": "evidence", "choiceText": "по доказательствам", "sent": 3, "hash": "aaaaaaaaaaaa", "head": "h1"}}
+        new = {"pin:S-1": {"v": "ok", "choice": "evidence", "choiceText": "по доказательствам"}}
+
+        stamped = approvals.stamp(old, new, {"pin:S-1": {"hash": "bbbbbbbbbbbb"}}, "h2")["pin:S-1"]
+
+        self.assertEqual((stamped["hash"], stamped["head"]), ("bbbbbbbbbbbb", "h2"))
+
+    def test_note_edit_on_sent_verdict_keeps_stamp(self):
+        old = {"D-1": {"v": "bad", "choice": "bad", "note": "не так", "sent": 3, "hash": "aaaaaaaaaaaa", "head": "h1", "at": "2026-11-10T10:00:00"}}
+        new = {"D-1": {"v": "bad", "choice": "bad", "note": "не так: код 404", "sent": 3}}
+
+        stamped = approvals.stamp(old, new, {"D-1": {"hash": "bbbbbbbbbbbb"}}, "h2")["D-1"]
+
+        self.assertEqual((stamped["hash"], stamped["head"], stamped["at"]), ("aaaaaaaaaaaa", "h1", "2026-11-10T10:00:00"))
+
+    def test_question_without_sent_from_page_keeps_stamp(self):
+        old = {"D-1": {"v": "ask", "choice": "ask", "note": "почему?", "sent": 3, "hash": "aaaaaaaaaaaa", "head": "h1"}}
+        new = {"D-1": {"v": "ask", "choice": "ask", "note": "почему?"}}
+
+        self.assertEqual(approvals.stamp(old, new, {"D-1": {"hash": "bbbbbbbbbbbb"}}, "h2")["D-1"]["hash"], "aaaaaaaaaaaa")
+
+    def test_approve_names_pin_verdict_given_on_old_test_bodies(self):
+        self.build_task()
+        rounds.write_json(self.pack / "verdicts.json", {"pin:S-1-1": {"v": "ok", "choice": "evidence", "sent": 1, "hash": "000000000000"}})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        self.assertEqual(yaml.safe_load((self.spec / "pins.yaml").read_text()), [])
+        self.assertIn("Пропущено: S-1-1: оценка дана по прежнему тексту теста — подпиши заново на странице", out.getvalue())
+        self.assertNotIn("Устаревшие вердикты", out.getvalue())
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_page_demotes_stale_verdict_and_reports_it_for_saving(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("const staleVerdict")
+        source = template[start:template.index("\n}\n", template.index("function demoteStale", start)) + 3]
+        script = f"""const sourceOf = e => e.claim || {{}};
+const entryById = {{ "pin:S-1": {{ claim: {{ verdict_hash: "h2" }} }}, "pin:S-2": {{ claim: {{ verdict_hash: "h2" }} }} }};
+const draftItem = () => false, answerOf = () => null;
+const verdicts = {{ "pin:S-1": {{ v: "ok", choice: "evidence", sent: 3, hash: "h1" }}, "pin:S-2": {{ v: "ok", choice: "ok", hash: "h2" }} }};
+{source}
+const demoted = demoteStale();
+console.log(JSON.stringify([demoted, verdicts["pin:S-1"], demoteStale(), verdicts["pin:S-2"].v]));"""
+
+        result = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual(result[0], 1)
+        self.assertEqual(result[1], {"history": [{"round": 3, "v": "ok", "choice": "evidence", "note": "", "sent": 3, "stale": True}]})
+        self.assertEqual(result[2:], [0, "ok"])
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_page_accept_by_evidence_keeps_history_of_demoted_verdict(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        start = template.index("function acceptByEvidence")
+        source = template[start:template.index("\n}\n", start) + 3]
+        script = f"""const history = [{{ round: 3, v: "ok", choice: "evidence", stale: true }}];
+const verdicts = {{ "pin:S-1": {{ history }} }};
+const byEvidence = () => [{{ id: "pin:S-1" }}, {{ id: "pin:S-2" }}];
+let saved = 0;
+const saveVerdicts = () => {{ saved += 1; }}, refreshQueue = () => {{}};
+{source}
+acceptByEvidence();
+console.log(JSON.stringify([verdicts, saved]));"""
+
+        result = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual(result[0]["pin:S-1"], {"note": "", "clarify": False, "v": "ok", "choice": "evidence", "choiceText": "по доказательствам",
+                                                 "history": [{"round": 3, "v": "ok", "choice": "evidence", "stale": True}]})
+        self.assertNotIn("history", result[0]["pin:S-2"])
+        self.assertEqual(result[1], 1)
+
     def test_pin_verdict_hash_follows_test_bodies(self):
         item = self.build_task()["pin:S-1-1"]
         changed = {**item, "pin": {**item["pin"], "tests": [{**item["pin"]["tests"][0], "body_hash": "000000000000"}, *item["pin"]["tests"][1:]]}}
@@ -243,7 +316,8 @@ class VerdictHashTests(TaskFixture):
         self.assertEqual(sorted(signed), ["D-1-2", "S-1-1"])
         self.assertNotEqual(approvals.item_hash("decision", decision), "000000000000")
         self.assertEqual(yaml.safe_load((self.spec / "pins.yaml").read_text()), [])
-        self.assertIn("Устаревшие вердикты (2): D-1-1 (подписан по прежнему тексту), pin:S-1-1 (подписан по прежнему тексту)", out.getvalue())
+        self.assertIn("Устаревшие вердикты (1): D-1-1 (подписан по прежнему тексту)", out.getvalue())
+        self.assertIn("Пропущено: S-1-1: оценка дана по прежнему тексту теста — подпиши заново на странице", out.getvalue())
         self.assertIn("Предупреждение: вердикты без хэша пункта, применены как есть (1): D-1-2", out.getvalue())
 
     def test_unstamped_verdict_on_item_with_stale_signature_is_not_applied(self):

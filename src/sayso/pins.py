@@ -44,6 +44,7 @@ def build(pack, spec, journal, by, previous=(), now=None, prefix=""):
         if approvals.awaits_resign("scenario", verdict) or verdict.get("v") not in ("ok", "bad"):
             continue
         if approvals.verdict_state(verdict, claim) == "stale":
+            skipped.append(f"{scenario_id}: оценка дана по прежнему тексту теста — подпиши заново на странице")
             continue
         note = approvals.fresh_note(verdict)
         if verdict["v"] == "bad" and not note:
