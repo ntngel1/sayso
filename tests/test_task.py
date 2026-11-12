@@ -1115,7 +1115,13 @@ class EvidenceTests(TaskFixture):
                          {"red": True, "mutation": "survived", "found": True, "enough": False})
         self.write_journal([JOURNAL[0], {**JOURNAL[1], "tests": [{**JOURNAL[1]["tests"][0], "name": "S-1-1 нет такого"}]}])
         self.assertEqual(self.build_task("--mutations", self.mutations())["pin:S-1-1"]["evidence_of"]["enough"], False)
-        self.assertEqual(self.build_task()["pin:S-1-1"]["evidence_of"]["mutation"], "none")
+
+    def test_mutation_described_in_journal_but_not_run_is_pending_and_named_in_output(self):
+        items = self.build_task()
+
+        self.assertEqual(items["pin:S-1-1"]["evidence_of"], {"red": True, "mutation": "pending", "found": True, "enough": False})
+        self.assertEqual(items["pin:S-1-2"]["evidence_of"]["mutation"], "none")
+        self.assertIn("Мутации не прогонялись (high): S-1-1 — sayso mutations-plan, sayso mutations, пересборка с --mutations", self.output)
 
     def test_pin_mutation_carries_status_class_and_why_from_results(self):
         results = self.mutations("survived")
@@ -1192,6 +1198,12 @@ class JudgeTests(TaskFixture):
 
         self.assertIn("Для судьи (high без мутации и без вердикта): S-1-1", self.output)
 
+    def test_high_test_without_mutation_in_journal_has_none_and_is_not_named_as_not_run(self):
+        evidence = self.build_task()["pin:S-1-1"]["evidence_of"]
+
+        self.assertEqual(evidence["mutation"], "none")
+        self.assertNotIn("Мутации не прогонялись", self.output)
+
     def test_judge_does_not_protect_leaves_high_test_without_mutation_short_of_evidence(self):
         evidence = self.judge("does_not_protect")
 
@@ -1219,7 +1231,7 @@ class JudgeTests(TaskFixture):
 
         evidence = self.build_task("--judge", str(self.path))["pin:S-1-1"]["evidence_of"]
 
-        self.assertEqual(evidence, {"red": True, "mutation": "none", "found": True, "enough": False})
+        self.assertEqual(evidence, {"red": True, "mutation": "pending", "found": True, "enough": False})
 
     def test_evidence_verdict_by_judge_is_signed_with_judge_mark(self):
         self.sign(self.closed_forks())
@@ -1265,7 +1277,7 @@ console.log(JSON.stringify([entries.map(evidenceHtml), entries.map(e => rowStatu
 
         lines, statuses = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 
-        self.assertIn("мутация: нет результата · судья: защищает — ассерт ловит · достаточно для подписи", lines[0])
+        self.assertIn("мутация: в журнале нет · судья: защищает — ассерт ловит · достаточно для подписи", lines[0])
         self.assertIn("судья: не защищает — нет ассерта на текст", lines[1])
         self.assertTrue(lines[2].endswith("судья: устарел</p>"))
         self.assertEqual(statuses, ["первый раз", "судья: не защищает", "судья: устарел"])

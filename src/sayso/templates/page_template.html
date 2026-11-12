@@ -808,13 +808,13 @@ function acceptByEvidence() {
   saveVerdicts();
   refreshQueue();
 }
-const MUTATION_WORDS = { killed: 'поймана', survived: 'выжила', none: 'нет результата' };
 function evidenceHtml(e) {
   const proof = sourceOf(e).evidence_of;
   if (!proof) return '';
   const red = (e.claim.pin.reds || []).find(r => r.how)?.how;
+  const hint = pendingMutationHint(proof, e.claim.risk);
   const judge = proof.judge ? ` · судья: ${esc(JUDGE_WORDS[proof.judge] || proof.judge)}${proof.judge_why && proof.judge !== 'stale' ? ' — ' + esc(proof.judge_why) : ''}` : '';
-  return `<p class="c-desc proof ${proof.enough ? 'enough' : ''}">красный прогон: ${esc(red || 'нет')} · мутация: ${esc(MUTATION_WORDS[proof.mutation] || proof.mutation)}${judge}${proof.enough ? ' · достаточно для подписи' : ''}</p>`;
+  return `<p class="c-desc proof ${proof.enough ? 'enough' : ''}">красный прогон: ${esc(red || 'нет')} · мутация: ${esc(MUTATION_WORDS[proof.mutation] || proof.mutation)}${judge}${proof.enough ? ' · достаточно для подписи' : ''}</p>${hint ? `<p class="c-desc">${esc(hint)}</p>` : ''}`;
 }
 function taskFilters() {
   const count = view => view === 'queue' ? entries.filter(inQueue).length : entries.filter(e => listed(e, view)).length;

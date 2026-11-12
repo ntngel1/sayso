@@ -276,12 +276,13 @@ def judge_verdict(scenario_id, tests, judged):
 
 def pin_evidence(record, risk, results, tests, judged=None):
     """Доказательства теста: красный прогон из журнала и судьба его мутаций; хватает — подпись по доказательствам.
+    `pending` — мутации в журнале есть, но ни у одной нет результата прогона; `none` — мутаций в журнале нет.
     Мутацию, которую исполнитель прогнал вручную (`verified: true`) и которой нет в результатах, считаем пойманной.
     Тело каждого теста должно найтись в worktree: подписывать нечего, если его нет. У `high` без мутации в журнале её
     место занимает судья — улика слабее мутации, поэтому не подменяет и мутацию, которую ещё не прогнали."""
     statuses = [mutation_result(results, mutation).get("status") or ("killed" if mutation.get("verified") else None)
                 for mutation in record["mutations"]]
-    mutation = "survived" if "survived" in statuses else "killed" if "killed" in statuses else "none"
+    mutation = "survived" if "survived" in statuses else "killed" if "killed" in statuses else "pending" if statuses else "none"
     red = any(red.get("how") for red in record["reds"])
     found = bool(tests) and all(test["found"] for test in tests)
     judge = judge_verdict(record["scenario"], tests, judged or {}) if risk == "high" and not record["mutations"] else None
@@ -675,6 +676,9 @@ def main(argv=None, prog=None):
                      and item["evidence_of"].get("judge") is None]
         if for_judge:
             print(f"Для судьи (high без мутации и без вердикта): {', '.join(for_judge)}")
+        pending = [item["scenario"] for item in pins_queued if item.get("risk") == "high" and item["evidence_of"]["mutation"] == "pending"]
+        if pending:
+            print(f"Мутации не прогонялись (high): {', '.join(pending)} — sayso mutations-plan, sayso mutations, пересборка с --mutations")
     weakened = [item for item in items if "weakening" in item]
     if weakened:
         print(f"Что ослабло: файлов {len(weakened)}")

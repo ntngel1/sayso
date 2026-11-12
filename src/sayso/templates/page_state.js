@@ -31,11 +31,15 @@ const PIN_REASON = reason => reason.kind === 'rejected' ? 'прежняя под
   : reason.kind === 'changed' ? `тесты изменились после подписи ${stateDayMonth(reason.at)}` : 'первый раз';
 
 const JUDGE_WORDS = { protects: 'защищает', does_not_protect: 'не защищает', unsure: 'не уверен', stale: 'устарел' };
+const MUTATION_WORDS = { killed: 'поймана', survived: 'выжила', pending: 'описана, не прогонялась', none: 'в журнале нет' };
+const pendingMutationHint = (proof, risk) => proof?.mutation === 'pending' && risk === 'high' && !proof.enough
+  ? 'Мутацию описали, но ещё не запускали. Попроси агента прогнать её (sayso mutations-plan → sayso mutations) и пересобрать пакет с --mutations — или подпиши сам, прочитав тест.'
+  : '';
 
 function unsignedReason(item, source) {
   const proof = source.evidence_of;
   if (proof && !proof.enough) return proof.found === false ? 'тест не найден' : !proof.red ? 'нет красного прогона' : proof.mutation === 'survived' ? 'мутация выжила'
-    : proof.judge ? `судья: ${JUDGE_WORDS[proof.judge] || proof.judge}` : 'нет мутации';
+    : proof.mutation === 'pending' ? 'мутация не прогонялась' : proof.judge ? `судья: ${JUDGE_WORDS[proof.judge] || proof.judge}` : 'нет мутации';
   if (source.pin_reason) return PIN_REASON(source.pin_reason);
   if (item.kind === 'decision' && item.decision?.options) return 'ждёт выбора';
   return '';
@@ -210,4 +214,4 @@ function taskFollowup(keys, verdicts, rounds) {
   return key ? { key, round: verdicts[key].sent } : null;
 }
 
-if (typeof module !== 'undefined') module.exports = { taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS };
+if (typeof module !== 'undefined') module.exports = { taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason };
