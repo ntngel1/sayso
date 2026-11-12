@@ -36,12 +36,17 @@ const pendingMutationHint = (proof, risk) => proof?.mutation === 'pending' && ri
   ? 'Мутацию описали, но ещё не запускали. Попроси агента прогнать её (sayso mutations-plan → sayso mutations) и пересобрать пакет с --mutations — или подпиши сам, прочитав тест.'
   : '';
 
+const RISK_CHOICE = 'risk';
+const formulationSign = (source, verdict) => source?.section === 'unverified' && verdict?.v === 'ok' && verdict.choice !== RISK_CHOICE;
+const riskWithoutReason = verdict => verdict?.choice === RISK_CHOICE && !(verdict.note || '').trim();
+
 function unsignedReason(item, source) {
   const proof = source.evidence_of;
   if (proof && !proof.enough) return proof.found === false ? 'тест не найден' : !proof.red ? 'нет красного прогона' : proof.mutation === 'survived' ? 'мутация выжила'
     : proof.mutation === 'pending' ? 'мутация не прогонялась' : proof.judge ? `судья: ${JUDGE_WORDS[proof.judge] || proof.judge}` : 'нет мутации';
   if (source.pin_reason) return PIN_REASON(source.pin_reason);
   if (item.kind === 'decision' && item.decision?.options) return 'ждёт выбора';
+  if (source.section === 'unverified') return `не проверено: ${source.unverified}`;
   return '';
 }
 
@@ -91,6 +96,7 @@ function itemState(item, verdict, rounds, context = {}) {
   if (reply) return reply.v === 'reject' && !reply.sent ? result('unsent', 'не так — уйдёт в пачку') : result('sent', '✓');
   if (waiting) return result('awaiting_answer', v.v === 'ask' ? 'вопрос задан' : `пачка ${waiting} у агента`);
   if (!v.v) return result('unsigned', unsignedReason(item, source), source.pin_reason ? { detail: PIN_REASON(source.pin_reason) } : {});
+  if (riskWithoutReason(v)) return result('unsigned', 'риск: нужна причина');
   return v.sent ? result('sent', '✓') : result('unsent', '✓ · не отправлено');
 }
 
@@ -214,4 +220,4 @@ function taskFollowup(keys, verdicts, rounds) {
   return key ? { key, round: verdicts[key].sent } : null;
 }
 
-if (typeof module !== 'undefined') module.exports = { taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason };
+if (typeof module !== 'undefined') module.exports = { taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason, RISK_CHOICE, formulationSign, riskWithoutReason };

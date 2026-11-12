@@ -21,6 +21,7 @@ SCOPE_PREFIX = "scope:"
 PRODUCT_FILE = "product-questions.yaml"
 PRODUCT_PACK = "product.json"
 TASK_FILE = "task.json"
+RISK_CHOICE = "risk"
 
 
 def flat(value):
@@ -63,6 +64,17 @@ def current_signature(signed, kind, item):
     """Действующая подпись: запись approvals.yaml, чей хэш совпадает с текущим текстом пункта."""
     entry = signed.get(item.get("id"))
     return entry if entry and entry.get("hash") == item_hash(kind, item) else None
+
+
+def assumption_debt(assumption, entry):
+    """Долг допущения high — одно правило для gate, пакета задачи и архива. `entry` — действующая подпись или None.
+    Подпись формулировки «верно» допущение не проверяет: закрывают его `status: confirmed`, отказ «ошибка» или принятый
+    риск — подпись `approved` при `verify_by: accept-risk` или с признаком `accept_risk`."""
+    if assumption.get("severity") != "high" or assumption.get("status") == "confirmed":
+        return False
+    entry = entry or {}
+    accepted = entry.get("verdict") == "approved" and (assumption.get("verify_by") == "accept-risk" or entry.get("accept_risk"))
+    return not (entry.get("verdict") == "rejected" or accepted)
 
 
 def exclusive_pairs(scenarios):
@@ -284,7 +296,7 @@ def choice_rewrites(decision, choice):
 
 def signature(kind, item, verdict, alternatives_of):
     signed = chosen_signature(kind, item, verdict, alternatives_of)
-    if signed is None or not verdict.get("clarify") or not signed.get("note"):
+    if signed is None or signed.get("accept_risk") or not verdict.get("clarify") or not signed.get("note"):
         return signed
     note = signed.pop("note")
     return {**signed, "provisional": True, "question": note}
@@ -300,6 +312,8 @@ def chosen_signature(kind, item, verdict, alternatives_of):
     choice, note = verdict.get("choice"), fresh_note(verdict)
     if verdict.get("v") not in ("ok", "bad") or choice == "ask":
         return None
+    if kind == "assumption" and choice == RISK_CHOICE:
+        return {"verdict": "approved", "accept_risk": True, "note": flat(verdict.get("note"))}
     if kind != "decision":
         signed = {"verdict": "approved" if verdict["v"] == "ok" else "rejected", "note": note}
         if verdict.get("via") in ("rule", "fixed"):
@@ -388,6 +402,9 @@ def build(pack, draft, by, previous=(), now=None):
                 skipped.append(f"{item['id']}: групповая подпись «Что не ломаем», а пункт больше не guard — подпиши заново")
                 continue
             if awaits_resign(kind, verdict):
+                continue
+            if kind == "assumption" and verdict.get("choice") == RISK_CHOICE and not flat(verdict.get("note")):
+                skipped.append(f"{item['id']}: риск не принят — не указана причина")
                 continue
             signed = signature(kind, item, verdict, alternatives)
             if signed is None:

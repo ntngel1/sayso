@@ -781,6 +781,11 @@ class ServeTests(unittest.TestCase):
         self.assertFalse(serve.only_confirmations(self.inputs, {"items": [], "confirmed": [{"id": "D-1", "choice": "opt1"}]}))
         self.assertFalse(serve.only_confirmations(self.inputs, {"items": [], "confirmed": [{"id": "D-1", "choice": "opt0", "rewrites": ["c1"]}]}))
 
+    def test_accepted_risk_with_its_reason_is_a_plain_confirmation(self):
+        rounds.write_json(self.inputs / "verdicts.json", {"A-1": {"v": "ok", "choice": "risk", "note": "стенда нет"}})
+
+        self.assertTrue(serve.only_confirmations(self.inputs, {"items": [], "confirmed": [{"id": "A-1", "choice": "risk"}]}))
+
     def test_fork_choice_in_a_batch_carries_scenarios_it_rewrites(self):
         rounds.write_json(self.inputs / "decisions.json", {"head": "abc", "items": [
             {"id": "D-1", "claims": ["S-10", "S-13", "S-14"], "options": [{"id": "a", "mark": "реализовано"}, {"id": "b", "rewrites": ["S-10", "S-13"]}, {"id": "c"}]}]})

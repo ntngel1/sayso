@@ -150,6 +150,14 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.ids(unverified, "assumptions_high"), ["A-1-1"])
         self.assertEqual(self.ids(accepted, "assumptions_high"), [])
 
+    def test_signature_with_accepted_risk_closes_unverified_high_assumption_whatever_its_verify_by(self):
+        self.draft["assumption"][0]["status"] = "unverified"
+        self.signed["A-1-1"].update(accept_risk=True, note="стенда нет")
+
+        _, result = self.run_gate()
+
+        self.assertEqual(self.ids(result, "assumptions_high"), [])
+
     def test_high_scenario_whose_test_signature_is_stale_is_unpinned(self):
         self.pins[0]["stale"] = True
 

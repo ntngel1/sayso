@@ -67,20 +67,13 @@ def provisional(draft, signed):
 
 
 def assumptions_high(draft, signed, failed=()):
-    """Принятый риск закрывает допущение только подписью `approved` по текущему тексту; проваленная проверка `verify` сильнее и статуса, и подписи."""
+    """Долг по правилу `approvals.assumption_debt`; проваленная проверка `verify` сильнее и статуса, и подписи."""
     debt = []
     for assumption in draft["assumption"]:
-        if assumption.get("severity") != "high":
-            continue
-        if assumption.get("id") in failed:
+        if assumption.get("severity") == "high" and assumption.get("id") in failed:
             debt.append(point(assumption, status=assumption.get("status"), verify="failed"))
-            continue
-        if assumption.get("status") == "confirmed":
-            continue
-        verdict = (approvals.current_signature(signed, "assumption", assumption) or {}).get("verdict")
-        if verdict == "rejected" or (verdict == "approved" and assumption.get("verify_by") == "accept-risk"):
-            continue
-        debt.append(point(assumption, status=assumption.get("status")))
+        elif approvals.assumption_debt(assumption, approvals.current_signature(signed, "assumption", assumption)):
+            debt.append(point(assumption, status=assumption.get("status")))
     return debt
 
 
