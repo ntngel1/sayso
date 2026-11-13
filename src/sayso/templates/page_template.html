@@ -1217,8 +1217,8 @@ function heldWarnings() {
   }).filter(Boolean);
 }
 
-function dispatchImplementHtml(left) {
-  dispatchPlan.implement ??= left === 0;
+function dispatchImplementHtml() {
+  dispatchPlan.implement ??= true;
   const note = `<label for="dispatch-note">Что важно учесть</label><textarea id="dispatch-note" rows="3" placeholder="Необязательно">${esc(dispatchPlan.note)}</textarea>`;
   return `<div class="note-box"><label class="clarify"><input type="checkbox" id="dispatch-implement"${dispatchPlan.implement ? ' checked' : ''}>После ответа начать работу по подписанному</label>
     ${dispatchPlan.implement ? note : ''}</div>`;
@@ -1240,7 +1240,7 @@ function renderDispatch() {
       ${section('ask', 'Подтверждения', 'подписи, выборы, тесты — агент их не трогает', confirmed.map(e => row(e, verdicts[e.id].choiceText || 'верно')))}
       ${heldWarnings().map(w => `<p class="send-error">${esc(w)}</p>`).join('')}
       <span class="dlg-left">Не разобрано ${left} — ${plural(left, 'останется', 'останутся', 'останутся')} в очереди.</span>
-      ${DATA.task ? dispatchImplementHtml(left) : ''}
+      ${DATA.task ? dispatchImplementHtml() : ''}
     </div>
     <footer class="dlg-foot"><span class="keys"><span class="k">Enter</span> отправить${DATA.task ? ' · в поле <span class="k">⌘↵</span>' : ''} · <span class="k">Esc</span> вернуться</span>
       <button type="button" class="dlg-btn" data-dclose>Вернуться к проверке</button>
