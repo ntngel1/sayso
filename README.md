@@ -44,7 +44,7 @@ sayso --help
 | `sayso approve --pack <пакет> --draft <черновик> --by <имя> [--replace]` | подписи по оценкам консоли в `approvals.yaml` черновика: сливает с прежними, `--replace` — перезапись |
 | `sayso pin-pack --spec <спека> --journal <журнал> --repo <worktree> --out <пакет> --head <sha> --title …` | журнал исполнителя в пакет консоли: сценарий, тело теста, красный прогон, мутация |
 | `sayso pin-approve --pack <пакет> --spec <спека> --journal <журнал> --by <имя>` | подписи «тест про это» в `pins.yaml` спеки изменения |
-| `sayso task-pack --spec <спека> --journal <журнал> --repo <worktree> --out <пакет> --head <sha> --title … [--mutations …] [--weakening weakening.json] [--judge judge.yaml]` | один пакет на задачу: развилки, `high`-тесты, изменившиеся после подписи тесты и переподписи в одной очереди, подписанное — только для чтения; `approve` пишет из него и `approvals.yaml`, и `pins.yaml`; `--weakening` — группа «Что ослабло» во вкладке «Тесты», пункт `verify:w<n>` на файл, оценка уходит к остатку сверки; `--judge` — вердикты судьи: у `high`-теста без мутации в журнале `protects` по текущему телу засчитывается вместо пойманной мутации, в `pins.yaml` — `judge: true` |
+| `sayso task-pack --spec <спека> --journal <журнал> --repo <worktree> --out <пакет> --head <sha> --title … [--mutations …] [--weakening weakening.json] [--judge judge.yaml] [--session <id>]` | один пакет на задачу: развилки, `high`-тесты, изменившиеся после подписи тесты и переподписи в одной очереди, подписанное — только для чтения; `approve` пишет из него и `approvals.yaml`, и `pins.yaml`; `--weakening` — группа «Что ослабло» во вкладке «Тесты», пункт `verify:w<n>` на файл, оценка уходит к остатку сверки; `--judge` — вердикты судьи: у `high`-теста без мутации в журнале `protects` по текущему телу засчитывается вместо пойманной мутации, в `pins.yaml` — `judge: true` |
 | `sayso questions --draft <черновик> [--out <файл>]` | вопросы продукту по предварительным подписям `approvals.yaml` — markdown пачкой |
 | `sayso rebase-check --draft <черновик> --old-base <sha> --new-base <ref> [--branch <ref>] [--out <файл>]` | первой секцией — capability-спеки между базами по всем capability (новая capability с числом пунктов и id, добавленные пункты, пункты с изменённым текстом, получившие `superseded_by`; capability из `touches` помечена, без спек — «нет данных»), затем файлы `touches`, `files.yaml` capability из `touches` и ветки, которые менялись в master после базы, с коммитами — вход помощника rebase |
 | `sayso archive --spec <черновик> --capability <имя> [--amendment-capability AM-…=<имя>] [--matrix-candidate <файл>] [--repo <worktree>] [--base <sha>] [--dry-run] [--keep]` | подписанное — в `spec/<capability>/`, файлы задачи и тестов подписанных сценариев — в `files.yaml` capability; брошенное не архивируется; без `base` в `change.yaml` и `--base` `files.yaml` не пишется |
@@ -143,7 +143,9 @@ sayso serve --inputs <пакет> --watch --respond --allowed-tools "Bash(sayso 
 Цепочку ведёт фоновый поток сервера, он работает и без `--watch`.
 
 Сессия одна на пакет: первый раунд создаёт её с `--session-id`, дальше — `--resume`, так что агент помнит
-прошлые раунды. Id лежит в ключе `session` файла `pack.yaml` пакета, а у пакета без `pack.yaml` — в
+прошлые раунды. Чтобы ответчик продолжил сессию, в которой шёл intake, а не начал новую, первый раз собери пакет
+задачи с `task-pack … --session "$CLAUDE_CODE_SESSION_ID"`: id пишется в `pack.yaml`, пока там нет `session`, и
+терминал с этой сессией до первой пачки нужно закрыть. Id лежит в ключе `session` файла `pack.yaml` пакета, а у пакета без `pack.yaml` — в
 `<пакет>/respond.yaml`. Список проверок на `http://127.0.0.1:8765/` показывает у пакета строку ответчика:
 «ответчик включён · сессия <первые 8 символов id>», «ответчик выключен» или «ответчик упал на раунде N».
 

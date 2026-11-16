@@ -166,6 +166,18 @@ class TaskPackTests(TaskFixture):
         saved = yaml.safe_load((self.pack / "pack.yaml").read_text())
         self.assertEqual((saved["session"], saved["respond"]), ("abc", False))
 
+    def test_session_flag_sets_responder_session_of_new_pack(self):
+        self.build_task("--session", "abc")
+
+        self.assertEqual(yaml.safe_load((self.pack / "pack.yaml").read_text())["session"], "abc")
+
+    def test_session_flag_does_not_replace_saved_responder_session(self):
+        self.build_task("--session", "abc")
+
+        self.build_task("--session", "other")
+
+        self.assertEqual(yaml.safe_load((self.pack / "pack.yaml").read_text())["session"], "abc")
+
     def test_page_shows_task_items_with_test_bodies_for_pins(self):
         self.build_task()
         out = self.pack / "page.html"
