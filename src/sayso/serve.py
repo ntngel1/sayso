@@ -90,16 +90,32 @@ def pack_summary(name, inputs, responding=False):
     }
 
 
-def responder_summary(inputs, responding):
+def responder_claim(inputs):
+    return next(({"round": item["round"], "kind": item["request"].get("kind") or "batch", "since": item["claim"].get("claimed_at")}
+                 for item in rounds.open_rounds(inputs) if (item["claim"] or {}).get("by") == respond.RESPONDER), None)
+
+
+def busy_elsewhere(packs, own):
+    """Ответчик на машине один: раунд этого пакета ждёт, пока он разбирает раунд другого."""
+    own = Path(own).resolve()
+    for name, pack in packs.items():
+        inputs = Path(pack["inputs"])
+        claim = responder_claim(inputs) if inputs.is_dir() and inputs.resolve() != own else None
+        if claim:
+            return {"pack": name, **claim}
+    return None
+
+
+def responder_summary(inputs, responding, packs=None):
     inputs = Path(inputs)
     settings = respond.read_settings(inputs) if inputs.is_dir() else {}
     failure = rounds.read_complete_json(inputs / RESPOND_FAILURE)
-    claim = next(({"round": item["round"], "kind": item["request"].get("kind") or "batch", "since": item["claim"].get("claimed_at")}
-                  for item in rounds.open_rounds(inputs) if (item["claim"] or {}).get("by") == respond.RESPONDER), None)
+    claim = responder_claim(inputs)
     return {"running": responding, "off": settings.get("respond") is False,
             "session": (settings.get("session") or "")[:8],
             "failed": {"round": failure.get("round"), "error": failure.get("error")} if failure else None,
-            "claim": claim, "progress": claim_progress(inputs, claim), "last": last_log_line(inputs)}
+            "claim": claim, "progress": claim_progress(inputs, claim), "last": last_log_line(inputs),
+            "elsewhere": busy_elsewhere(packs, inputs) if responding and packs and not claim else None}
 
 
 def claim_progress(inputs, claim):
@@ -286,7 +302,7 @@ def make_handler(registry, port, extra_hosts=()):
                 verdicts = rounds.read_complete_json(inputs / "verdicts.json") or {}
                 responding = bool(respond.lock_holder(registry))
                 self.send_json(200, {"reviewPack": True, "pack": name, "verdicts": verdicts, "rounds": rounds.load_rounds(inputs),
-                                     "build": build_status(inputs), "respond": responder_summary(inputs, responding)})
+                                     "build": build_status(inputs), "respond": responder_summary(inputs, responding, load_registry(registry))})
             else:
                 self.send_json(404, {"error": "не найдено"})
 

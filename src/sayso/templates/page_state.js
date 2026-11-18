@@ -147,6 +147,12 @@ function responderState(respond, rounds, nowIso) {
   if (failed) return { state: 'failed', round: failed.round, cls: 'send-error', text: `Ответчик упал на раунде ${failed.round}: ${failed.error || ''}`,
     title: 'нажми «повторить» — ответчик возьмёт раунд снова' };
   if (respond.off) return { state: 'off', cls: 'c-wait', text: 'Ответчик выключен для этого пакета', title: 'pack.yaml respond: false' };
+  if (respond.running && respond.elsewhere) {
+    const { pack, round, since } = respond.elsewhere;
+    const minutes = Math.floor((Date.parse(nowIso) - Date.parse(since)) / 60000);
+    return { state: 'queued', cls: 'c-wait', title: 'ответчик на машине один: раунды этого пакета он возьмёт следующими',
+      text: `Ответчик занят: ${pack}, раунд ${round} · ${minutes >= 1 ? `${minutes} мин` : 'только что'}` };
+  }
   if (!respond.running) return { state: 'none', cls: 'send-error', text: 'Ответчика нет', title: 'запусти sayso serve --watch --respond или sayso respond' };
   return { state: 'listening', cls: 'c-wait', text: `Ответчик слушает${respond.session ? ` · сессия ${respond.session}` : ''}`, title: respond.last || '' };
 }

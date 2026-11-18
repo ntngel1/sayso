@@ -925,6 +925,7 @@ function taskWaitText(sent) {
   if (!sent) return 'отправляется…';
   const r = responderState(server.respond, server.rounds, new Date().toISOString());
   if (['busy', 'failed'].includes(r?.state) && r.round === sent) return r.text;
+  if (r?.state === 'queued') return `в очереди — ${r.text[0].toLowerCase()}${r.text.slice(1)}`;
   return r?.state === 'none' ? 'Ждёт ответчика — он не запущен' : 'отправлен, ждёт ответа…';
 }
 function taskWaitSteps(sent) {

@@ -513,7 +513,19 @@ class ServeRespondTest(unittest.TestCase):
         summary = serve.pack_summary("pack", self.inputs, True)["respond"]
 
         self.assertEqual(summary, {"running": True, "off": False, "session": "01234567", "failed": {"round": 3, "error": "x"},
-                                   "claim": None, "progress": None, "last": None})
+                                   "claim": None, "progress": None, "last": None, "elsewhere": None})
+
+    def test_summary_names_other_pack_the_responder_is_busy_with(self):
+        other = self.root / "other"
+        (other / "rounds").mkdir(parents=True)
+        rounds.create_round(other, [{"id": "task:1"}], "abc", kind="question")
+        rounds.claim_round(other, 1, respond.RESPONDER)
+        packs = {"mine": {"inputs": str(self.inputs)}, "KO-2": {"inputs": str(other)}}
+
+        waiting = serve.responder_summary(self.inputs, True, packs)["elsewhere"]
+        working = serve.responder_summary(other, True, packs)["elsewhere"]
+
+        self.assertEqual(({key: waiting[key] for key in ("pack", "round", "kind")}, working), ({"pack": "KO-2", "round": 1, "kind": "question"}, None))
 
     def test_pack_summary_shows_progress_of_claimed_round_only(self):
         rounds.create_round(self.inputs, [{"id": "task:1"}], "abc", kind="question")
