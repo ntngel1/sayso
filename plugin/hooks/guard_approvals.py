@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path, PurePath
 import sys
 
@@ -9,7 +10,6 @@ REASON = ("{name} — решения владельца, агенту запис
           "Файл пишет {writer}; если подпись или waiver нужны, попроси владельца разобрать пункт.")
 AMENDMENT_REASON = "поправка рамок без решения владельца: пусть владелец снимет пункт на странице (Рамки)"
 AMENDMENT_MARK = "removes_non_goals"
-ROUNDS = "local/review-pack/*/rounds/*-request.json"
 
 
 def deny(reason):
@@ -28,8 +28,20 @@ def adds_amendment(tool_input, path):
     return new > old
 
 
+def pack_dirs(cwd):
+    """Пакет задачи лежит где угодно внутри worktree: кроме local/review-pack берутся зарегистрированные у сервера, как в stop_gate."""
+    home = Path(os.environ.get("REVIEW_PACK_HOME", Path.home() / ".review-pack"))
+    try:
+        packs = json.loads((home / "packs.json").read_text()).values()
+    except (OSError, ValueError, AttributeError):
+        packs = []
+    registered = [Path(pack.get("inputs", "")) for pack in packs if isinstance(pack, dict)]
+    return [*[path for path in registered if path.is_relative_to(cwd)], *(cwd / "local" / "review-pack").glob("*")]
+
+
 def owner_amended(cwd):
-    for path in Path(cwd).glob(ROUNDS):
+    cwd = Path(cwd).resolve()
+    for path in (request for pack in pack_dirs(cwd) for request in pack.glob("rounds/*-request.json")):
         try:
             if json.loads(path.read_text()).get("kind") == "amendment":
                 return True

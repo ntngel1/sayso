@@ -2,6 +2,7 @@ import contextlib
 from datetime import datetime
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -949,10 +950,11 @@ class GuardHookTests(unittest.TestCase):
     def test_other_files_pass(self):
         self.assertEqual(self.run_guard("Write", "/repo/spec/changes/KO-1/scenarios.yaml"), (0, None))
 
-    def run_change(self, cwd, tool_input):
+    def run_change(self, cwd, tool_input, home=None):
         event = {"hook_event_name": "PreToolUse", "tool_name": "Edit", "cwd": str(cwd),
                  "tool_input": {"file_path": str(cwd / "spec/changes/KO-1/change.yaml"), **tool_input}}
-        result = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(event), capture_output=True, text=True)
+        result = subprocess.run([sys.executable, str(GUARD)], input=json.dumps(event), capture_output=True, text=True,
+                                env={**os.environ, "REVIEW_PACK_HOME": str(home or Path(cwd) / "no-home")})
         return json.loads(result.stdout) if result.stdout.strip() else None
 
     def test_amendment_in_change_without_owner_round_is_denied(self):
@@ -971,6 +973,15 @@ class GuardHookTests(unittest.TestCase):
             rounds.create_round(cwd / "local/review-pack/KO-1", [{"id": "scope:1", "what": "письма"}], "abc", kind="amendment")
 
             self.assertIsNone(self.run_change(cwd, {"content": "amendments:\n  - removes_non_goals: [1]\n"}))
+
+    def test_amendment_with_owner_round_in_registered_pack_elsewhere_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd, home = Path(tmp).resolve() / "repo", Path(tmp).resolve() / "home"
+            home.mkdir()
+            rounds.create_round(cwd / "local/sayso/KO-1", [{"id": "scope:1", "what": "письма"}], "abc", kind="amendment")
+            (home / "packs.json").write_text(json.dumps({"KO-1": {"inputs": str(cwd / "local/sayso/KO-1")}}))
+
+            self.assertIsNone(self.run_change(cwd, {"content": "amendments:\n  - removes_non_goals: [1]\n"}, home))
 
     def test_change_edit_without_amendment_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
