@@ -21,12 +21,14 @@ def git(root, *args):
     return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, check=True).stdout
 
 
-def specs_at(root, ref):
-    """{capability: {id: (вид, пункт)}} из spec/<capability>/ на ref, не из рабочего дерева; spec/changes — изменения в работе."""
-    found, paths = {}, [path.split("/") for path in git(root, "ls-tree", "-r", "-z", "--name-only", ref, "--", "spec/").split("\0")]
-    for _, name, file in sorted((parts for parts in paths if len(parts) == 3 and parts[1] != "changes" and parts[2] in SPEC_FILES),
-                                key=lambda parts: (parts[1], list(SPEC_FILES).index(parts[2]))):
-        items = yaml.safe_load(git(root, "show", f"{ref}:spec/{name}/{file}")) or []
+def specs_at(root, ref, base="spec"):
+    """{каталог: {id: (вид, пункт)}} из <base>/<каталог>/ на ref, не из рабочего дерева; spec/changes в capability не входит — это изменения в работе."""
+    found, depth = {}, base.count("/") + 3
+    paths = [path.split("/") for path in git(root, "ls-tree", "-r", "-z", "--name-only", ref, "--", f"{base}/").split("\0")]
+    for parts in sorted((parts for parts in paths if len(parts) == depth and parts[-2] != "changes" and parts[-1] in SPEC_FILES),
+                        key=lambda parts: (parts[-2], list(SPEC_FILES).index(parts[-1]))):
+        name, file = parts[-2:]
+        items = yaml.safe_load(git(root, "show", f"{ref}:{base}/{name}/{file}")) or []
         found.setdefault(name, {}).update({item["id"]: (SPEC_FILES[file], item) for item in items if isinstance(item, dict)})
     return found
 
@@ -63,16 +65,14 @@ def capability_diff(name, old, new, mark):
         counts = [sum(kind == wanted for kind, _ in new.values()) for wanted in ("scenario", "decision")]
         lines = [item_line(item_id, item) for item_id, (_, item) in new.items()]
         return [f"### {name} — новая{mark}", f"сценариев: {counts[0]}, решений: {counts[1]}", *lines[:ITEM_LIMIT], *tail(len(lines))]
-    changes = sorted(spec_changes(old, new), key=lambda change: GROUPS.index(change[0]))
+    changes = spec_changes(old, new)
     if not changes:
         return []
-    lines, group = [f"### {name}{mark}"], None
-    for entry, line in changes[:ITEM_LIMIT]:
-        if entry != group:
-            group = entry
-            lines.append(group)
-        lines.append(line)
-    return [*lines, *tail(len(changes))]
+    lines = [f"### {name}{mark}"]
+    for group in GROUPS:
+        found = [line for entry, line in changes if entry == group]
+        lines += [group, *found[:ITEM_LIMIT], *tail(len(found))] if found else []
+    return lines
 
 
 def spec_section(root, change, old, new):
@@ -83,6 +83,16 @@ def spec_section(root, change, old, new):
         return [*lines, "нет данных: спек capability нет"]
     for name, items in after.items():
         lines += capability_diff(name, before.get(name), items, " (в touches)" if name in listed else "")
+    return lines if len(lines) > 1 else [*lines, "нет"]
+
+
+def changes_section(root, own, old, new):
+    """Чужая задача бывает влита в master без archive: её подписанное поведение лежит в spec/changes, а не в capability."""
+    before, after = ({name: items for name, items in specs_at(root, ref, "spec/changes").items() if name != own} for ref in (old, new))
+    lines = ["## спеки изменений других задач между базами"]
+    for name, items in after.items():
+        lines += capability_diff(name, before.get(name), items, "")
+    lines += [f"### {name} — нет в новой базе (заархивировано или брошено)" for name in before if name not in after]
     return lines if len(lines) > 1 else [*lines, "нет"]
 
 
@@ -147,12 +157,12 @@ def outside_section(commits, listed):
     return ["## master после базы вне спеки и ветки, по коммитам", *(lines or ["нет"])]
 
 
-def report(root, change, old, new, branch=None):
+def report(root, change, old, new, branch=None, own=None):
     commits = master_commits(root, old, new)
     files = by_file(commits)
     touches = touched_paths(change) & files.keys()
     section, owned = capability_section(Path(root) / "spec", change, files)
-    lines = [*spec_section(root, change, old, new), "", *file_section("touches ∩ master после базы", touches, files), "", *section]
+    lines = [*spec_section(root, change, old, new), "", *changes_section(root, own, old, new), "", *file_section("touches ∩ master после базы", touches, files), "", *section]
     listed = touches | owned
     if branch:
         branch_files = set(git(root, "diff", "--name-only", f"{old}..{branch}").split()) & files.keys()
@@ -171,7 +181,8 @@ def main(argv=None, prog=None):
     parser.add_argument("--out", help="файл отчёта; по умолчанию stdout")
     args = parser.parse_args(argv)
     root = Path(args.root) if args.root else config.repo_root()
-    text = report(root, approvals.load_draft(args.draft)["change"], args.old_base, args.new_base, args.branch)
+    text = report(root, approvals.load_draft(args.draft)["change"], args.old_base, args.new_base, args.branch,
+                  Path(args.draft).resolve().name)
     if args.out:
         Path(args.out).write_text(text)
         print(f"Отчёт пересечения: {args.out}")

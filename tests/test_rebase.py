@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 import subprocess
 import tempfile
@@ -124,6 +126,7 @@ class RebaseCheckTests(unittest.TestCase):
         bar, other = f"{self.sha('master~1')} KO-2 | Add bar", f"{self.sha('master')} KO-3 | Touch other"
         self.assertEqual(text, "\n".join([
             "## capability-спеки между базами", "нет данных: спек capability нет", "",
+            "## спеки изменений других задач между базами", "нет", "",
             "## touches ∩ master после базы", "app/Refund.scala", f"    {bar}", "conf/routes", f"    {bar}", "",
             "## capability по files.yaml ∩ master после базы", "нет", "",
             "## файлы ветки ∩ master после базы (конфликт или взаимодействие при ребейзе)", "app/Other.kt", f"    {other}", "",
@@ -132,7 +135,8 @@ class RebaseCheckTests(unittest.TestCase):
     def test_without_branch_all_other_master_files_are_listed_by_commit(self):
         text = rebase_check.report(self.root, {"touches": []}, self.base, "master")
 
-        self.assertTrue(text.startswith("## capability-спеки между базами\nнет данных: спек capability нет\n\n## touches ∩ master после базы\nнет\n\n## capability по files.yaml ∩ master после базы\nнет\n\n"
+        self.assertTrue(text.startswith("## capability-спеки между базами\nнет данных: спек capability нет\n\n"
+                                        "## спеки изменений других задач между базами\nнет\n\n## touches ∩ master после базы\nнет\n\n## capability по files.yaml ∩ master после базы\nнет\n\n"
                                         "## master после базы вне спеки и ветки, по коммитам\n"))
         self.assertIn("    app/Other.kt\n", text)
         self.assertNotIn("файлы ветки", text)
@@ -205,6 +209,63 @@ class RebaseCheckTests(unittest.TestCase):
 
         self.assertEqual(len(lines), rebase_check.ITEM_LIMIT + 3)
         self.assertEqual(lines[-1], "    … и ещё 5")
+
+    def write_change(self, name, scenarios):
+        self.commit(f"spec {name}", {f"spec/changes/{name}/scenarios.yaml": yaml.safe_dump(scenarios, allow_unicode=True)})
+        return self.git("rev-parse", "HEAD").strip()
+
+    def changes(self, ref):
+        return rebase_check.changes_section(self.root, "KO-1", ref, "master")[1:]
+
+    def test_other_change_absent_in_old_base_is_listed_as_new_with_items(self):
+        self.write_change("KO-9", [{"id": "S-9-1", "title": "Бар продаёт"}])
+
+        self.assertEqual(self.changes(self.base), ["### KO-9 — новая", "сценариев: 1, решений: 0", "    S-9-1 Бар продаёт"])
+
+    def test_other_change_added_item_is_listed_under_added(self):
+        old = self.write_change("KO-9", [{"id": "S-9-1", "title": "Бар продаёт"}])
+        self.write_change("KO-9", [{"id": "S-9-1", "title": "Бар продаёт"}, {"id": "S-9-2", "title": "Бар возвращает"}])
+
+        self.assertEqual(self.changes(old), ["### KO-9", "добавлено:", "    S-9-2 Бар возвращает"])
+
+    def test_other_change_changed_then_is_listed(self):
+        old = self.write_change("KO-9", [{"id": "S-9-1", "title": "Бар продаёт", "then": "ответ 200"}])
+        self.write_change("KO-9", [{"id": "S-9-1", "title": "Бар продаёт", "then": "ответ 202"}])
+
+        self.assertEqual(self.changes(old), ["### KO-9", "изменён текст:", "    S-9-1 Бар продаёт"])
+
+    def test_other_change_item_that_got_superseded_by_is_listed(self):
+        old = self.write_change("KO-9", [{"id": "S-9-1", "title": "Бар продаёт"}])
+        self.write_change("KO-9", [{"id": "S-9-1", "title": "Бар продаёт", "superseded_by": "S-9-2"}, {"id": "S-9-2", "title": "Бар продаёт частями"}])
+
+        self.assertEqual(self.changes(old), ["### KO-9", "добавлено:", "    S-9-2 Бар продаёт частями",
+                                             "замещено:", "    S-9-1 Бар продаёт — замещён S-9-2"])
+
+    def test_own_change_is_not_listed_among_other_changes(self):
+        self.write_change("KO-1", [{"id": "S-1-1", "title": "Возврат"}])
+
+        self.assertEqual(self.changes(self.base), ["нет"])
+
+    def test_other_change_removed_in_new_base_is_named_in_one_line(self):
+        old = self.write_change("KO-9", [{"id": "S-9-1", "title": "Бар продаёт"}, {"id": "S-9-2", "title": "Бар возвращает"}])
+        self.git("rm", "-q", "-r", "spec/changes/KO-9")
+        self.git("commit", "-q", "-m", "archive KO-9")
+
+        self.assertEqual(self.changes(old), ["### KO-9 — нет в новой базе (заархивировано или брошено)"])
+
+    def test_other_changes_absent_in_both_bases_give_none(self):
+        self.assertEqual(self.changes(self.base), ["нет"])
+
+    def test_report_names_own_change_from_draft_directory(self):
+        self.write_change("KO-1", [{"id": "S-1-1", "title": "Возврат"}])
+        draft = self.root / "spec/changes/KO-1"
+        (draft / "change.yaml").write_text("touches: []\n")
+        out = self.root / "report.md"
+
+        with redirect_stdout(io.StringIO()):
+            rebase_check.main(["--draft", str(draft), "--old-base", self.base, "--new-base", "master", "--root", str(self.root), "--out", str(out)])
+
+        self.assertIn("## спеки изменений других задач между базами\nнет\n", out.read_text())
 
     def test_outside_section_is_cut_to_limit(self):
         commits = [(f"abc{n} commit {n}", [f"app/F{n}.kt"]) for n in range(50)]
