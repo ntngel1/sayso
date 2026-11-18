@@ -198,6 +198,81 @@ class StatusTests(unittest.TestCase):
         self.assertNotIn("outside_touches", facts)
         self.assertEqual(facts["next"], "готово к `sayso archive`")
 
+    def advance_main(self, name):
+        self.git("checkout", "-q", "--detach", "origin/master")
+        (self.root / name).write_text("main\n")
+        self.git("update-ref", "refs/remotes/origin/master", self.commit())
+        self.git("checkout", "-q", "-")
+
+    def branch_from(self, base, ready=False):
+        self.git("update-ref", "refs/remotes/origin/master", "HEAD")
+        self.write("change.yaml", {"task": "KO-1", "base": base})
+        if ready:
+            self.sign()
+            self.write("pins.yaml", [PIN])
+        (self.root / "a.txt").write_text("branch\n")
+        self.commit()
+
+    def test_main_ahead_counts_commits_and_files_touched_by_both(self):
+        self.branch_from(self.git("rev-parse", "HEAD").strip())
+        self.advance_main("a.txt")
+        self.advance_main("c.txt")
+
+        facts = self.status("--pack", str(self.make_pack()))
+
+        self.assertEqual({key: facts["base"][key] for key in ("main", "main_ahead", "overlap", "moved")},
+                         {"main": "origin/master", "main_ahead": 2, "overlap": 1, "moved": False})
+        self.assertIn("origin/master впереди, коммитов: 2, файлов ветки задето: 1", status.report(facts))
+
+    def test_stacked_branch_with_base_outside_main_is_not_moved(self):
+        self.git("update-ref", "refs/remotes/origin/master", "HEAD")
+        (self.root / "b.txt").write_text("чужая ветка\n")
+        stack = self.commit()
+        self.write("change.yaml", {"task": "KO-1", "base": stack})
+        (self.root / "a.txt").write_text("branch\n")
+        self.commit()
+
+        facts = self.status("--pack", str(self.make_pack()))
+
+        self.assertEqual((facts["base"]["moved"], facts["base"]["main_ahead"]), (False, 0))
+
+    def test_rebased_branch_with_old_base_asks_to_update_base(self):
+        self.branch_from(self.git("rev-parse", "HEAD").strip(), ready=True)
+        self.advance_main("c.txt")
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "rebase", "-q", "origin/master")
+
+        facts = self.status("--pack", str(self.make_pack()))
+
+        self.assertEqual((facts["base"]["moved"], facts["base"]["main_ahead"]), (True, 0))
+        self.assertEqual(facts["next"], "ветка перенесена, base в change.yaml старый: обнови base и прогони `sayso rebase-check`")
+
+    def test_ready_change_with_main_ahead_asks_to_rebase_instead_of_archive(self):
+        self.branch_from(self.git("rev-parse", "HEAD").strip(), ready=True)
+        self.advance_main("a.txt")
+
+        facts = self.status("--pack", str(self.make_pack()))
+
+        self.assertEqual((facts["phase"], facts["next"]),
+                         ("ready", "основная ветка ушла вперёд (коммитов: 1, файлов ветки задето: 1): перенеси ветку, см. «Ребейз» в spec-format.md"))
+
+    def test_repo_without_main_branch_has_no_base_facts(self):
+        self.branch_from(self.git("rev-parse", "HEAD").strip())
+        self.git("update-ref", "-d", "refs/remotes/origin/master")
+
+        facts = self.status("--pack", str(self.make_pack()))
+
+        self.assertNotIn("base", facts)
+        self.assertNotIn("base_error", facts)
+
+    def test_bad_base_does_not_fail_status_and_is_reported_as_base_error(self):
+        self.branch_from("nope")
+
+        facts = self.status("--pack", str(self.make_pack()))
+
+        self.assertNotIn("base", facts)
+        self.assertIn("nope", facts["base_error"])
+        self.assertIn(f"Отставание от основной ветки не посчитано: {facts['base_error']}", status.report(facts))
+
     def test_light_mode_is_in_facts_and_first_line(self):
         self.write("change.yaml", {"task": "KO-1", "mode": "light"})
 

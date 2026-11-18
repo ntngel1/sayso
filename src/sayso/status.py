@@ -86,6 +86,41 @@ def outside_touches(change, saved):
         return {"outside_touches_error": (getattr(error, "stderr", None) or str(error)).strip()}
 
 
+def main_branch(repo):
+    remote_head = subprocess.run(["git", "-C", repo, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"], capture_output=True, text=True)
+    if remote_head.returncode == 0:
+        return remote_head.stdout.strip()
+    return next((name for name in ("origin/master", "origin/main")
+                 if subprocess.run(["git", "-C", repo, "rev-parse", "-q", "--verify", f"refs/remotes/{name}"], capture_output=True).returncode == 0),
+                None)
+
+
+def is_ancestor(repo, commit, head):
+    return subprocess.run(["git", "-C", repo, "merge-base", "--is-ancestor", commit, head], capture_output=True).returncode == 0
+
+
+def base_facts(change, saved, abandoned):
+    """Перенос — base не предок HEAD или лежит в основной ветке раньше точки ответвления. Просто «merge-base ≠ base» нельзя:
+    у ветки-стека на чужой ветке base вне основной ветки. Сбой git не роняет status, как и у outside_touches."""
+    repo, base = saved.get("repo"), change.get("base")
+    if not repo or not base or abandoned:
+        return {}
+    try:
+        main = main_branch(repo)
+        if not main:
+            return {}
+        sha = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], capture_output=True, text=True).stdout.strip()
+        if not sha:
+            raise ValueError(f"base {base} из change.yaml нет в репозитории")
+        fork = files.git(repo, "merge-base", "HEAD", main).strip()
+        moved = not is_ancestor(repo, sha, "HEAD") or (sha != fork and is_ancestor(repo, sha, main))
+        ours, theirs = (set(files.git(repo, "diff", "--name-only", start, head).split()) for start, head in ((fork if moved else sha, "HEAD"), (fork, main)))
+        return {"base": {"sha": str(base), "main": main, "main_ahead": int(files.git(repo, "rev-list", "--count", f"{fork}..{main}")),
+                         "overlap": len(ours & theirs), "moved": moved}}
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        return {"base_error": (getattr(error, "stderr", None) or str(error)).strip()}
+
+
 def phase(facts, signed, implementing):
     if facts.get("abandoned"):
         return "abandoned"
@@ -102,7 +137,7 @@ def phase(facts, signed, implementing):
 
 
 def next_step(facts):
-    pack = facts.get("pack") or {}
+    pack, base = facts.get("pack") or {}, facts.get("base") or {}
     blocking = [fork["id"] for fork in facts["forks"] if fork["blocking"]]
     unpinned = facts["pins"]["missing_ids"] + facts["pins"]["stale_ids"]
     if facts.get("abandoned"):
@@ -111,6 +146,8 @@ def next_step(facts):
         return f"пересобери: `sayso rebuild {pack['path']}`"
     if pack.get("stale_items"):
         return f"перепроверь пункты {ids_text(pack['stale_items'])} и пересобери: `sayso rebuild {pack['path']}`"
+    if base.get("moved"):
+        return "ветка перенесена, base в change.yaml старый: обнови base и прогони `sayso rebase-check`"
     if pack.get("open_rounds"):
         return f"разбери пачку: `sayso rounds pending --inputs {pack['path']} --by <сессия>`"
     if facts.get("outside_touches"):
@@ -123,6 +160,9 @@ def next_step(facts):
         return f"подпись тестов: {ids_text(unpinned)}"
     if facts["gate"]["verdict"] != "pass":
         return f"долг: {facts['gate']['total']}, см. `sayso gate --spec {facts['spec']}`"
+    if base.get("main_ahead"):
+        return (f"основная ветка ушла вперёд (коммитов: {base['main_ahead']}, файлов ветки задето: {base['overlap']}): "
+                "перенеси ветку, см. «Ребейз» в spec-format.md")
     return "готово к `sayso archive`"
 
 
@@ -145,6 +185,7 @@ def status(spec_dir, pack=None, saved=None):
              **({"pack": pack_facts(pack, saved, bool(mark))} if pack else {}),
              "gate": {"verdict": result["verdict"], "total": result["total"], "debt": result["debt"]}}
     facts.update(outside_touches(draft["change"], saved))
+    facts.update(base_facts(draft["change"], saved, bool(mark)))
     implementing = (spec_dir / pins.PINS_FILE).exists() or bool(saved.get("journal") and Path(saved["journal"]).exists())
     return {**facts, "phase": phase(facts, signed, implementing), "next": next_step(facts)}
 
@@ -188,6 +229,13 @@ def report(facts):
         lines.append(f"Задеты capability вне touches: {', '.join(facts['outside_touches'])}")
     if facts.get("outside_touches_error"):
         lines.append(f"Задетые capability не посчитаны: {facts['outside_touches_error']}")
+    base = facts.get("base") or {}
+    if base.get("moved"):
+        lines.append(f"Ветка перенесена: base {base['sha'][:9]} не предок HEAD")
+    if base.get("main_ahead"):
+        lines.append(f"{base['main']} впереди, коммитов: {base['main_ahead']}, файлов ветки задето: {base['overlap']}")
+    if facts.get("base_error"):
+        lines.append(f"Отставание от основной ветки не посчитано: {facts['base_error']}")
     lines.append(f"Долг: {facts['gate']['total']} ({facts['gate']['verdict']})")
     lines.append(f"Дальше: {facts['next']}")
     return "\n".join(lines)
