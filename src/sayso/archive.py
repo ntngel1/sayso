@@ -112,6 +112,9 @@ def apply_supersedes(written, targets, warnings):
                 warnings.append(f"{item['id']}: замещаемого {old_id} нет ни в capability, ни в изменении")
                 continue
             items, number = places[old_id]
+            if items[number].get("superseded_by") not in (None, "", item["id"]):
+                warnings.append(f"{old_id} уже замещён {items[number]['superseded_by']}: другая задача переписала его раньше, "
+                                f"{item['id']} перезаписал superseded_by — замещай {items[number]['superseded_by']} или открой развилку")
             items[number] = {**items[number], "superseded_by": item["id"]}
             if kind == "scenario" and items[number].get("tests"):
                 warnings.append(f"{old_id}: замещён {item['id']}, а тесты у него остались: {len(items[number]['tests'])}")

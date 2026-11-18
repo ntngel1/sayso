@@ -252,6 +252,19 @@ class SupersedeTests(unittest.TestCase):
 
         self.assertEqual((written["refunds"]["decision"], warnings), ([{"id": "D-8", "superseded_by": "D-51"}], []))
 
+    def test_item_already_superseded_by_other_task_is_overwritten_with_a_warning(self):
+        empty = {"decision": [], "assumption": []}
+        written = {"orders": {**empty, "scenario": [{"id": "S-6-1", "superseded_by": "S-8-2"}]},
+                   "refunds": {**empty, "scenario": [{"id": "S-7-4", "replaces": "S-6-1"}]}}
+        targets = {"refunds": {**empty, "scenario": list(written["refunds"]["scenario"])}}
+        warnings = []
+
+        archive.apply_supersedes(written, targets, warnings)
+
+        self.assertEqual(written["orders"]["scenario"], [{"id": "S-6-1", "superseded_by": "S-7-4"}])
+        self.assertEqual(warnings, ["S-6-1 уже замещён S-8-2: другая задача переписала его раньше, S-7-4 перезаписал superseded_by — "
+                                    "замещай S-8-2 или открой развилку"])
+
 
 class CapabilityValidateTests(ArchiveFixture):
 

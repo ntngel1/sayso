@@ -555,6 +555,14 @@ def draft_replaces(report, scenario, capability):
         report.warn(where, f"replaces: каталога spec/ над черновиком нет, {replaced} не проверить")
     elif replaced not in capability:
         report.error(where, f"replaces: сценария {replaced} нет ни в одном spec/*/scenarios.yaml")
+    else:
+        superseded_before(report, where, scenario, replaced, capability)
+
+
+def superseded_before(report, where, item, old_id, capability):
+    by = ((capability or {}).get(old_id) or {}).get("superseded_by")
+    if by and by != item.get("id"):
+        report.warn(where, f"{old_id} уже замещён {by}: другая задача переписала его раньше, замещай {by} или открой развилку")
 
 
 def draft_decision(report, decision, ids, foreign, dependents):
@@ -733,6 +741,7 @@ def check_draft(spec_dir, pack=None):
         draft = gate.load_spec(spec_dir)
         matrix = (yaml.safe_load((spec_dir / MATRIX_FILE).read_text()) or {}) if (spec_dir / MATRIX_FILE).exists() else None
         capability = approvals.capability_scenarios(spec_dir)
+        capability_decisions = approvals.capability_scenarios(spec_dir, "decisions.yaml")
         signed = gate.read_list(spec_dir / "approvals.yaml")
     except (OSError, ValueError, yaml.YAMLError) as error:
         report.error(str(spec_dir), str(error))
@@ -753,6 +762,8 @@ def check_draft(spec_dir, pack=None):
         draft_retired(report, scenario, "scenarios.yaml", ids)
     for decision in draft["decision"]:
         draft_decision(report, decision, ids, foreign, dependents.get(decision.get("id"), []))
+        if decision.get("supersedes"):
+            superseded_before(report, f"decisions.yaml:{decision.get('id')}", decision, decision["supersedes"], capability_decisions)
     for assumption in draft["assumption"]:
         draft_assumption(report, assumption)
         draft_retired(report, assumption, "assumptions.yaml", ids)

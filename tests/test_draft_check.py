@@ -397,6 +397,24 @@ class DraftReplacesTests(DraftCheckFixture):
         self.assertEqual(errors, [])
         self.assertIn("scenarios.yaml:S-7-4: replaces: каталога spec/ над черновиком нет, S-6-1 не проверить", warnings)
 
+    def test_replaces_of_scenario_already_superseded_by_other_task_is_a_warning(self):
+        (self.draft.parent.parent / "orders" / "scenarios.yaml").write_text(
+            yaml.safe_dump([{"id": "S-6-1", "title": "Отмена отвечает 200", "superseded_by": "S-8-2"}], allow_unicode=True))
+
+        errors, warnings = self.messages({**CHANGED, "replaces": "S-6-1"})
+
+        self.assertEqual(errors, [])
+        self.assertIn("scenarios.yaml:S-7-4: S-6-1 уже замещён S-8-2: другая задача переписала его раньше, замещай S-8-2 или открой развилку", warnings)
+
+    def test_supersedes_of_decision_already_superseded_by_other_task_is_a_warning(self):
+        (self.draft.parent.parent / "orders" / "decisions.yaml").write_text(
+            yaml.safe_dump([{"id": "D-6-2", "title": "Код отмены", "superseded_by": "D-8-1"}], allow_unicode=True))
+        self.write(decisions=edited(DECISIONS, "D-7-1", supersedes="D-6-2"))
+
+        warnings = self.check().warnings
+
+        self.assertIn("decisions.yaml:D-7-1: D-6-2 уже замещён D-8-1: другая задача переписала его раньше, замещай D-8-1 или открой развилку", warnings)
+
 LIGHT = {**CHANGE, "mode": "light", "facts": {"forks": 0, "irreversible": "no", "footprint": 4}}
 LIGHT_SCENARIOS = [{key: value for key, value in item.items() if key not in ("decisions", "requires")} | {"risk": "medium"} for item in SCENARIOS]
 
