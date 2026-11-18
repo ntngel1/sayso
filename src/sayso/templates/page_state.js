@@ -157,6 +157,13 @@ function responderState(respond, rounds, nowIso) {
   return { state: 'listening', cls: 'c-wait', text: `Ответчик слушает${respond.session ? ` · сессия ${respond.session}` : ''}`, title: respond.last || '' };
 }
 
+function deniedChips(denied) {
+  return (denied || []).map(({ rule, command, round }) => {
+    const cut = command.length > 60 ? `${command.slice(0, 59)}…` : command;
+    return { rule, title: command, text: `Ответчику отказано: ${cut} (раунд ${round})`, button: `разрешить ${rule}` };
+  });
+}
+
 function implementState(rounds, unsent) {
   const open = (rounds || []).find(r => !r.response);
   if (open?.request.kind === 'implement') return { enabled: false, running: true, reason: `Работа идёт · раунд ${open.round}`, round: open.round };
@@ -220,4 +227,4 @@ function taskFollowup(keys, verdicts, rounds) {
   return key ? { key, round: verdicts[key].sent } : null;
 }
 
-if (typeof module !== 'undefined') module.exports = { taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason };
+if (typeof module !== 'undefined') module.exports = { taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, deniedChips, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason };

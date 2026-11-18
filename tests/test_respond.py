@@ -115,7 +115,8 @@ class RespondTest(unittest.TestCase):
         self.repo.mkdir()
         self.registry = self.root / "home" / "packs.json"
         self.inputs = self.pack("pack")
-        self.options = respond.argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60)
+        self.options = respond.argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60,
+                                                  file=self.registry.parent / "respond.json")
         self.real_plugin_dir = respond.installed_plugin_dir
         self.enterContext(unittest.mock.patch.object(respond, "installed_plugin_dir", return_value=()))
 
@@ -455,6 +456,66 @@ class RespondTest(unittest.TestCase):
         self.assertEqual(command[-2:], ["--allowedTools", "Bash(sayso *)"])
         self.assertEqual(command[command.index("--plugin-dir") + 1], "/plugins/sayso")
 
+    def denied(self, *commands):
+        stream = [event("result", subtype="success", result="ответил", is_error=False,
+                        permission_denials=[{"tool_name": "Bash", "tool_use_id": "t", "tool_input": {"command": command}} for command in commands])]
+        number = self.ask()
+        self.once(FakeClaude(stream=stream))
+        return number
+
+    def test_denied_command_is_recorded_with_its_rule_and_round_still_succeeds(self):
+        number = self.denied("curl -s -m 2 http://stage/api")
+
+        entries = respond.read_denied(self.inputs)
+
+        self.assertEqual([(entry["rule"], entry["tool"], entry["command"], entry["round"]) for entry in entries],
+                         [("Bash(curl *)", "Bash", "curl -s -m 2 http://stage/api", number)])
+        self.assertFalse((self.inputs / serve.RESPOND_FAILURE).exists())
+
+    def test_compound_command_gives_rules_per_segment_without_cd_and_allowed(self):
+        self.options.allowed_tools = "Bash(git *) Bash(sayso:*)"
+
+        rules = respond.denied_rules("Bash", "cd /repo && X=1 Y=2 curl -s a | jq . ; git log || sayso status; psql -c 1", self.options.allowed_tools)
+
+        self.assertEqual(rules, ["Bash(curl *)", "Bash(jq *)", "Bash(psql *)"])
+
+    def test_same_rule_denied_again_is_not_duplicated(self):
+        first = self.denied("curl a")
+        self.denied("curl b", "jq .")
+
+        entries = respond.read_denied(self.inputs)
+
+        self.assertEqual([(entry["rule"], entry["round"]) for entry in entries], [("Bash(curl *)", first), ("Bash(jq *)", first + 1)])
+
+    def test_rule_added_to_respond_json_between_rounds_reaches_next_command(self):
+        self.options.allowed_tools = "Bash(sayso *)"
+        rounds.write_json(self.options.file, {"allowed_tools": "Bash(sayso *) Bash(curl *)"})
+        self.ask()
+        claude = FakeClaude()
+
+        self.once(claude)
+
+        self.assertEqual(claude.calls[0][0][-2:], ["--allowedTools", "Bash(sayso *) Bash(curl *)"])
+
+    def test_allow_adds_rule_to_respond_json_and_drops_the_denial(self):
+        rounds.write_json(self.options.file, {"timeout": 120, "allowed_tools": "Bash(sayso *)"})
+        self.denied("curl a | jq .")
+
+        allowed = respond.allow_rule(self.inputs, self.registry, "Bash(curl *)")
+
+        self.assertTrue(allowed)
+        self.assertEqual(json.loads(self.options.file.read_text()), {"timeout": 120, "allowed_tools": "Bash(sayso *) Bash(curl *)"})
+        self.assertEqual([entry["rule"] for entry in respond.read_denied(self.inputs)], ["Bash(jq *)"])
+
+    def test_allow_refuses_rule_that_was_not_denied(self):
+        self.denied("curl a")
+
+        allowed = respond.allow_rule(self.inputs, self.registry, "Bash(rm *)")
+
+        self.assertFalse(allowed)
+        self.assertFalse(self.options.file.exists())
+        self.assertEqual(len(respond.read_denied(self.inputs)), 1)
+
 
 class ServeRespondTest(unittest.TestCase):
 
@@ -465,7 +526,8 @@ class ServeRespondTest(unittest.TestCase):
         self.inputs.mkdir()
         (self.inputs / "respond.yaml").write_text(yaml.safe_dump({"repo": str(self.root)}))
         serve.register(self.registry, self.inputs)
-        self.options = respond.argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60)
+        self.options = respond.argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60,
+                                                  file=self.registry.parent / "respond.json")
         self.real_plugin_dir = respond.installed_plugin_dir
         self.enterContext(unittest.mock.patch.object(respond, "installed_plugin_dir", return_value=()))
 
@@ -513,7 +575,7 @@ class ServeRespondTest(unittest.TestCase):
         summary = serve.pack_summary("pack", self.inputs, True)["respond"]
 
         self.assertEqual(summary, {"running": True, "off": False, "session": "01234567", "failed": {"round": 3, "error": "x"},
-                                   "claim": None, "progress": None, "last": None, "elsewhere": None})
+                                   "claim": None, "progress": None, "last": None, "elsewhere": None, "denied": []})
 
     def test_summary_names_other_pack_the_responder_is_busy_with(self):
         other = self.root / "other"
@@ -540,14 +602,18 @@ class ServeRespondTest(unittest.TestCase):
         self.assertEqual((current, stale), ({"steps": 3, "last": "пишет…", "recent": ["читает A.scala", "пишет…"]}, None))
 
     def pack_state(self):
+        return self.call("GET", "/p/pack/api/state")[1]["respond"]
+
+    def call(self, method, path, body=None):
         server = ThreadingHTTPServer(("127.0.0.1", 0), None)
         port = server.server_address[1]
         server.RequestHandlerClass = serve.make_handler(self.registry, port)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             connection = HTTPConnection("127.0.0.1", port)
-            connection.request("GET", "/p/pack/api/state", headers={"X-Review-Pack": "1"})
-            return json.loads(connection.getresponse().read())["respond"]
+            connection.request(method, path, body=None if body is None else json.dumps(body), headers={"X-Review-Pack": "1"})
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
         finally:
             connection.close()
             server.shutdown()
@@ -574,6 +640,21 @@ class ServeRespondTest(unittest.TestCase):
         claim = self.pack_state()["claim"]
 
         self.assertEqual(claim, {"round": 2, "kind": "question", "since": "2023-11-14T22:13:20+00:00"})
+
+    def test_pack_state_lists_denied_commands(self):
+        respond.record_denials(self.inputs, 3, {"permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "curl -s a"}}]}, "")
+
+        self.assertEqual(self.pack_state()["denied"], [{"rule": "Bash(curl *)", "command": "curl -s a", "round": 3}])
+
+    def test_allow_from_page_answers_with_summary_without_the_denial(self):
+        respond.record_denials(self.inputs, 3, {"permission_denials": [{"tool_name": "WebFetch", "tool_input": {"url": "x"}}]}, "")
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            refused = self.call("POST", "/p/pack/api/respond/allow", {"rule": "Bash(rm *)"})
+            status, summary = self.call("POST", "/p/pack/api/respond/allow", {"rule": "WebFetch"})
+
+        self.assertEqual((refused[0], status, summary["denied"]), (400, 200, []))
+        self.assertEqual(json.loads(respond.options_path(self.registry).read_text())["allowed_tools"], "WebFetch")
 
     def test_pack_state_shows_responder_turned_off_by_pack(self):
         (self.inputs / "respond.yaml").write_text(yaml.safe_dump({"repo": str(self.root), "respond": False}))

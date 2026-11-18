@@ -478,7 +478,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(DATA.storageKey + ':' + k, JSON.stringify(v)); } catch (e) {} }
 };
 const verdicts = {};
-const server = { rounds: [], saveTimer: null, pack: null, others: 0, build: null, respond: null, buildKey: null, respondKey: null };
+const server = { rounds: [], saveTimer: null, pack: null, others: 0, build: null, respond: null, buildKey: null, respondKey: null, allowed: null };
 const api = (method, path, body) => fetch(path, { method, headers: { 'X-Review-Pack': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
 const pushVerdicts = () => api('PUT', 'api/verdicts', verdicts).then(response => response.json()).then(async data => {
   const sent = Object.entries(data?.questions || {});
@@ -1278,11 +1278,24 @@ function alertBar(text) {
 
 const buildKey = () => JSON.stringify(server.build && [server.build.behind, server.build.error, server.build.errors?.length, server.build.errors?.[0], server.build.head,
   server.build.draft?.total, server.build.draft?.errors?.[0]]);
-const respondKey = () => JSON.stringify(responderState(server.respond, server.rounds, new Date().toISOString()));
+const respondKey = () => JSON.stringify([responderState(server.respond, server.rounds, new Date().toISOString()), server.respond?.denied]);
 function respondHtml() {
   const r = responderState(server.respond, server.rounds, new Date().toISOString());
   const retry = r?.state === 'failed' ? ` <button type="button" class="linkish" data-respond-retry>повторить</button>` : '';
-  return r ? `<span class="${r.cls}" title="${esc(r.title)}">${esc(r.text)}${retry}</span>` : '';
+  const chip = r ? `<span class="${r.cls}" title="${esc(r.title)}">${esc(r.text)}${retry}</span>` : '';
+  const denied = deniedChips(server.respond?.denied).map(d => ` <span class="send-error" title="${esc(d.title)}">${esc(d.text)} <button type="button" class="linkish" data-respond-allow="${esc(d.rule)}">${esc(d.button)}</button></span>`).join('');
+  const allowed = server.allowed ? ` <span class="c-wait">разрешено ${esc(server.allowed)}, задай вопрос заново</span>` : '';
+  return chip + denied + allowed;
+}
+async function allowRespond(rule) {
+  let response;
+  try { response = await api('POST', 'api/respond/allow', { rule }); } catch (err) { response = null; }
+  if (!response?.ok) { alertBar(`Не разрешить ${rule}: ${(await response?.json().catch(() => null))?.error || 'сервер не ответил'}`); return; }
+  server.respond = await response.json();
+  server.respondKey = respondKey();
+  server.allowed = rule;
+  refreshRespond();
+  setTimeout(() => { if (server.allowed === rule) { server.allowed = null; refreshRespond(); } }, 8000);
 }
 async function retryRespond() {
   let response;
@@ -2142,6 +2155,7 @@ listen('click', e => {
   if (hit('[data-dispatch]')) { openDispatch(); return; }
   if (hit('[data-implement]')) { openImplement(); return; }
   if (hit('[data-respond-retry]')) { retryRespond(); return; }
+  if ((el = hit('[data-respond-allow]'))) { allowRespond(el.dataset.respondAllow); return; }
   if (hit('[data-draft-errors]')) { openDraftErrors(); return; }
   if ((el = hit('#draft-errors [data-ref]'))) { closeDispatch(); openEntry(el.dataset.ref); return; }
   if (hit('[data-implement-go]')) { startImplement(); return; }

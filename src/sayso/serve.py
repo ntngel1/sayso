@@ -115,7 +115,8 @@ def responder_summary(inputs, responding, packs=None):
             "session": (settings.get("session") or "")[:8],
             "failed": {"round": failure.get("round"), "error": failure.get("error")} if failure else None,
             "claim": claim, "progress": claim_progress(inputs, claim), "last": last_log_line(inputs),
-            "elsewhere": busy_elsewhere(packs, inputs) if responding and packs and not claim else None}
+            "elsewhere": busy_elsewhere(packs, inputs) if responding and packs and not claim else None,
+            "denied": [{key: entry.get(key) for key in ("rule", "command", "round")} for entry in respond.read_denied(inputs)]}
 
 
 def claim_progress(inputs, claim):
@@ -330,6 +331,18 @@ def make_handler(registry, port, extra_hosts=()):
                 print(f"{name}: вопрос {item_id}, раунд {number}", flush=True)
             self.send_json(200, {"ok": True, "questions": questions})
 
+        def allow_rule(self, name, inputs):
+            try:
+                rule = str((self.read_body() or {}).get("rule") or "")
+            except (ValueError, AttributeError) as error:
+                self.send_json(400, {"error": str(error)})
+                return
+            if not respond.allow_rule(inputs, registry, rule):
+                self.send_json(400, {"error": f"правила {rule} нет среди отказов ответчика в этом пакете"})
+                return
+            print(f"{name}: ответчику разрешено {rule}, действует со следующего раунда", flush=True)
+            self.send_json(200, responder_summary(inputs, bool(respond.lock_holder(registry)), load_registry(registry)))
+
         def do_POST(self):
             if not self.trusted():
                 return
@@ -338,6 +351,9 @@ def make_handler(registry, port, extra_hosts=()):
                 (inputs / RESPOND_FAILURE).unlink(missing_ok=True)
                 print(f"{name}: ответчик возьмёт упавший раунд снова", flush=True)
                 self.send_json(200, {"ok": True})
+                return
+            if inputs is not None and rest == "/api/respond/allow":
+                self.allow_rule(name, inputs)
                 return
             if inputs is None or rest != "/api/rounds":
                 self.send_json(404, {"error": "не найдено"})

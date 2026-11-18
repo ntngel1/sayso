@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -22,6 +23,10 @@ PROGRESS = "respond-progress.json"
 RECENT = 6
 SESSION_FILE = "respond.yaml"
 OPTIONS_FILE = "respond.json"
+DENIED = "respond-denied.json"
+SEGMENTS = re.compile(r"&&|\|\||;|\|")
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+RULE = re.compile(r"[^\s,()]+(?:\([^)]*\))?")
 DEFAULTS = {"permission_mode": "acceptEdits", "allowed_tools": "", "plugin_dir": "", "timeout": 3600}
 
 
@@ -171,6 +176,57 @@ def follow(job):
                                                      "recent": job["recent"], "last": job["recent"][-1]})
 
 
+def rules_of(allowed):
+    return RULE.findall(allowed or "")
+
+
+def denied_rules(tool, command, allowed):
+    """Правило, которое разрешит отказанное: у Bash — по первому слову каждого сегмента команды, без `cd` и уже разрешённого."""
+    if tool != "Bash":
+        return [tool]
+    words = []
+    for segment in SEGMENTS.split(command):
+        tokens = segment.split()
+        while tokens and ASSIGNMENT.match(tokens[0]):
+            tokens.pop(0)
+        if tokens and tokens[0] != "cd":
+            words.append(tokens[0])
+    present = set(rules_of(allowed))
+    return [f"Bash({word} *)" for word in dict.fromkeys(words) if not {f"Bash({word} *)", f"Bash({word}:*)"} & present]
+
+
+def read_denied(inputs):
+    return rounds.read_complete_json(inputs / DENIED) or []
+
+
+def record_denials(inputs, number, result, allowed):
+    """Ответчику некому подтвердить команду вне allowed_tools, и claude молча её отклоняет: отказ пишется, чтобы владелец разрешил его со страницы."""
+    present = set(rules_of(allowed))
+    entries = [entry for entry in read_denied(inputs) if entry["rule"] not in present]
+    for denial in (result or {}).get("permission_denials") or []:
+        tool, data = denial.get("tool_name", ""), denial.get("tool_input") or {}
+        command = str(data.get("command", "")) if tool == "Bash" else json.dumps(data, ensure_ascii=False)
+        known = {entry["rule"] for entry in entries}
+        entries += [{"rule": rule, "tool": tool, "command": command, "round": number, "at": now_text()}
+                    for rule in denied_rules(tool, command, allowed) if rule not in known]
+    if entries or (inputs / DENIED).exists():
+        rounds.write_json(inputs / DENIED, entries)
+
+
+def allow_rule(inputs, registry, rule):
+    """Разрешает со страницы только правило из отказов этого пакета: произвольное правило так в allowed_tools не попадёт."""
+    entries = read_denied(inputs)
+    if not rule or rule not in {entry["rule"] for entry in entries}:
+        return False
+    path = options_path(registry)
+    saved = rounds.read_complete_json(path) or {}
+    allowed = saved.get("allowed_tools") or ""
+    if rule not in rules_of(allowed):
+        rounds.write_json(path, {**saved, "allowed_tools": f"{allowed} {rule}".strip()})
+    rounds.write_json(inputs / DENIED, [entry for entry in entries if entry["rule"] != rule])
+    return True
+
+
 def drop_progress(inputs):
     (inputs / PROGRESS).unlink(missing_ok=True)
 
@@ -197,7 +253,13 @@ def resolve_options(args, registry):
     saved = rounds.read_complete_json(path) or {}
     values = {key: saved.get(key, default) if getattr(args, key) is None else getattr(args, key) for key, default in DEFAULTS.items()}
     rounds.write_json(path, values)
-    return argparse.Namespace(**values)
+    return argparse.Namespace(**values, file=path)
+
+
+def current_options(options):
+    """Правило, разрешённое со страницы, действует со следующего раунда без перезапуска: allowed_tools перечитываются из respond.json."""
+    saved = rounds.read_complete_json(options.file) or {}
+    return argparse.Namespace(**{**vars(options), "allowed_tools": saved.get("allowed_tools", options.allowed_tools)})
 
 
 def registry_packs(registry):
@@ -222,6 +284,7 @@ def start(name, inputs, number, options, popen):
     session = read_settings(inputs).get("session")
     job.update(fresh=not session, session=session or str(uuid.uuid4()), started=time.monotonic(), read=0, steps=0, recent=[], result=None)
     drop_progress(inputs)
+    options = current_options(options)
     try:
         repo = repo_of(inputs)
         command = claude_command(inputs, number, options, job["session"], job["fresh"], repo)
@@ -267,6 +330,7 @@ def finished(job, options):
             error = f"claude завершился с кодом {code}: {detail}"
     job["output"].close()
     drop_progress(inputs)
+    record_denials(inputs, number, job["result"], current_options(options).allowed_tools)
     if job["fresh"] and (code is None or code == 0 or response_path(inputs, number).exists()):
         save_session(inputs, job["session"])
     if error is None and not response_path(inputs, number).exists():
