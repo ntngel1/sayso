@@ -919,8 +919,9 @@ const taskAt = key => verdicts[key].asked_at || verdicts[key].at || '';
 function taskMessagesHtml(key) {
   const v = verdicts[key], answer = taskAnswer(key);
   return `<div class="msg you"><span class="who">Ты · вопрос ${esc(taskNum(key))} · ${esc(stamp(taskAt(key)))}</span><span class="txt">${richText(v.note)}</span></div>
-    ${answer ? `<div class="msg agent ${esc(answer.status)}${taskFresh.has(key) ? ' unread' : ''}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}</span><span class="txt">${esc(answer.text)}</span>${actionsHtml(answer)}</div>` : waitHtml(v.sent)}`;
+    ${answer ? `<div class="msg agent ${esc(answer.status)}${taskFresh.has(key) ? ' unread' : ''}"><span class="who">Агент · ${esc(ASTATUS[answer.status] || answer.status)}</span><span class="txt">${esc(answer.text)}</span>${actionsHtml(answer)}${key === amendTaskKey() ? amendInlineHtml(answer) : ''}</div>` : waitHtml(v.sent)}`;
 }
+const amendTaskKey = () => taskKeys().findLast(key => (taskAnswer(key)?.actions || []).some(a => a.kind === 'amend'));
 function taskWaitText(sent) {
   if (!sent) return 'отправляется…';
   const r = responderState(server.respond, server.rounds, new Date().toISOString());
