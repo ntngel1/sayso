@@ -273,6 +273,23 @@ sayso page --inputs local/review-pack/<тема> --base <база> [--head <sha>
 `note` обязателен — это отчёт на странице: коммиты, что сделано, что осталось и почему (неподписанные
 пункты, открытые развилки — по id, владелец откроет их в очереди).
 
+### Перенос ветки на основную
+
+Владелец просит перенести ветку, или `sayso status` говорит, что основная ветка ушла вперёд либо ветка
+перенесена со старым `base`. Перенос развилкой не оформляй: развилки — про поведение.
+
+1. Сверка: `sayso rebase-check --draft <спека> --old-base <base из change.yaml> --new-base origin/master
+   --branch HEAD --out local/sayso/KO-<n>/rebase-check.txt`; отчёт и спеку отдай помощнику по
+   `references/rebase.md`, результат внеси `sayso rebase-merge --draft <спека> --rebase rebase.yaml`,
+   проверь `sayso validate draft`.
+2. Перенос: `git branch sayso/KO-<n>/pre-rebase HEAD`, затем `git rebase origin/master`; для ветки на чужой
+   ветке, влитой сквошем, — `git rebase --onto origin/master <base>`. Файлы `spec/<capability>/` руками не
+   сливай: возьми сторону основной ветки, archive повторяется после переноса.
+3. После: `base` в `change.yaml` — `git merge-base HEAD origin/master`; `sayso rebase-remap --journal <журнал>
+   --old sayso/KO-<n>/pre-rebase`; тесты проекта, `sayso gate --verify`, `sayso rebuild <пакет>`.
+4. Владельцу — одна строка: сколько сценариев задето, сколько новых сценариев и развилок в очереди.
+   Задетые подписанные сценарии не переделывай, пока владелец их не переподписал.
+
 ## 7. Сводка
 
 Начни с решений `source: agent` с самым дорогим последствием, затем места, где уверенность
