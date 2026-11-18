@@ -191,6 +191,17 @@ class RespondTest(unittest.TestCase):
         command = claude.calls[0][0]
         self.assertEqual(command[command.index("--add-dir") + 1], str(self.inputs))
 
+    def test_neighbour_worktrees_of_the_pack_are_added_as_working_dirs(self):
+        (self.inputs / "pack.yaml").write_text(yaml.safe_dump({**self.saved(), "repo_extra": "admin=/work/admin@abc1234,front=/work/front"}))
+        self.ask()
+        claude = FakeClaude()
+
+        self.once(claude)
+
+        command = claude.calls[0][0]
+        added = [command[i + 1] for i, arg in enumerate(command) if arg == "--add-dir"]
+        self.assertEqual(added[-2:], ["/work/admin", "/work/front"])
+
     def test_implement_round_is_handed_to_responder_with_its_skill_section(self):
         number = rounds.create_round(self.inputs, [], "abc", kind="implement", note="без миграций")
         claude = FakeClaude()

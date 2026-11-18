@@ -86,6 +86,8 @@ def claude_command(inputs, number, options, session, fresh, repo, plugin_dir=Non
                "--permission-mode", options.permission_mode, "--output-format", "stream-json", "--verbose"]
     if not inputs.is_relative_to(repo):
         command += ["--add-dir", str(inputs)]
+    for path, _ in task_pack.repo_extras(read_settings(inputs).get("repo_extra")).values():
+        command += ["--add-dir", path]
     plugins = (options.plugin_dir,) if options.plugin_dir else (installed_plugin_dir() if plugin_dir is None else plugin_dir)
     for plugin in plugins:
         command += ["--add-dir", plugin]
