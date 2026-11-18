@@ -23,6 +23,7 @@ COMMANDS = {
     "questions": ("sayso.questions", "вопросы продукту по предварительным подписям"),
     "rebase-check": ("sayso.rebase_check", "пересечение черновика и ветки с коммитами master после базы"),
     "rebase-merge": ("sayso.rebase_merge", "результат проверки ребейза в черновик спеки"),
+    "rebase-remap": ("sayso.rebase_remap", "коммиты журнала исполнителя на новые sha после переноса ветки"),
     "gate": ("sayso.gate", "долг решений изменения и вердикт pass | concerns | fail с кодом завершения"),
     "files": ("sayso.files", "файлы capability: что задел diff вне touches и какие правила действуют на файл"),
     "status": ("sayso.status", "состояние задачи: фаза, открытые развилки и переделки, пакет, долг и следующий шаг"),
