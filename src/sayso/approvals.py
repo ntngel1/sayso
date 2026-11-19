@@ -359,7 +359,8 @@ def task_meta(pack):
 def build(pack, draft, by, previous=(), now=None):
     """Подписи по оценкам консоли. Пункт, чей текст изменился после сборки пакета, не подписывается:
     владелец видел другой текст. Групповая подпись «Что не ломаем» действует только на guard-сценарий.
-    Пункт пакета задачи, показанный только для чтения, уже подписан — его оценка не трогается; pin-оценки — в pins.yaml."""
+    Пункт пакета задачи, показанный только для чтения, уже подписан — его оценка не трогается, пока владелец не открыл
+    развилку заново (`reopened` в оценке или закрытый вопрос продукту `rechosen`); pin-оценки — в pins.yaml."""
     verdicts = {key: value for key, value in (rounds.read_complete_json(Path(pack) / "verdicts.json") or {}).items()
                 if not key.startswith((PIN_PREFIX, VERIFY_PREFIX, PRODUCT_PREFIX, TASK_PREFIX, SCOPE_PREFIX))}
     rechosen = {key[len(PRODUCT_PREFIX):] for key, value in (rounds.read_complete_json(Path(pack) / "verdicts.json") or {}).items()
@@ -375,7 +376,7 @@ def build(pack, draft, by, previous=(), now=None):
                 continue
             current = item_hash(kind, item)
             shown = packed.get(item["id"], {})
-            if (shown.get("readonly") and item["id"] not in rechosen) or verdict_state(verdict, {"hash": current, "stale": shown.get("stale")}) == "stale":
+            if (shown.get("readonly") and item["id"] not in rechosen and not verdict.get("reopened")) or verdict_state(verdict, {"hash": current, "stale": shown.get("stale")}) == "stale":
                 continue
             if shown.get("queue_state") == "dropped":
                 skipped.append(f"{item['id']}: сценарий {shown.get('queue_reason')}, оценка не применена")

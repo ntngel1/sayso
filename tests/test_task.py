@@ -362,6 +362,37 @@ console.log(JSON.stringify([staleVerdict("resign", {{ v: "ok" }}), staleVerdict(
         self.assertEqual(json.loads(result), [True, False, True, False])
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_page_reopens_signed_decision_until_new_choice_matches_the_signature(self):
+        template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
+        cut = lambda start, end: template[template.index(start):template.index(end, template.index(start))]
+        source = "\n".join([cut("const reopened = id", "function setProduct"), cut("function historyWith", "function rechoose"),
+                            cut("const canReopen", "function moveEntry")])
+        script = f"""const DATA = {{ task: true }};
+const fork = {{ id: "D-1", kind: "decision", readonly: true, decision: {{ section: "signed", chosen_text: "b: потом", options: [{{ id: "a" }}, {{ id: "b" }}] }} }};
+const entryById = {{ "D-1": fork }}, sourceOf = e => e.decision, saveVerdicts = () => {{}}, refreshQueue = () => {{}};
+let verdicts = {{ "D-1": {{ v: "bad", choice: "opt1", sent: 4 }} }};
+const chosenOption = id => verdicts[id]?.v ? fork.decision.options[+verdicts[id].choice.slice(3)].id : undefined;
+{source}
+const seen = [[canReopen(fork), rechoosing("D-1")]];
+reopen("D-1");
+seen.push([canReopen(fork), rechoosing("D-1"), verdicts["D-1"].history.length]);
+verdicts["D-1"] = {{ ...verdicts["D-1"], v: "ok", choice: "opt0" }};
+seen.push([rechoosing("D-1")]);
+fork.decision.chosen_text = "a: сначала";
+seen.push([rechoosing("D-1"), canReopen(fork)]);
+verdicts = {{ "D-1": {{ v: "bad", choice: "opt1", sent: 4 }} }};
+fork.decision.chosen_text = "b: потом";
+reopen("D-1");
+unreopen("D-1");
+seen.push([verdicts["D-1"], canReopen(fork)]);
+console.log(JSON.stringify(seen));"""
+
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+
+        self.assertEqual(json.loads(result), [[True, False], [False, True, 1], [True], [False, True],
+                                              [{"v": "bad", "choice": "opt1", "sent": 4, "note": ""}, True]])
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
     def test_page_opens_on_first_queued_item_and_counts_only_the_queue(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         start = template.index("const inQueue")
@@ -800,6 +831,25 @@ class ProductQuestionTests(TaskFixture):
         self.assertEqual(records["D-1-1"], {"id": "D-1-1", "status": "closed", "closed_at": "2026-11-06", "resolution": "confirmed",
                                             "note": "да, всегда", "question": "нужно ли письмо?"})
         self.assertEqual((records["D-1-2"]["resolution"], records["D-1-2"]["question"]), ("rechosen", "устроит ли?"))
+
+    def test_approve_takes_new_choice_of_signed_decision_reopened_by_owner(self):
+        self.products()
+        rounds.write_json(self.pack / "verdicts.json", {"D-1-2": {"v": "bad", "choice": "opt1", "reopened": True, "history": [{"round": 0, "v": "ok", "choice": "opt0"}]}})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        signed = {entry["id"]: entry for entry in yaml.safe_load((self.spec / "approvals.yaml").read_text())}
+        self.assertEqual((signed["D-1-2"]["chosen"], signed["D-1-2"]["rechosen"]), ("b", True))
+
+    def test_approve_keeps_signed_decision_with_a_verdict_that_was_not_reopened(self):
+        self.products()
+        rounds.write_json(self.pack / "verdicts.json", {"D-1-2": {"v": "bad", "choice": "opt1"}})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+
+        self.assertEqual(yaml.safe_load((self.spec / "approvals.yaml").read_text()), [self.d1, self.d2])
 
     def test_approve_ignores_task_questions(self):
         self.products()

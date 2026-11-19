@@ -994,9 +994,11 @@ const productKey = id => 'product:' + id;
 const productState = q => ({ status: q.status, ...(q.asked_at ? { asked_at: q.asked_at } : {}), ...(q.closed_at ? { closed_at: q.closed_at } : {}),
   ...(q.resolution ? { resolution: q.resolution } : {}), ...(q.note ? { note: q.note } : {}), ...(verdicts[productKey(q.id)] || {}) });
 const productOpen = () => PRODUCT.filter(q => productState(q).status !== 'closed');
+// открытая заново развилка редактируется, пока новый выбор не стал подписью: после approve и пересборки она снова только для чтения
+const reopened = id => !!verdicts[id]?.reopened && (!verdicts[id].v || chosenOption(id) !== (entryById[id]?.decision?.chosen_text || '').split(':')[0]);
 function rechoosing(id) {
   const product = verdicts['product:' + id];
-  return product?.status === 'rechoosing' || product?.resolution === 'rechosen';
+  return product?.status === 'rechoosing' || product?.resolution === 'rechosen' || reopened(id);
 }
 const today = () => new Date().toISOString().slice(0, 10);
 function setProduct(id, patch) {
@@ -1647,12 +1649,14 @@ function forkMark(id) {
 }
 function chooseFor(id, choice, source) {
   const e = entryById[id], index = (e?.decision?.options || []).findIndex(o => o.id === choice);
+  if (e && index >= 0 && canReopen(e)) reopen(id);
   const open = e && !(e.readonly && !rechoosing(id)) && !sourceOf(e).locked;
   const o = index < 0 || !open ? null : decisionChoices(e).find(x => x.key === 'opt' + index);
   if (!o) { alertBar(`Не выбрать ${choice} в ${id}: пункт подписан или варианта нет`); return; }
   const answer = source && answerOf(source), asked = answer && answeredItem(source);
   if (answer && !asked && source !== id && verdicts[source]) verdicts[source].reply = { round: answer.round, v: 'accept', note: '' };
-  verdicts[id] = { note: '', clarify: false, v: o.v, choice: o.key, choiceText: o.title,
+  const was = verdicts[id]?.reopened ? { reopened: true, ...(verdicts[id].history ? { history: verdicts[id].history } : {}) } : {};
+  verdicts[id] = { note: '', clarify: false, v: o.v, choice: o.key, choiceText: o.title, ...was,
     ...(asked && source === id ? { history: historyWith(id, answer.round) } : answer && source === id ? { reply: { round: answer.round, v: 'accept', note: '' } } : {}) };
   if (verdicts[productKey(id)]?.status === 'rechoosing') setProduct(id, { status: 'closed', resolution: 'rechosen', closed_at: today() });
   saveVerdicts();
@@ -1680,6 +1684,8 @@ function rechoiceHtml(e, cls) {
   if (inFixed(e)) return `<p class="${cls}">Исправление — в блоке <button type="button" class="linkish" data-ref="${FIXED_ID}">«Исправлено агентом»</button>; здесь можно оценить пункт отдельно.</p>`;
   if (answeredItem(e.id)) return `<p class="${cls}">${answerOf(e.id).question ? `Агент ответил на вопрос — выбери ${e.kind === 'decision' ? 'вариант' : 'оценку'} или задай новый вопрос`
     : 'Агент ответил — оцени пункт заново или задай вопрос'}.</p>`;
+  if (canReopen(e)) return `<p class="${cls}"><button type="button" class="linkish" data-reopen="${esc(e.id)}">Выбрать заново</button></p>`;
+  if (v?.reopened && !v.sent) return `<p class="${cls}">Подписанная развилка открыта заново · прежний выбор: ${esc(e.decision.chosen_text || '')}.${v.v ? ' Новый выбор уйдёт в следующую пачку.' : ' Выбери вариант.'} <button type="button" class="linkish" data-unreopen="${esc(e.id)}">оставить прежний</button></p>`;
   const last = !answerOf(e.id) && lastRechoice(e.id);
   if (!last) return '';
   const next = v.sent ? '' : ' Новая подпись уйдёт в следующую пачку.';
@@ -2014,11 +2020,13 @@ function choose(key) {
   }
   if (ungrouped(e)) { rechoose(e.id, o, 0); return; }
   const v = verdicts[e.id], last = lastRechoice(e.id);
+  if (v?.reopened && !v.sent && pressed(e, o)) { verdicts[e.id] = { reopened: true, ...(v.history ? { history: v.history } : {}) }; saveVerdicts(); refreshQueue(); return; }
   const resigned = last && (draftItem(e) || last.choice === 'group' || last.reply?.v === 'accept' || last.stale || (last.v === 'ask' && !last.reply));
   if (last?.stale && pressed(e, o)) verdicts[e.id] = { history: v.history };
   else if (last && !v.sent && (resigned ? pressed(e, o) : last.choice === key)) undoRechoice(e.id);
   else if (pressed(e, o)) { if (last) return; delete verdicts[e.id]; }
-  else verdicts[e.id] = { note: v?.note || '', clarify: !!v?.clarify, v: o.v, choice: o.key, choiceText: o.choiceText || o.title, ...(last ? { history: v.history } : {}) };
+  else verdicts[e.id] = { note: v?.note || '', clarify: !!v?.clarify, v: o.v, choice: o.key, choiceText: o.choiceText || o.title, ...(last ? { history: v.history } : {}),
+    ...(v?.reopened ? { reopened: true } : {}) };
   saveVerdicts();
   if (verdicts[productKey(e.id)]?.status === 'rechoosing' && verdicts[e.id]?.v) setProduct(e.id, { status: 'closed', resolution: 'rechosen', closed_at: today() });
   if (draftMode(e)) { refreshQueue(); return; }
@@ -2045,6 +2053,20 @@ function rechoose(id, o, round) {
   saveVerdicts();
   refreshQueue();
   if (needsNote(entryById[id])) $('note')?.focus();
+}
+
+const canReopen = e => !!DATA.task && e.kind === 'decision' && e.readonly && sourceOf(e).section === 'signed' && !rechoosing(e.id);
+function reopen(id) {
+  const v = verdicts[id];
+  verdicts[id] = { reopened: true, ...(v?.v ? { history: historyWith(id, 0) } : {}) };
+  saveVerdicts();
+  refreshQueue();
+}
+function unreopen(id) {
+  const { history } = verdicts[id];
+  if (history?.length) { undoRechoice(id); delete verdicts[id].reopened; } else delete verdicts[id];
+  saveVerdicts();
+  refreshQueue();
 }
 
 function undoRechoice(id) {
@@ -2182,6 +2204,8 @@ listen('click', e => {
   if ((el = hit('[data-move]'))) { moveEntry(Number(el.dataset.move)); return; }
   if ((el = hit('[data-choose]'))) { choose(el.dataset.choose); return; }
   if ((el = hit('[data-unaccept]'))) { unaccept(el.dataset.unaccept); return; }
+  if ((el = hit('[data-reopen]'))) { reopen(el.dataset.reopen); return; }
+  if ((el = hit('[data-unreopen]'))) { unreopen(el.dataset.unreopen); return; }
   if ((el = hit('[data-codetab]'))) { codeTab = Number(el.dataset.codetab); refreshQueue(); return; }
   if ((el = hit('[data-ref]'))) { openEntry(el.dataset.ref); return; }
   if ((el = hit('[data-item]'))) { selectEntry(el.dataset.item); return; }
