@@ -27,7 +27,8 @@ DENIED = "respond-denied.json"
 SEGMENTS = re.compile(r"&&|\|\||;|\|")
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 RULE = re.compile(r"[^\s,()]+(?:\([^)]*\))?")
-DEFAULTS = {"permission_mode": "acceptEdits", "allowed_tools": "", "plugin_dir": "", "timeout": 3600}
+RELOADED = ("allowed_tools", "timeout", "implement_timeout")
+DEFAULTS = {"permission_mode": "acceptEdits", "allowed_tools": "", "plugin_dir": "", "timeout": 3600, "implement_timeout": 10800}
 
 
 def now_text():
@@ -245,6 +246,8 @@ def add_options(parser):
     parser.add_argument("--allowed-tools", help=f"значение --allowedTools для claude ответчика, например \"Bash(sayso *) Bash(git *)\"{saved}")
     parser.add_argument("--plugin-dir", help=f"каталог плагина sayso, если он не установлен у пользователя{saved}")
     parser.add_argument("--timeout", type=int, help=f"предел на один раунд ответчика, секунд, по умолчанию {DEFAULTS['timeout']}{saved}")
+    parser.add_argument("--implement-timeout", type=int,
+                        help=f"предел на раунд implement, секунд, по умолчанию {DEFAULTS['implement_timeout']}{saved}")
 
 
 def resolve_options(args, registry):
@@ -257,9 +260,15 @@ def resolve_options(args, registry):
 
 
 def current_options(options):
-    """Правило, разрешённое со страницы, действует со следующего раунда без перезапуска: allowed_tools перечитываются из respond.json."""
+    """Правило, разрешённое со страницы, и пределы времени действуют со следующего раунда без перезапуска: они перечитываются из respond.json."""
     saved = rounds.read_complete_json(options.file) or {}
-    return argparse.Namespace(**{**vars(options), "allowed_tools": saved.get("allowed_tools", options.allowed_tools)})
+    return argparse.Namespace(**{**vars(options), **{key: saved.get(key, getattr(options, key)) for key in RELOADED}})
+
+
+def round_timeout(inputs, number, options):
+    """Раунд implement пишет тесты и код и гоняет сборку: общий предел обрывал его посреди работы."""
+    request = rounds.read_complete_json(rounds.rounds_dir(inputs) / f"{number}-request.json") or {}
+    return options.implement_timeout if request.get("kind") == rounds.IMPLEMENT else options.timeout
 
 
 def registry_packs(registry):
@@ -285,6 +294,7 @@ def start(name, inputs, number, options, popen):
     job.update(fresh=not session, session=session or str(uuid.uuid4()), started=time.monotonic(), read=0, steps=0, recent=[], result=None)
     drop_progress(inputs)
     options = current_options(options)
+    job["timeout"] = round_timeout(inputs, number, options)
     try:
         repo = repo_of(inputs)
         command = claude_command(inputs, number, options, job["session"], job["fresh"], repo)
@@ -314,12 +324,12 @@ def finished(job, options):
     process, inputs, number = job["process"], job["inputs"], job["number"]
     code = process.poll()
     follow(job)
-    if code is None and time.monotonic() - job["started"] < options.timeout:
+    if code is None and time.monotonic() - job["started"] < job["timeout"]:
         return False
     error = None
     if code is None:
         kill_group(process)
-        error = f"нет ответа за {options.timeout} с"
+        error = f"нет ответа за {job['timeout']} с"
     else:
         text = read_output(job).decode(errors="replace")
         result = (job["result"] or {}).get("result")

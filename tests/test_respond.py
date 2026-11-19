@@ -115,7 +115,7 @@ class RespondTest(unittest.TestCase):
         self.repo.mkdir()
         self.registry = self.root / "home" / "packs.json"
         self.inputs = self.pack("pack")
-        self.options = respond.argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60,
+        self.options = respond.argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60, implement_timeout=60,
                                                   file=self.registry.parent / "respond.json")
         self.real_plugin_dir = respond.installed_plugin_dir
         self.enterContext(unittest.mock.patch.object(respond, "installed_plugin_dir", return_value=()))
@@ -240,6 +240,20 @@ class RespondTest(unittest.TestCase):
         self.assertEqual(self.main(FakeClaude(answer=False), "--inputs", str(self.inputs)), 1)
 
         self.assertIn(f"rounds/{number}-response.json", json.loads((self.inputs / serve.RESPOND_FAILURE).read_text())["error"])
+
+    def test_implement_round_gets_its_own_longer_timeout(self):
+        self.options.implement_timeout = 600
+        work = rounds.create_round(self.inputs, [], "abc", kind="implement")
+        question = self.ask()
+
+        self.assertEqual([respond.round_timeout(self.inputs, number, self.options) for number in (question, work)], [60, 600])
+
+    def test_timeouts_saved_in_respond_json_apply_to_the_next_round(self):
+        rounds.write_json(self.options.file, {"timeout": 120, "implement_timeout": 900})
+
+        current = respond.current_options(self.options)
+
+        self.assertEqual((current.timeout, current.implement_timeout), (120, 900))
 
     def test_round_past_timeout_is_killed_and_failed(self):
         number = self.ask()
@@ -451,7 +465,8 @@ class RespondTest(unittest.TestCase):
         self.main(claude, "--plugin-dir", "/plugins/sayso")
 
         saved = json.loads((self.registry.parent / "respond.json").read_text())
-        self.assertEqual(saved, {"permission_mode": "acceptEdits", "allowed_tools": "Bash(sayso *)", "plugin_dir": "/plugins/sayso", "timeout": 120})
+        self.assertEqual(saved, {"permission_mode": "acceptEdits", "allowed_tools": "Bash(sayso *)", "plugin_dir": "/plugins/sayso", "timeout": 120,
+                                 "implement_timeout": 10800})
         command = claude.calls[0][0]
         self.assertEqual(command[-2:], ["--allowedTools", "Bash(sayso *)"])
         self.assertEqual(command[command.index("--plugin-dir") + 1], "/plugins/sayso")
@@ -526,7 +541,7 @@ class ServeRespondTest(unittest.TestCase):
         self.inputs.mkdir()
         (self.inputs / "respond.yaml").write_text(yaml.safe_dump({"repo": str(self.root)}))
         serve.register(self.registry, self.inputs)
-        self.options = respond.argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60,
+        self.options = respond.argparse.Namespace(permission_mode="acceptEdits", allowed_tools="", plugin_dir="", timeout=60, implement_timeout=60,
                                                   file=self.registry.parent / "respond.json")
         self.real_plugin_dir = respond.installed_plugin_dir
         self.enterContext(unittest.mock.patch.object(respond, "installed_plugin_dir", return_value=()))

@@ -35,7 +35,7 @@ sayso --help
 | `sayso page --inputs <пакет> --title … --out page.html [--weakening weakening.json]` | сборка страницы; `--weakening` — группа «Что ослабло» после мутаций, пункт `w<n>` на файл |
 | `sayso serve --inputs <пакет> [--watch [--respond]]` | общий сервер проверок на `127.0.0.1:8765`; `--watch` пересобирает пакеты с `pack.yaml`, `--respond` — ответчик на все пакеты в том же процессе, см. «Ответчик без терминала» |
 | `sayso rounds pending\|release\|check …` | пачки замечаний; `check` вместе с ответом проверяет черновик спеки из `pack.yaml` пакета и печатает его ошибки строками «черновик: …» |
-| `sayso respond [--inputs <пакет>] [--watch \| --once] [--permission-mode acceptEdits] [--allowed-tools …] [--plugin-dir <плагин>] [--timeout 3600]` | фоновый ответчик без сервера: на каждый раунд без ответа продолжает сохранённую сессию Claude Code пакета; без `--inputs` — все пакеты из списка проверок, см. «Ответчик без терминала» |
+| `sayso respond [--inputs <пакет>] [--watch \| --once] [--permission-mode acceptEdits] [--allowed-tools …] [--plugin-dir <плагин>] [--timeout 3600] [--implement-timeout 10800]` | фоновый ответчик без сервера: на каждый раунд без ответа продолжает сохранённую сессию Claude Code пакета; без `--inputs` — все пакеты из списка проверок, см. «Ответчик без терминала» |
 | `sayso mutations --mutations plan.json [--head <sha>]` | мутационная проверка: `killed` с `incomplete: true` — тесты упали, но прогон оборван до итога; `broken` с `reason` — прогон не дал результата (ошибка компиляции, `sbt server disconnected`, код завершения); `no-tests` — сьют не найден в модуле плана или в итоге 0 тестов |
 | `sayso mutations-plan --journal <журнал> --out plan.json [--commits sha,sha] [--repo <worktree>]` | план мутаций из `mutation` журнала исполнителя: фильтр по коммитам (префикс sha), слияние одинаковых правок с общими `claims` и сьютами, `if (true\|false) {` → `if (!(<условие>)) {`; `from` (`then` или `code`) переносится в план, а `mutations` — в результат; с `--repo` правка, чей `old` встречается в файле не ровно один раз, в план не попадает и печатается списком |
 | `sayso triage --results <mutations.json> <id> <класс> [--why "…"]` | класс выжившей мутации в результатах на месте: `equivalent` — поведение не меняется, `diagnostic` — исход не наблюдаем тестами по замыслу, `runner` — сбой прогона, `real` — тест не защищает; `--why` обязателен для `equivalent` и `diagnostic`; `--list` — выжившие с классом и `why`; долгом `gate` остаются выжившие без класса и с `real` |
@@ -164,11 +164,12 @@ sayso serve --inputs <пакет> --watch --respond --allowed-tools "Bash(sayso 
 добавляются в рабочие каталоги через `--add-dir`: иначе сессия не сможет прочитать `references/*.md` скилла.
 Так же добавляются соседние worktree пакета задачи — пути из `--repo-extra`, сохранённые в `pack.yaml`: без них
 ответчик не сможет читать и править соседний репозиторий.
-Таймаут на раунд — `--timeout`, по умолчанию 3600 с.
+Таймаут на раунд — `--timeout`, по умолчанию 3600 с; на раунд `implement` — `--implement-timeout`, по умолчанию
+10800 с. Оба перечитываются из `respond.json` перед каждым раундом.
 
 Эти настройки машинные, а не проектные, поэтому лежат не в `spec/config.yaml`, а в
-`~/.review-pack/respond.json` `{permission_mode, allowed_tools, plugin_dir, timeout}`. Флаги `--permission-mode`,
-`--allowed-tools`, `--plugin-dir`, `--timeout` у `serve --respond` и `sayso respond` перекрывают сохранённое и
+`~/.review-pack/respond.json` `{permission_mode, allowed_tools, plugin_dir, timeout, implement_timeout}`. Флаги `--permission-mode`,
+`--allowed-tools`, `--plugin-dir`, `--timeout`, `--implement-timeout` у `serve --respond` и `sayso respond` перекрывают сохранённое и
 сохраняются туда же, так что в следующий раз `sayso serve --inputs <пакет> --watch --respond` без флагов работает
 так же. Сбросить разрешённые команды — `--allowed-tools ""`.
 
