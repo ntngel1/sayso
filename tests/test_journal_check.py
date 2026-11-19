@@ -42,13 +42,11 @@ class JournalCheckTests(PinFixture):
 
         self.assertEqual(self.check(), [{"where": "journal.yaml:S-1-2", "message": "нет записи в журнале, карточку теста не собрать"}])
 
-    def test_signed_high_without_tests_and_record_is_an_error_unsigned_is_not(self):
+    def test_signed_high_without_tests_and_record_is_not_a_journal_error(self):
         self.write_journal([JOURNAL[0]])
-        unsigned = self.check()
         self.sign("S-1-1")
 
-        self.assertEqual((unsigned, self.check()),
-                         ([], [{"where": "journal.yaml:S-1-1", "message": "нет записи в журнале, карточку теста не собрать"}]))
+        self.assertEqual(self.check(), [])
 
     def test_missing_journal_is_one_error(self):
         self.journal.unlink()

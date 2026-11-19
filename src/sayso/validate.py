@@ -811,25 +811,16 @@ def test_locator(repo, repo_extra="", config_path=None):
 
 def check_journal(spec_dir, journal_path, locate):
     """Журнал исполнителя против спеки: из него строятся карточки «тест про это». Тест, которого нет в worktree,
-    не подписать; сценарий с тестами без записи — без карточки; подписанный high без записи — тоже."""
+    не подписать; сценарий с тестами без записи — без карточки. Подписанный сценарий без тестов — долг реализации, его считает gate."""
     spec_dir, journal_path = Path(spec_dir), Path(journal_path)
     if not journal_path.exists():
         return [{"where": journal_path.name, "message": "файла нет"}]
-    draft = gate.load_spec(spec_dir)
-    signed = {entry.get("id"): entry for entry in gate.read_list(spec_dir / "approvals.yaml")}
-    states = approvals.branch_states(draft, signed, approvals.exclusive_pairs(draft["scenario"]))
-    scenarios = {scenario.get("id"): scenario for scenario in draft["scenario"] if not approvals.retired_of(scenario)}
+    scenarios = {scenario.get("id"): scenario for scenario in gate.load_spec(spec_dir)["scenario"] if not approvals.retired_of(scenario)}
     records = {record["scenario"]: record for record in pin_pack.merge_journal(pin_pack.load_journal(journal_path))}
     errors = [{"where": f"{journal_path.name}:{record['scenario']}", "message": f"тест «{test.get('suite')} {test.get('name')}» не найден в worktree"}
               for record in records.values() if record["scenario"] in scenarios for test in record["tests"] if locate(test) is None]
-    for scenario_id, scenario in scenarios.items():
-        if scenario_id in records:
-            continue
-        signed_high = (scenario.get("risk") == "high" and scenario.get("kind") != "guard" and states.get(scenario_id, ("",))[0] != "dropped"
-                       and (approvals.current_signature(signed, "scenario", scenario) or {}).get("verdict") == "approved")
-        if scenario.get("tests") or signed_high:
-            errors.append({"where": f"{journal_path.name}:{scenario_id}", "message": "нет записи в журнале, карточку теста не собрать"})
-    return errors
+    return errors + [{"where": f"{journal_path.name}:{scenario_id}", "message": "нет записи в журнале, карточку теста не собрать"}
+                     for scenario_id, scenario in scenarios.items() if scenario_id not in records and scenario.get("tests")]
 
 
 def pack_journal_errors(saved):
