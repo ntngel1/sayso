@@ -202,6 +202,38 @@ def response_warnings(response):
             and not any(action.get("kind") == "open" and str(action.get("id", "")).startswith("D-") for action in item.get("actions") or [])]
 
 
+def unproven_tests(inputs):
+    """Тесты `high`-сценариев в очереди подписи без доказательства: мутация описана в журнале, но не прогонялась,
+    либо нет ни мутации, ни вердикта судьи. Без него владельцу остаётся читать каждый тест глазами."""
+    queued = [item for item in pack_items(inputs).values()
+              if "pin" in item and item.get("section") == "tests" and not item.get("readonly") and item.get("risk") == "high"]
+    proof = lambda item: item.get("evidence_of") or {}
+    return {"mutations": [item["scenario"] for item in queued if proof(item).get("mutation") == "pending"],
+            "judge": [item["scenario"] for item in queued if proof(item).get("mutation") == "none" and proof(item).get("judge") is None]}
+
+
+def listed(ids, limit=8):
+    return ", ".join(ids[:limit]) + (f" и ещё {len(ids) - limit}" if len(ids) > limit else "")
+
+
+def unproven_problems(inputs):
+    found = unproven_tests(inputs)
+    return ([f"мутации не прогонялись ({len(found['mutations'])}): {listed(found['mutations'])} — "
+             "`sayso mutations-plan`, `sayso mutations`, пересборка с `--mutations`"] if found["mutations"] else []) + \
+           ([f"нет ни мутации, ни судьи ({len(found['judge'])}): {listed(found['judge'])} — "
+             "опиши мутацию в журнале или позови `sayso:judge` и пересобери с `--judge`"] if found["judge"] else [])
+
+
+def answer_problems(inputs, number):
+    """Ошибки ответа на раунд без проверки черновика: их же Stop-хук показывает агенту перед концом хода.
+    Раунд implement отдаёт тесты на подпись, поэтому отвечает и за их доказательства."""
+    folder = rounds_dir(inputs)
+    request = json.loads((folder / f"{number}-request.json").read_text())
+    response = json.loads((folder / f"{number}-response.json").read_text())
+    problems = check_response(request, response, pack_items(inputs), pack_scope(inputs))
+    return problems + (unproven_problems(inputs) if request.get("kind") == IMPLEMENT else [])
+
+
 def draft_problems(inputs):
     """Ошибки черновика спеки и журнала исполнителя из pack.yaml пакета; у пакета, собранного до pack.yaml, спеки не узнать — пусто."""
     # rebuild и validate сами импортируют rounds: импорт на уровне модуля замкнул бы цикл
@@ -261,8 +293,7 @@ def main(argv=None, prog=None):
         print(f"Нет ответа: {response_path}")
         return 1
     response = json.loads(response_path.read_text())
-    problems = check_response(json.loads(request_path.read_text()), response, pack_items(args.inputs), pack_scope(args.inputs))
-    problems += draft_problems(args.inputs)
+    problems = answer_problems(args.inputs, args.round) + draft_problems(args.inputs)
     for warning in response_warnings(response):
         print(f"предупреждение: {warning}")
     print("\n".join(problems) if problems else f"Ответ на пачку {args.round} в порядке")

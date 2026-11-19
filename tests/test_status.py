@@ -8,7 +8,7 @@ import unittest
 
 import yaml
 
-from sayso import approvals, status, validate
+from sayso import approvals, rounds, status, validate
 
 SCENARIOS = [{"id": "S-1-1", "title": "Админ возвращает продажу", "given": "продажа оплачена", "when": "админ вызывает возврат",
               "then": "ответ 200", "kind": "new", "risk": "high"},
@@ -292,6 +292,41 @@ class StatusTests(unittest.TestCase):
         self.assertEqual((facts["phase"], facts["next"]), ("abandoned", "удали папку изменения или сними abandoned"))
         self.assertEqual((facts["gate"]["verdict"], facts["pack"]["behind"], facts["pack"]["stale_items"]), ("pass", False, []))
         self.assertEqual(status.report(facts).splitlines()[:2], ["KO-1 · full · abandoned", "Брошено 2026-11-06, kirill: задача закрыта продуктом"])
+
+    def queue_tests(self, pack):
+        pin = lambda scenario, **proof: {"id": f"pin:{scenario}", "scenario": scenario, "pin": {}, "section": "tests", "risk": "high",
+                                         "evidence_of": {"mutation": "none", "judge": None, **proof}}
+        (pack / "claims.json").write_text(json.dumps({"items": [
+            pin("S-1-1", mutation="pending"), pin("S-1-2"), pin("S-1-3", mutation="killed"), pin("S-1-4", judge="protects"),
+            {**pin("S-1-5", mutation="pending"), "readonly": True}, {**pin("S-1-6", mutation="pending"), "risk": "medium"}]}))
+
+    def test_pack_names_high_tests_queued_without_mutation_run_or_judge(self):
+        pack = self.make_pack()
+        self.queue_tests(pack)
+
+        facts = self.status("--pack", str(pack))
+
+        self.assertEqual(facts["pack"]["unproven"], {"mutations": ["S-1-1"], "judge": ["S-1-2"]})
+        self.assertIn("Тесты high в очереди без доказательства: мутации не прогонялись — 1, нет ни мутации, ни судьи — 1", status.report(facts))
+
+    def test_answered_implement_round_fails_until_queued_high_tests_are_proven(self):
+        pack = self.make_pack()
+        self.queue_tests(pack)
+        work = rounds.create_round(pack, [], "abc", kind="implement")
+        rounds.write_json(rounds.rounds_dir(pack) / f"{work}-response.json", {"round": work, "status": "fixed", "items": [], "note": "сделано"})
+
+        answer = self.status("--pack", str(pack))["pack"]["last_answer"]
+
+        self.assertEqual((answer["round"], [problem.split(" — ")[0] for problem in answer["problems"]]),
+                         (work, ["мутации не прогонялись (1): S-1-1", "нет ни мутации, ни судьи (1): S-1-2"]))
+
+    def test_answered_question_round_does_not_demand_mutations(self):
+        pack = self.make_pack()
+        self.queue_tests(pack)
+        asked = rounds.create_round(pack, [{"id": "task:1"}], "abc", kind="question")
+        rounds.write_json(rounds.rounds_dir(pack) / f"{asked}-response.json", {"round": asked, "items": [{"id": "task:1", "status": "answered", "text": "Да"}]})
+
+        self.assertEqual(self.status("--pack", str(pack))["pack"]["last_answer"], {"round": asked, "problems": []})
 
     def test_abandoned_flag_without_details_still_counts_as_abandoned(self):
         self.write("change.yaml", {"task": "KO-1", "abandoned": True})

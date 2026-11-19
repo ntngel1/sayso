@@ -88,6 +88,9 @@ def check(pack, facts, errors=()):
     if ids:
         more = f" и ещё {len(ids) - MAX_IDS}" if len(ids) > MAX_IDS else ""
         found.append(f"{pack}: пункты устарели: {', '.join(ids[:MAX_IDS])}{more}, перепроверь их и пересобери: `sayso rebuild {pack}`")
+    answer = state.get("last_answer") or {}
+    if answer.get("problems"):
+        found.append(f"{pack}: ответ на раунд {answer['round']} не проходит `sayso rounds check`: {'; '.join(answer['problems'][:MAX_DRAFT_ERRORS])}")
     debt = f"{pack}: долг: {facts['gate']['total']} ({facts['gate']['verdict']}) — ждёт владельца, хук его не блокирует"
     return found + [debt] if found else []
 

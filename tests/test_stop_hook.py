@@ -83,6 +83,19 @@ class StopHookTests(unittest.TestCase):
                       output["reason"])
         self.assertIn("долг: 3 (fail)", output["reason"])
 
+    def test_failed_check_of_the_last_answer_blocks_with_its_problems(self):
+        self.status(last_answer={"round": 7, "problems": ["мутации не прогонялись (2): S-1-1, S-1-2 — `sayso mutations`"]})
+
+        _, output = self.run_hook()
+
+        self.assertEqual(output["decision"], "block")
+        self.assertIn(f"{self.pack}: ответ на раунд 7 не проходит `sayso rounds check`: мутации не прогонялись (2): S-1-1, S-1-2", output["reason"])
+
+    def test_clean_last_answer_stays_silent(self):
+        self.status(last_answer={"round": 7, "problems": []})
+
+        self.assertEqual(self.run_hook(), (0, None))
+
     def test_stale_items_of_task_pack_block_with_their_ids(self):
         self.status(stale_items=["C-1", "D-2"])
 

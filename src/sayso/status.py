@@ -56,6 +56,18 @@ def pin_facts(draft, signed, states, pinned):
             "judged": sum(1 for item in high if item in judged), "stale_ids": stale, "missing_ids": missing}
 
 
+def last_answer(pack):
+    """Последний раунд пакета, если на него уже есть ответ, и ошибки этого ответа; битый ответ — тоже ошибка."""
+    history = sorted(rounds.load_rounds(pack), key=lambda item: item["round"])
+    if not history or history[-1]["response"] is None:
+        return None
+    number = history[-1]["round"]
+    try:
+        return {"round": number, "problems": rounds.answer_problems(pack, number)}
+    except (OSError, ValueError, KeyError, AttributeError) as error:
+        return {"round": number, "problems": [f"ответ не читается: {error}"]}
+
+
 def pack_facts(pack, saved, abandoned=False):
     """У брошенного изменения «отстал» и устаревшие пункты не считаются: Stop-хук не должен требовать пересборки."""
     meta = rounds.read_complete_json(pack / "pack.json") or {}
@@ -66,6 +78,7 @@ def pack_facts(pack, saved, abandoned=False):
              "behind": not abandoned and bool(head) and not worktree_head.startswith(head),
              "stale_items": [item["id"] for item in validate.stale_items(repo, pack, head)] if head and not abandoned else [],
              "open_rounds": [item["round"] for item in rounds.open_rounds(pack)],
+             "unproven": rounds.unproven_tests(pack), "last_answer": last_answer(pack),
              "unread_answers": serve.pack_summary(pack.name, pack)["answers"]}
     if saved.get("mutations"):
         facts["mutations"] = saved["mutations"]
@@ -156,6 +169,10 @@ def next_step(facts):
         return f"ждёт владельца: {ids_text(blocking)}"
     if facts["reworks"]:
         return f"переделка по {', '.join(facts['reworks'])}, затем `sayso task-pack … --rework-done {','.join(facts['reworks'])}`"
+    unproven = pack.get("unproven") or {}
+    if unproven.get("mutations") or unproven.get("judge"):
+        return (f"тесты high в очереди без доказательства: прогони мутации ({len(unproven['mutations'])}) и судью "
+                f"({len(unproven['judge'])}), пересобери пакет с `--mutations` и `--judge`")
     if unpinned:
         return f"подпись тестов: {ids_text(unpinned)}"
     if facts["gate"]["verdict"] != "pass":
@@ -219,6 +236,11 @@ def report(facts):
                      f"{' — отстал' if pack['behind'] else ''}")
         if pack["stale_items"]:
             lines.append(f"Устарели пункты: {ids_text(pack['stale_items'])}")
+        if pack["unproven"]["mutations"] or pack["unproven"]["judge"]:
+            lines.append(f"Тесты high в очереди без доказательства: мутации не прогонялись — {len(pack['unproven']['mutations'])}, "
+                         f"нет ни мутации, ни судьи — {len(pack['unproven']['judge'])}")
+        if (pack["last_answer"] or {}).get("problems"):
+            lines.append(f"Ответ на раунд {pack['last_answer']['round']} с ошибками: {'; '.join(pack['last_answer']['problems'])}")
         if pack["open_rounds"]:
             lines.append(f"Пачки без ответа: {', '.join(map(str, pack['open_rounds']))}")
         if pack["unread_answers"]:
