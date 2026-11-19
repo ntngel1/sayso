@@ -995,7 +995,9 @@ const productState = q => ({ status: q.status, ...(q.asked_at ? { asked_at: q.as
   ...(q.resolution ? { resolution: q.resolution } : {}), ...(q.note ? { note: q.note } : {}), ...(verdicts[productKey(q.id)] || {}) });
 const productOpen = () => PRODUCT.filter(q => productState(q).status !== 'closed');
 // открытая заново развилка редактируется, пока новый выбор не стал подписью: после approve и пересборки она снова только для чтения
-const reopened = id => !!verdicts[id]?.reopened && (!verdicts[id].v || chosenOption(id) !== (entryById[id]?.decision?.chosen_text || '').split(':')[0]);
+function reopened(id) {
+  return !!verdicts[id]?.reopened && (!verdicts[id].v || chosenOption(id) !== (entryById[id]?.decision?.chosen_text || '').split(':')[0]);
+}
 function rechoosing(id) {
   const product = verdicts['product:' + id];
   return product?.status === 'rechoosing' || product?.resolution === 'rechosen' || reopened(id);
@@ -2055,7 +2057,9 @@ function rechoose(id, o, round) {
   if (needsNote(entryById[id])) $('note')?.focus();
 }
 
-const canReopen = e => !!DATA.task && e.kind === 'decision' && e.readonly && sourceOf(e).section === 'signed' && !rechoosing(e.id);
+function canReopen(e) {
+  return !!DATA.task && e.kind === 'decision' && e.readonly && sourceOf(e).section === 'signed' && !rechoosing(e.id);
+}
 function reopen(id) {
   const v = verdicts[id];
   verdicts[id] = { reopened: true, ...(v?.v ? { history: historyWith(id, 0) } : {}) };

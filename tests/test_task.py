@@ -365,8 +365,8 @@ console.log(JSON.stringify([staleVerdict("resign", {{ v: "ok" }}), staleVerdict(
     def test_page_reopens_signed_decision_until_new_choice_matches_the_signature(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         cut = lambda start, end: template[template.index(start):template.index(end, template.index(start))]
-        source = "\n".join([cut("const reopened = id", "function setProduct"), cut("function historyWith", "function rechoose"),
-                            cut("const canReopen", "function moveEntry")])
+        source = "\n".join([cut("function reopened(id)", "function setProduct"), cut("function historyWith", "function rechoose"),
+                            cut("function canReopen", "function moveEntry")])
         script = f"""const DATA = {{ task: true }};
 const fork = {{ id: "D-1", kind: "decision", readonly: true, decision: {{ section: "signed", chosen_text: "b: потом", options: [{{ id: "a" }}, {{ id: "b" }}] }} }};
 const entryById = {{ "D-1": fork }}, sourceOf = e => e.decision, saveVerdicts = () => {{}}, refreshQueue = () => {{}};
