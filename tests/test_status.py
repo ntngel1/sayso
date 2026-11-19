@@ -320,6 +320,24 @@ class StatusTests(unittest.TestCase):
         self.assertEqual((answer["round"], [problem.split(" — ")[0] for problem in answer["problems"]]),
                          (work, ["мутации не прогонялись (1): S-1-1", "нет ни мутации, ни судьи (1): S-1-2"]))
 
+    def answer_work(self, pack):
+        work = rounds.create_round(pack, [], "abc", kind="implement")
+        rounds.write_json(rounds.rounds_dir(pack) / f"{work}-response.json", {"round": work, "status": "fixed", "items": [], "note": "сделано"})
+
+    def test_answered_implement_round_fails_while_owner_verdicts_are_not_approved(self):
+        pack = self.make_pack()
+        scenario = SCENARIOS[0]
+        (pack / "claims.json").write_text(json.dumps({"items": [{"id": scenario["id"], "hash": approvals.item_hash("scenario", scenario)}]}))
+        rounds.write_json(pack / "verdicts.json", {scenario["id"]: {"v": "ok", "choice": "ok"}})
+        self.answer_work(pack)
+
+        before = self.status("--pack", str(pack))["pack"]["last_answer"]["problems"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            approvals.main(["--pack", str(pack), "--draft", str(self.spec), "--by", "anna"])
+        after = self.status("--pack", str(pack))["pack"]["last_answer"]["problems"]
+
+        self.assertEqual(([problem.split(" — ")[0] for problem in before], after), ([f"подписи владельца не перенесены (1): {scenario['id']}"], []))
+
     def test_answered_question_round_does_not_demand_mutations(self):
         pack = self.make_pack()
         self.queue_tests(pack)

@@ -406,6 +406,23 @@ def build(pack, draft, by, previous=(), now=None):
     return entries, skipped, ungrouped
 
 
+def unapplied(pack, spec_dir, journal_path=None):
+    """Оценки владельца из пакета, которых ещё нет в approvals.yaml и pins.yaml: `sayso approve` не запускали после них.
+    Кто и когда подписал, не сравнивается; пометку вопроса продукту снимает его ответ, а не оценка."""
+    # pins и pin_pack импортируют approvals: импорт на уровне модуля замкнул бы цикл
+    from sayso import pin_pack, pins
+    bare = lambda entry: {key: value for key, value in entry.items() if key not in ("by", "at", "provisional", "question")}
+    spec_dir, draft = Path(spec_dir), load_draft(spec_dir)
+    read = lambda name: (yaml.safe_load((spec_dir / name).read_text()) or []) if (spec_dir / name).exists() else []
+    signed = {entry.get("id"): bare(entry) for entry in read("approvals.yaml")}
+    found = [entry["id"] for entry in build(pack, draft, "")[0] if signed.get(entry["id"]) != bare(entry)]
+    if journal_path and Path(journal_path).exists():
+        pinned = [bare(entry) for entry in read(pins.PINS_FILE)]
+        tests = pins.build(pack, draft, pin_pack.load_journal(journal_path), "", prefix=PIN_PREFIX)[0]
+        found += list(dict.fromkeys(PIN_PREFIX + entry["scenario"] for entry in tests if bare(entry) not in pinned))
+    return found
+
+
 def reworked(entries, draft):
     """Развилки, где владелец выбрал не тот вариант, что исполнитель уже реализовал: они уходят на переделку."""
     chosen = {entry.get("id"): entry.get("chosen") for entry in entries if "chosen" in entry}

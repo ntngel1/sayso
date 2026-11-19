@@ -162,6 +162,23 @@ def check_actions(item, items, scope=None):
     return problems
 
 
+RECHOOSE = re.compile(r"(выбер|выбр|перевыб)\w*.*заново|заново.*(выбер|выбр|перевыб)", re.IGNORECASE)
+DECISION_ID = re.compile(r"\bD-\d+-R?\d+\b")
+SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\n")
+
+
+def rechoose_problems(where, text, actions, items):
+    """Просьба словами выбрать заново подписанную развилку оставляет владельца искать её самому: к ответу на пункт
+    прикладывается действие. Развилка должна стоять в том же предложении, что и просьба: ответ называет и другие развилки.
+    `note` раунда implement действий не несёт и не проверяется."""
+    offered = {action.get("id") for action in actions or []}
+    asked = [item_id for sentence in SENTENCE_END.split(str(text or "")) if RECHOOSE.search(sentence) for item_id in DECISION_ID.findall(sentence)]
+    signed = [item_id for item_id in dict.fromkeys(asked)
+              if (items.get(item_id) or {}).get("readonly") and "options" in items[item_id] and item_id not in offered]
+    return [f"{where}: просит словами выбрать заново подписанную {item_id} — приложи действие choose или open на неё либо перепиши развилку"
+            for item_id in signed]
+
+
 def check_response(request, response, items=None, scope=None):
     """`items` — пункты пакета для проверки действий ответа; без них действия не проверяются. `scope` — рамки для `amend`."""
     problems = []
@@ -178,7 +195,7 @@ def check_response(request, response, items=None, scope=None):
         if item.get("status") == "fixed" and not item.get("commits"):
             problems.append(f"{item['id']}: исправлено, но не указан коммит")
         if items is not None:
-            problems += check_actions(item, items, scope)
+            problems += check_actions(item, items, scope) + rechoose_problems(item["id"], item.get("text"), item.get("actions"), items)
         answered[item["id"]] = item
     problems += [f"{item_id}: нет ответа" for item_id in asked if item_id not in answered]
     if request.get("kind") == IMPLEMENT and not str(response.get("note", "")).strip():
@@ -231,7 +248,21 @@ def answer_problems(inputs, number):
     request = json.loads((folder / f"{number}-request.json").read_text())
     response = json.loads((folder / f"{number}-response.json").read_text())
     problems = check_response(request, response, pack_items(inputs), pack_scope(inputs))
-    return problems + (unproven_problems(inputs) if request.get("kind") == IMPLEMENT else [])
+    return problems + (unapplied_problems(inputs) + unproven_problems(inputs) if request.get("kind") == IMPLEMENT else [])
+
+
+def unapplied_problems(inputs):
+    """Раунд implement начинается с переноса подписей: без него работа идёт по прежним подписям."""
+    # approvals и rebuild сами импортируют rounds: импорт на уровне модуля замкнул бы цикл
+    from sayso import approvals, rebuild
+    try:
+        saved = rebuild.load(inputs)
+    except FileNotFoundError:
+        return []
+    if not saved.get("spec"):
+        return []
+    found = approvals.unapplied(inputs, saved["spec"], saved.get("journal"))
+    return [f"подписи владельца не перенесены ({len(found)}): {listed(found)} — `sayso approve --pack {inputs} --draft {saved['spec']} --by <владелец>`"] if found else []
 
 
 def draft_problems(inputs):

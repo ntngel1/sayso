@@ -354,6 +354,17 @@ class RoundsTests(unittest.TestCase):
 
         self.assertEqual((number, rounds.pending_round(self.inputs)["round"]), (2, 1))
 
+    def test_worded_request_to_rechoose_signed_decision_needs_an_action_on_it(self):
+        request = {"items": [{"id": "task:1"}]}
+        items = {"D-1-9": {"id": "D-1-9", "readonly": True, "options": [{"id": "a"}, {"id": "b"}]}, "D-1-10": {"id": "D-1-10", "options": [{"id": "a"}]}}
+        answer = lambda text, actions=(): {"items": [{"id": "task:1", "status": "needs-owner", "text": text, "actions": list(actions)}]}
+        worded = "Порядок описан в D-1-3. Выберите, пожалуйста, D-1-9 заново, вариант a. И D-1-10 выберите заново."
+
+        self.assertEqual(rounds.check_response(request, answer(worded), items),
+                         ["task:1: просит словами выбрать заново подписанную D-1-9 — приложи действие choose или open на неё либо перепиши развилку"])
+        self.assertEqual(rounds.check_response(request, answer(worded, [{"kind": "choose", "id": "D-1-9", "choice": "a"}]), items), [])
+        self.assertEqual(rounds.check_response(request, answer("D-1-9 подписана вариантом b, менять не нужно."), items), [])
+
     def test_amend_action_is_checked_against_pack_scope(self):
         request = {"items": [{"id": "c1"}]}
         answer = lambda index: {"items": [{"id": "c1", "status": "answered", "text": "это вне рамок", "actions": [{"kind": "amend", "index": index}]}]}
