@@ -255,6 +255,19 @@ class RespondTest(unittest.TestCase):
 
         self.assertEqual((current.timeout, current.implement_timeout), (120, 900))
 
+    def test_round_past_timeout_with_written_response_is_killed_but_not_failed(self):
+        number = self.ask()
+        claude = FakeClaude(steps=5)
+        job = self.step(claude)
+        rounds.write_json(respond.response_path(self.inputs, number), {"round": number, "items": []})
+        job["timeout"] = 0
+
+        with mock.patch.object(respond.os, "killpg", claude.killpg), contextlib.redirect_stdout(io.StringIO()):
+            done = respond.finished(job, self.options)
+
+        self.assertEqual((done, job["process"].returncode, job["error"]), (True, -9, None))
+        self.assertFalse((self.inputs / serve.RESPOND_FAILURE).exists())
+
     def test_round_past_timeout_is_killed_and_failed(self):
         number = self.ask()
         self.options.timeout = 0

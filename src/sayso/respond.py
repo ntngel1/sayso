@@ -329,7 +329,11 @@ def finished(job, options):
     error = None
     if code is None:
         kill_group(process)
-        error = f"нет ответа за {job['timeout']} с"
+        # ответ уже записан, claude оборвали на завершающих шагах: раунд отвечен, а не упал
+        if response_path(inputs, number).exists():
+            write_log(inputs, number, f"остановлен по пределу {job['timeout']} с, ответ уже записан")
+        else:
+            error = f"нет ответа за {job['timeout']} с"
     else:
         text = read_output(job).decode(errors="replace")
         result = (job["result"] or {}).get("result")
