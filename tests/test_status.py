@@ -87,6 +87,22 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(facts["forks"], [{"id": "D-1-2", "title": "Блокирующая развилка", "raised": "implementation", "blocking": True, "implemented": None}])
         self.assertEqual(facts["next"], "ждёт владельца: D-1-2")
 
+    def test_open_fork_of_small_task_pack_is_offered_for_chat(self):
+        del self.signed["D-1-2"]
+        self.sign()
+        pack = self.make_pack()
+        fork = DECISIONS[1]
+        (pack / "decisions.json").write_text(json.dumps({"items": [
+            {"id": fork["id"], "title": fork["title"], "decision": "что делать.", "queue": True, "section": "forks", "recommendation": "a",
+             "options": [{"id": "a", "title": "так", "consequence": "одно"}, {"id": "b", "title": "иначе", "consequence": "другое"}],
+             "hash": approvals.item_hash("decision", fork)}]}))
+
+        facts = self.status("--pack", str(pack))
+
+        self.assertEqual(facts["pack"]["chat"], {"allowed": True, "reason": "пунктов 1, порог 12", "count": 1, "tests": 0})
+        self.assertEqual(facts["next"], f"ждёт владельца: D-1-2 — спроси в чате: `sayso chat questions --pack {pack}`")
+        self.assertIn("Подпись в чате: можно — пунктов 1, порог 12", status.report(facts))
+
     def test_choice_other_than_implemented_is_a_rework(self):
         self.signed["D-1-1"]["chosen"] = "b"
         self.sign()

@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from sayso import approvals, files, gate, pins, rebuild, rounds, serve, task_pack, validate, weakening
+from sayso import approvals, chat, files, gate, pins, rebuild, rounds, serve, task_pack, validate, weakening
 
 MAX_IDS = 8
 
@@ -79,7 +79,7 @@ def pack_facts(pack, saved, abandoned=False):
              "stale_items": [item["id"] for item in validate.stale_items(repo, pack, head)] if head and not abandoned else [],
              "open_rounds": [item["round"] for item in rounds.open_rounds(pack)],
              "unproven": rounds.unproven_tests(pack), "last_answer": last_answer(pack),
-             "unread_answers": serve.pack_summary(pack.name, pack)["answers"]}
+             "unread_answers": serve.pack_summary(pack.name, pack)["answers"], "chat": chat.facts(pack)}
     if saved.get("mutations"):
         facts["mutations"] = saved["mutations"]
     if saved.get("weakening") and Path(saved["weakening"]).exists():
@@ -149,8 +149,15 @@ def phase(facts, signed, implementing):
     return "ready" if facts["gate"]["verdict"] == "pass" else "verify"
 
 
+def chat_hint(pack):
+    found = pack.get("chat") or {}
+    asked = found.get("allowed") and (found.get("count") or found.get("tests"))
+    return f" — спроси в чате: `sayso chat questions --pack {pack['path']}`" if asked else ""
+
+
 def next_step(facts):
     pack, base = facts.get("pack") or {}, facts.get("base") or {}
+    hint = chat_hint(pack)
     blocking = [fork["id"] for fork in facts["forks"] if fork["blocking"]]
     unpinned = facts["pins"]["missing_ids"] + facts["pins"]["stale_ids"]
     if facts.get("abandoned"):
@@ -166,7 +173,9 @@ def next_step(facts):
     if facts.get("outside_touches"):
         return f"задета capability {ids_text(facts['outside_touches'])} вне touches: открой развилку или добавь в touches"
     if blocking:
-        return f"ждёт владельца: {ids_text(blocking)}"
+        return f"ждёт владельца: {ids_text(blocking)}{hint}"
+    if hint and facts["counts"]["scenarios"]["unsigned"]:
+        return f"ждёт владельца: сценариев без подписи {facts['counts']['scenarios']['unsigned']}{hint}"
     if facts["reworks"]:
         return f"переделка по {', '.join(facts['reworks'])}, затем `sayso task-pack … --rework-done {','.join(facts['reworks'])}`"
     unproven = pack.get("unproven") or {}
@@ -174,7 +183,7 @@ def next_step(facts):
         return (f"тесты high в очереди без доказательства: прогони мутации ({len(unproven['mutations'])}) и судью "
                 f"({len(unproven['judge'])}), пересобери пакет с `--mutations` и `--judge`")
     if unpinned:
-        return f"подпись тестов: {ids_text(unpinned)}"
+        return f"подпись тестов: {ids_text(unpinned)}{hint}"
     if facts["gate"]["verdict"] != "pass":
         return f"долг: {facts['gate']['total']}, см. `sayso gate --spec {facts['spec']}`"
     if base.get("main_ahead"):
@@ -205,6 +214,13 @@ def status(spec_dir, pack=None, saved=None):
     facts.update(base_facts(draft["change"], saved, bool(mark)))
     implementing = (spec_dir / pins.PINS_FILE).exists() or bool(saved.get("journal") and Path(saved["journal"]).exists())
     return {**facts, "phase": phase(facts, signed, implementing), "next": next_step(facts)}
+
+
+def chat_line(found):
+    if not found["allowed"]:
+        return f"Подпись в чате: нельзя — {found['reason']}"
+    tests = f", тестов по доказательствам {found['tests']}" if found["tests"] else ""
+    return f"Подпись в чате: можно — {found['reason']}{tests}"
 
 
 def report(facts):
@@ -245,6 +261,7 @@ def report(facts):
             lines.append(f"Пачки без ответа: {', '.join(map(str, pack['open_rounds']))}")
         if pack["unread_answers"]:
             lines.append(f"Ответов, не открытых владельцем: {pack['unread_answers']}")
+        lines.append(chat_line(pack["chat"]))
         if pack.get("weakening"):
             lines.append(f"Ослаблены тесты в файлах: {pack['weakening']}")
     if facts.get("outside_touches"):

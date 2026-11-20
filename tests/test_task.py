@@ -305,6 +305,25 @@ console.log(JSON.stringify([verdicts, saved]));"""
         self.assertNotIn("history", result[0]["pin:S-2"])
         self.assertEqual(result[1], 1)
 
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_page_adopts_chat_verdict_written_past_it_and_does_not_bring_back_one_the_owner_removed(self):
+        templates = Path(page.__file__).parent / "templates"
+        template = (templates / "page_template.html").read_text()
+        cut = lambda start: template[template.index(start):template.index("\n}\n", template.index(start)) + 3]
+        script = f"""const {{ chatAdopted }} = require({json.dumps(str(templates / "page_state.js"))});
+const verdicts = {{ "S-1": {{ v: "ok", choice: "ok" }} }}, chatSeen = new Set();
+const remote = {{ "S-1": {{ v: "ok", choice: "ok" }}, "S-2": {{ v: "ok", choice: "ok", choiceText: "Верно", chat: true, at: "2026-11-20T10:00:00" }} }};
+{cut("function adoptChat")}
+{cut("function chatBadge")}
+const seen = [adoptChat(remote), Object.keys(verdicts), chatBadge({{ id: "S-2" }}), chatBadge({{ id: "S-1" }})];
+delete verdicts["S-2"];
+seen.push(adoptChat(remote), Object.keys(verdicts));
+console.log(JSON.stringify(seen));"""
+
+        result = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual(result, [1, ["S-1", "S-2"], '<span class="badge">подписано в чате</span>', "", 0, ["S-1"]])
+
     def test_pin_verdict_hash_follows_test_bodies(self):
         item = self.build_task()["pin:S-1-1"]
         changed = {**item, "pin": {**item["pin"], "tests": [{**item["pin"]["tests"][0], "body_hash": "000000000000"}, *item["pin"]["tests"][1:]]}}

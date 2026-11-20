@@ -1,5 +1,5 @@
 {
-  "description": "Запрет агенту писать решения владельца в approvals.yaml, pins.yaml и waivers.yaml; ошибки черновика спеки сразу после его правки; напоминание о непересобранном пакете, ошибках черновика и ответе на раунд, не прошедшем rounds check (в раунде implement — и о неперенесённых подписях и high-тестах без прогона мутаций), перед концом хода",
+  "description": "Запрет агенту писать решения владельца в approvals.yaml, pins.yaml, waivers.yaml и verdicts.json; ответы владельца на вопросы пакета в AskUserQuestion — в verdicts.json через sayso chat answer; ошибки черновика спеки сразу после его правки; напоминание о непересобранном пакете, ошибках черновика и ответе на раунд, не прошедшем rounds check (в раунде implement — и о неперенесённых подписях и high-тестах без прогона мутаций), перед концом хода",
   "hooks": {
     "PreToolUse": [
       {
@@ -14,6 +14,12 @@
         "matcher": "Write|Edit|MultiEdit",
         "hooks": [
           {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/hooks/check_draft.py", "timeout": 20}
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}\"/hooks/chat_verdicts.py", "timeout": 30}
         ]
       }
     ],

@@ -218,6 +218,10 @@ function lockedTestsHint(lock, items, verdicts) {
   return [`Карточки тестов (${tests}) откроются после ${after}`, ...(chosen ? ['Выбор по ним сделан, нажми «Отправить агенту»'] : [])];
 }
 
+function chatAdopted(local, remote, seen) {
+  return Object.entries(remote || {}).filter(([id, v]) => v?.chat && v.v && !seen.has(`${id}@${v.at}`)
+    && (!local[id]?.v || (!!local[id].at && local[id].at < (v.at || '')))).map(([id]) => id);
+}
 const isOpen = state => OPEN_STATUSES.includes(state.status);
 const unsentIn = states => states.filter(state => state.status === 'unsent').length;
 const taskFeed = items => [...items].sort((a, b) => (a.at || '').localeCompare(b.at || '') || Number(!!a.live) - Number(!!b.live));
@@ -227,4 +231,4 @@ function taskFollowup(keys, verdicts, rounds) {
   return key ? { key, round: verdicts[key].sent } : null;
 }
 
-if (typeof module !== 'undefined') module.exports = { taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, deniedChips, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason };
+if (typeof module !== 'undefined') module.exports = { chatAdopted, taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, deniedChips, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason };

@@ -478,9 +478,18 @@ const store = {
   set(k, v) { try { localStorage.setItem(DATA.storageKey + ':' + k, JSON.stringify(v)); } catch (e) {} }
 };
 const verdicts = {};
+const chatSeen = new Set();
 const server = { rounds: [], saveTimer: null, pack: null, others: 0, build: null, respond: null, buildKey: null, respondKey: null, allowed: null };
 const api = (method, path, body) => fetch(path, { method, headers: { 'X-Review-Pack': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-const pushVerdicts = () => api('PUT', 'api/verdicts', verdicts).then(response => response.json()).then(async data => {
+/* хук чата пишет оценки мимо страницы, а страница шлёт весь словарь: перед записью подхватываем их с сервера */
+function adoptChat(remote) {
+  const ids = chatAdopted(verdicts, remote, chatSeen);
+  ids.forEach(id => { verdicts[id] = remote[id]; });
+  Object.entries(remote || {}).forEach(([id, v]) => { if (v?.chat) chatSeen.add(`${id}@${v.at}`); });
+  return ids.length;
+}
+const pushVerdicts = () => api('GET', 'api/state').then(response => response.json()).then(state => { if (adoptChat(state?.verdicts)) refreshQueue(); }, () => null)
+  .then(() => api('PUT', 'api/verdicts', verdicts)).then(response => response.json()).then(async data => {
   const sent = Object.entries(data?.questions || {});
   if (!sent.length) return;
   sent.forEach(([id, round]) => { if (!verdicts[id]) return; delete verdicts[id].ask_now; if (id.startsWith('product:')) markProductSent(id, round); else verdicts[id].sent = round; });
@@ -1342,8 +1351,9 @@ async function syncBuild() {
     const state = await (await api('GET', 'api/state')).json();
     server.build = state.build || null;
     server.respond = state.respond || null;
+    const adopted = adoptChat(state.verdicts);
     const build = buildKey(), respond = respondKey();
-    const changed = build !== server.buildKey ? 'build' : respond !== server.respondKey ? 'respond' : null;
+    const changed = build !== server.buildKey || adopted ? 'build' : respond !== server.respondKey ? 'respond' : null;
     Object.assign(server, { buildKey: build, respondKey: respond });
     return changed;
   } catch (err) { reportBug(err, 'состояние сборки'); return null; }
@@ -1374,6 +1384,7 @@ async function connect() {
   } catch (err) { if (reportBug(err, 'подключение к серверу')) return; }
   if (!state?.reviewPack) { showNoServer(); return; }
   Object.assign(verdicts, state.verdicts || {});
+  adoptChat(state.verdicts);
   server.rounds = state.rounds || [];
   if (demoteStale()) saveVerdicts();
   server.pack = state.pack || null;
@@ -1956,10 +1967,13 @@ function codePaneHtml(e, ex) {
        <div class="c-body">${testHead}${codeBody(ex[codeTab])}</div>`
     : e.decision?.cause ? causePaneHtml(e.decision) : `<div class="c-empty">У этого пункта нет ссылок на код.</div>`;
 }
+function chatBadge(e) {
+  return verdicts[e.id]?.chat ? '<span class="badge">подписано в чате</span>' : '';
+}
 const retireBadge = e => !sourceOf(e).retired ? '' : sourceOf(e).section !== 'retired' ? '<span class="badge hot">снимается</span>' : '<span class="badge">снят</span>';
 function cardHtml(e, ex) {
   return `<div class="c-side-body">
-      <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${retireBadge(e)}${!DATA.task && flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
+      <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${retireBadge(e)}${chatBadge(e)}${!DATA.task && flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
       ${titleBlockHtml(e)}
       ${pinMode(e) ? evidenceHtml(e) : ''}
       ${pinMode(e) && sourceOf(e).scenario_signed_at ? `<p class="c-desc pin-of">Сценарий подписан ${esc(dayMonth(sourceOf(e).scenario_signed_at))}; это подпись теста к нему</p>` : ''}

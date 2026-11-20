@@ -5,7 +5,8 @@ import sys
 
 PROTECTED = {"approvals.yaml": "только `sayso approve` по оценкам владельца в консоли",
              "pins.yaml": "только `sayso pin-approve` по оценкам владельца в консоли",
-             "waivers.yaml": "только владелец: waiver — его решение принять долг"}
+             "waivers.yaml": "только владелец: waiver — его решение принять долг",
+             "verdicts.json": "страница `sayso serve` или хук по ответу владельца в AskUserQuestion (`sayso chat questions`)"}
 REASON = ("{name} — решения владельца, агенту запись в него запрещена. "
           "Файл пишет {writer}; если подпись или waiver нужны, попроси владельца разобрать пункт.")
 AMENDMENT_REASON = "поправка рамок без решения владельца: пусть владелец снимет пункт на странице (Рамки)"
