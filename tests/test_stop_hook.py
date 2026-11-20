@@ -116,6 +116,31 @@ class StopHookTests(unittest.TestCase):
                       f"исправь и пересобери `sayso rebuild {self.pack}`", output["reason"])
         self.assertIn("долг: 3 (fail)", output["reason"])
 
+    def test_unproven_high_tests_of_a_task_without_rounds_block(self):
+        self.status(rounds=0, unproven={"mutations": ["S-1-1"], "judge": ["S-1-2"]})
+
+        _, output = self.run_hook()
+
+        self.assertEqual(output["decision"], "block")
+        self.assertIn(f"{self.pack}: тесты high без доказательства (2): S-1-1, S-1-2 — прогони мутации", output["reason"])
+
+    def test_unproven_high_tests_of_a_task_with_rounds_are_left_to_the_round_check(self):
+        self.status(rounds=3, unproven={"mutations": ["S-1-1"], "judge": []})
+
+        self.assertEqual(self.run_hook(), (0, None))
+
+    def test_task_pack_in_local_sayso_is_checked(self):
+        pack = self.repo / "local" / "sayso" / "KO-2"
+        pack.mkdir(parents=True)
+        (pack / "pack.json").write_text(json.dumps({"head": self.head, "task": True}))
+        self.write_args(pack, self.saved)
+        shutil.rmtree(self.pack)
+        self.status(stale_items=["C-7"])
+
+        _, output = self.run_hook()
+
+        self.assertIn(f"{pack}: пункты устарели: C-7", output["reason"])
+
     def test_fresh_pack_stays_silent(self):
         self.assertEqual(self.run_hook(), (0, None))
 

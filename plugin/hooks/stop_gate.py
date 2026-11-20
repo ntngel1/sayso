@@ -48,7 +48,7 @@ def read_json(path):
 def find_packs(cwd):
     home = Path(os.environ.get("REVIEW_PACK_HOME", Path.home() / ".review-pack"))
     registered = [Path(pack.get("inputs", "")) for pack in read_json(home / "packs.json").values() if isinstance(pack, dict)]
-    local = [path.parent for path in sorted((cwd / "local" / "review-pack").glob("*/pack.json"))]
+    local = [path.parent for name in ("review-pack", "sayso") for path in sorted((cwd / "local" / name).glob("*/pack.json"))]
     candidates = dict.fromkeys(path.resolve() for path in registered + local if path.is_relative_to(cwd))
     return [path for path in candidates if (path / "pack.json").exists() and (path / "pack.yaml").exists()]
 
@@ -75,6 +75,17 @@ def draft_errors(facts, cwd):
         return []
 
 
+def unproven(pack, state):
+    """Задача без раундов подписывается в чате: ответа на раунд `implement`, который проверил бы доказательства, не будет."""
+    tests = state.get("unproven") or {}
+    ids = [*(tests.get("mutations") or []), *(tests.get("judge") or [])]
+    if state.get("rounds") or not ids:
+        return []
+    more = f" и ещё {len(ids) - MAX_IDS}" if len(ids) > MAX_IDS else ""
+    return [f"{pack}: тесты high без доказательства ({len(ids)}): {', '.join(ids[:MAX_IDS])}{more} — прогони мутации (`sayso mutations-plan`, "
+            f"`sayso mutations`) или судью и пересобери пакет с `--mutations` и `--judge`: без этого владелец не подпишет тесты в чате"]
+
+
 def check(pack, facts, errors=()):
     found = []
     if errors:
@@ -91,6 +102,7 @@ def check(pack, facts, errors=()):
     answer = state.get("last_answer") or {}
     if answer.get("problems"):
         found.append(f"{pack}: ответ на раунд {answer['round']} не проходит `sayso rounds check`: {'; '.join(answer['problems'][:MAX_DRAFT_ERRORS])}")
+    found += unproven(pack, state)
     debt = f"{pack}: долг: {facts['gate']['total']} ({facts['gate']['verdict']}) — ждёт владельца, хук его не блокирует"
     return found + [debt] if found else []
 

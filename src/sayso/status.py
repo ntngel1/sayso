@@ -77,7 +77,7 @@ def pack_facts(pack, saved, abandoned=False):
     facts = {"path": str(pack), "repo": repo, "head": head, "worktree_head": worktree_head,
              "behind": not abandoned and bool(head) and not worktree_head.startswith(head),
              "stale_items": [item["id"] for item in validate.stale_items(repo, pack, head)] if head and not abandoned else [],
-             "open_rounds": [item["round"] for item in rounds.open_rounds(pack)],
+             "open_rounds": [item["round"] for item in rounds.open_rounds(pack)], "rounds": len(rounds.load_rounds(pack)),
              "unproven": rounds.unproven_tests(pack), "last_answer": last_answer(pack),
              "unread_answers": serve.pack_summary(pack.name, pack)["answers"], "chat": chat.facts(pack)}
     if saved.get("mutations"):
