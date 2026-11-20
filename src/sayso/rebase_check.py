@@ -1,12 +1,15 @@
 import argparse
+import io
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 
 import yaml
 
-from sayso import approvals, config, files as capability_files
+from sayso import approvals, config, effective, files as capability_files
 
 PATH = re.compile(r"(?<![\w/])((?:[\w.-]+/)+[\w.-]*\w)", re.ASCII)
 SUBJECT_LIMIT = 80
@@ -31,6 +34,19 @@ def specs_at(root, ref, base="spec"):
         items = yaml.safe_load(git(root, "show", f"{ref}:{base}/{name}/{file}")) or []
         found.setdefault(name, {}).update({item["id"]: (SPEC_FILES[file], item) for item in items if isinstance(item, dict)})
     return found
+
+
+def living_at(root, ref, own=None):
+    """{capability: {id: (вид, пункт)}} действующей спеки на ref: spec/ ref выгружается во временный каталог и читается как рабочее дерево."""
+    if not git(root, "ls-tree", "--name-only", ref, "--", "spec"):
+        return {}
+    archived = subprocess.run(["git", "archive", ref, "spec"], cwd=root, capture_output=True, check=True).stdout
+    with tempfile.TemporaryDirectory() as folder:
+        with tarfile.open(fileobj=io.BytesIO(archived)) as tar:
+            tar.extractall(folder, filter="data")
+        spec = effective.read(Path(folder) / "spec", own)
+    return {name: {item["id"]: (kind, item) for kind in ("scenario", "decision") for item in items[kind]}
+            for name, items in spec.items() if items["scenario"] or items["decision"]}
 
 
 def item_line(item_id, item):
@@ -75,9 +91,10 @@ def capability_diff(name, old, new, mark):
     return lines
 
 
-def spec_section(root, change, old, new):
-    """Все capability новой базы, а не только из touches: чужая фича приносит новую capability, даже не задев наших файлов."""
-    before, after, listed = specs_at(root, old), specs_at(root, new), set(capability_files.touches_names(change))
+def spec_section(root, change, old, new, own=None):
+    """Действующая спека всех capability новой базы, а не только из touches: чужая фича приносит новую capability, даже не задев наших файлов.
+    Влитая задача входит в неё из своей папки, как при чтении, — без archive."""
+    before, after, listed = living_at(root, old, own), living_at(root, new, own), set(capability_files.touches_names(change))
     lines = ["## capability-спеки между базами"]
     if not after:
         return [*lines, "нет данных: спек capability нет"]
@@ -87,12 +104,12 @@ def spec_section(root, change, old, new):
 
 
 def changes_section(root, own, old, new):
-    """Чужая задача бывает влита в master без archive: её подписанное поведение лежит в spec/changes, а не в capability."""
+    """Папки чужих задач как есть, с неподписанным: новые и изменённые между базами — то, что пришло с новой базой."""
     before, after = ({name: items for name, items in specs_at(root, ref, "spec/changes").items() if name != own} for ref in (old, new))
     lines = ["## спеки изменений других задач между базами"]
     for name, items in after.items():
         lines += capability_diff(name, before.get(name), items, "")
-    lines += [f"### {name} — нет в новой базе (заархивировано или брошено)" for name in before if name not in after]
+    lines += [f"### {name} — нет в новой базе (сжата archive или удалена)" for name in before if name not in after]
     return lines if len(lines) > 1 else [*lines, "нет"]
 
 
@@ -132,9 +149,9 @@ def file_section(title, paths, files):
     return lines if paths else [*lines, "нет"]
 
 
-def capability_section(spec_root, change, files):
-    """Файлы capability из touches по их files.yaml — шире строк touches: capability помнит все файлы прошлых задач."""
-    lines, listed, known = ["## capability по files.yaml ∩ master после базы"], set(), capability_files.capabilities(spec_root)
+def capability_section(spec_root, change, files, own=None):
+    """Файлы capability из touches по files.yaml действующей спеки — шире строк touches: capability помнит все файлы прошлых задач."""
+    lines, listed, known = ["## capability по files.yaml ∩ master после базы"], set(), capability_files.capabilities(spec_root, own)
     for name in capability_files.touches_names(change):
         lines.append(f"### {name}")
         if name not in known:
@@ -161,8 +178,8 @@ def report(root, change, old, new, branch=None, own=None):
     commits = master_commits(root, old, new)
     files = by_file(commits)
     touches = touched_paths(change) & files.keys()
-    section, owned = capability_section(Path(root) / "spec", change, files)
-    lines = [*spec_section(root, change, old, new), "", *changes_section(root, own, old, new), "", *file_section("touches ∩ master после базы", touches, files), "", *section]
+    section, owned = capability_section(Path(root) / "spec", change, files, own)
+    lines = [*spec_section(root, change, old, new, own), "", *changes_section(root, own, old, new), "", *file_section("touches ∩ master после базы", touches, files), "", *section]
     listed = touches | owned
     if branch:
         branch_files = set(git(root, "diff", "--name-only", f"{old}..{branch}").split()) & files.keys()

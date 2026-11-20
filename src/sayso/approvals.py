@@ -246,16 +246,6 @@ def abandoned_text(mark):
     return f"{head}: {mark['reason']}" if mark["reason"] else head
 
 
-def capability_scenarios(draft, name="scenarios.yaml"):
-    """Сценарии (или решения — `name`) всех capability по id — для `replaces` и `supersedes`. Черновик лежит в
-    spec/changes/<задача>, корень spec/ на два уровня выше; None — черновик не там и проверить замещаемый нельзя."""
-    draft = Path(draft).resolve()
-    if draft.parent.name != "changes":
-        return None
-    return {scenario.get("id"): scenario for path in sorted(draft.parent.parent.glob(f"*/{name}")) if path.parent.name != "changes"
-            for scenario in yaml.safe_load(path.read_text()) or []}
-
-
 def option_at(item, choice, options):
     index = int(choice[3:])
     if index >= len(options):

@@ -74,6 +74,16 @@ class TouchedTests(FilesFixture):
         self.assertEqual(facts, {"capabilities": [{"name": "orders", "files": ["app/Order.scala"], "in_touches": False},
                                                   {"name": "refunds", "files": ["app/Refund.scala"], "in_touches": True}]})
 
+    def test_touched_leaves_out_own_task_files_and_counts_merged_task(self):
+        self.write("spec/changes/KO-1/files.yaml", "files: [app/Other.scala]\n")
+        self.write("spec/changes/KO-9/change.yaml", "task: KO-9\ncapability: bar\n")
+        self.write("spec/changes/KO-9/files.yaml", "files: [app/Other.scala]\n")
+
+        text = self.run_files("touched", "--spec", str(self.spec))
+
+        self.assertEqual(text, "bar: задето файлов 1 — вне touches\n  app/Other.scala\norders: задето файлов 1 — вне touches\n  app/Order.scala\n"
+                               "refunds: задето файлов 1\n  app/Refund.scala\n")
+
     def test_touched_without_capability_files_in_diff_says_so(self):
         text = self.run_files("touched", "--spec", str(self.spec), "--base", "HEAD")
 

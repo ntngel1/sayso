@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from sayso import adapters, approvals, config, draft_pack, mutations_plan, pin_pack, pins, questions, rounds, weakening
+from sayso import adapters, approvals, archive, config, draft_pack, effective, files, mutations_plan, pin_pack, pins, questions, rounds, weakening
 
 SECTIONS = ("forks", "tests", "resign", "retire", "verify", "optional", "signed", "retired")
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -583,6 +583,19 @@ def saved_args(args, head):
             "config": str(Path(args.config).resolve()) if args.config else "", "head": head}
 
 
+def write_task_files(spec_dir, change, root, head, settings):
+    """files.yaml в папке задачи пишется в её ветке, а не при архиве: после мержа его читают из любого чекаута одинаковым."""
+    if not change.get("base"):
+        return "files.yaml задачи не пишется: нет base в change.yaml"
+    tests = [test for items in archive.plan(spec_dir, None, {})[0].values() for scenario in items["scenario"] for test in scenario.get("tests") or []]
+    try:
+        paths = files.task_files(root, change["base"], settings, tests, head)
+    except (ValueError, FileNotFoundError, subprocess.CalledProcessError) as error:
+        return f"files.yaml задачи не записан: {(getattr(error, 'stderr', None) or str(error)).strip()}"
+    files.write(spec_dir, paths)
+    return f"files.yaml задачи: файлов {len(paths)}"
+
+
 def kept_responder(path):
     """Id сессии ответчика `sayso respond` и его выключатель `respond` переживают пересборку пакета."""
     saved = (yaml.safe_load(path.read_text()) if path.exists() else None) or {}
@@ -619,7 +632,8 @@ def main(argv=None, prog=None):
     spec_dir = Path(args.spec)
     spec = approvals.load_draft(spec_dir)
     spec["groups"] = draft_pack.section_groups(spec_dir / "scenarios.yaml")
-    spec["capability_scenarios"] = approvals.capability_scenarios(spec_dir)
+    spec["capability_scenarios"] = (effective.items_by_id(spec_dir) or {}).get("scenario")
+    print(write_task_files(spec_dir, spec["change"], root, head, config.load(args.config, root)))
     signed = {entry.get("id"): entry for entry in read_yaml(spec_dir / "approvals.yaml")}
     pinned = {(entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values()): entry for entry in read_yaml(spec_dir / pins.PINS_FILE)}
     lock = test_lock(spec, signed, {item.strip() for item in args.rework_done.split(",") if item.strip()})

@@ -188,7 +188,8 @@ sayso page --inputs local/review-pack/<тема> --base <база> [--head <sha>
    повторяя сказанное.
    Раунд `kind: amendment` — владелец снял пункт рамок на странице («Рамки»): пункт `{id: "scope:<i>",
    non_goal, index, what}`. Только по такому раунду впиши в `change.yaml` поправку `{id: AM-<задача>-<n>,
-   at, by: agent, what: <дословно what владельца>, removes_non_goals: [<index>], round: <N>}`, пункт из
+   at, by: agent, what: <дословно what владельца>, removes_non_goals: [<index>], round: <N>}` (если пункты поправки
+   относятся к другой capability, чем задача, — ещё `capability: <имя>`), пункт из
    `non_goals` не удаляй; если пункт склеен из нескольких тем, а владелец снимает одну, сначала разбей
    его в `non_goals` так, чтобы снимаемая тема осталась под прежним индексом, и сними его. Дальше — intake дельты по `docs/spec-format.md`
    («Поправки»): новые сценарии и развилки с `amendment: AM-…`, у сценариев и допущений, переписанных из-за
@@ -322,8 +323,9 @@ sayso page --inputs local/review-pack/<тема> --base <база> [--head <sha>
    `references/rebase.md`, результат внеси `sayso rebase-merge --draft <спека> --rebase rebase.yaml`,
    проверь `sayso validate draft`.
 2. Перенос: `git branch sayso/KO-<n>/pre-rebase HEAD`, затем `git rebase origin/master`; для ветки на чужой
-   ветке, влитой сквошем, — `git rebase --onto origin/master <base>`. Файлы `spec/<capability>/` руками не
-   сливай: возьми сторону основной ветки, archive повторяется после переноса.
+   ветке, влитой сквошем, — `git rebase --onto origin/master <base>`. Задача пишет только в свою папку
+   `spec/changes/KO-<n>/`, archive перед мержем не делается; конфликт в `spec/<capability>/` значит, что ветка
+   его зачем-то сжимала, — возьми сторону основной ветки.
 3. После: `base` в `change.yaml` — `git merge-base HEAD origin/master`; `sayso rebase-remap --journal <журнал>
    --old sayso/KO-<n>/pre-rebase`; тесты проекта, `sayso gate --verify`, `sayso rebuild <пакет>`.
 4. Владельцу — одна строка: сколько сценариев задето, сколько новых сценариев и развилок в очереди.

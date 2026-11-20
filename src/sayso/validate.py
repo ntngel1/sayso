@@ -8,7 +8,7 @@ import sys
 
 import yaml
 
-from sayso import adapters, approvals, archive, config, draft_pack, gate, pin_pack, pins, rounds, task_pack
+from sayso import adapters, approvals, archive, config, draft_pack, effective, gate, pin_pack, pins, rounds, task_pack
 
 DEFAULT_TEST_PATH = re.compile(r"(^|/)tests?/")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
@@ -388,15 +388,16 @@ def extra_trees(report, repos):
     return trees
 
 
+CAPABILITY_NAME = re.compile(r"^[\w.-]+$")
 SCENARIO_TEST = re.compile(r"\bS-\d+-R?\d+\b")
 
 
 def check_capability(spec_dir, locate):
     """Действующий сценарий capability защищён тестом: у каждого есть тест, тест с `S-…` в имени найден адаптером
     в worktree. Тест без id сценария в имени (прежний `{repo, name}`) не ищется. У замещённого тестов быть не должно."""
-    report = Report()
-    path = Path(spec_dir) / "scenarios.yaml"
-    for scenario in (yaml.safe_load(path.read_text()) or []) if path.exists() else []:
+    report, spec_dir = Report(), Path(spec_dir).resolve()
+    capability = effective.read(spec_dir.parent).get(spec_dir.name)
+    for scenario in (capability or {}).get("scenario", []):
         where, tests = f"scenarios.yaml:{scenario.get('id')}", scenario.get("tests") or []
         if scenario.get("superseded_by"):
             if tests:
@@ -412,8 +413,8 @@ def check_capability(spec_dir, locate):
                 report.error(where, f"тест без сьюта, адаптеру его не найти: {test}")
             elif locate(test) is None:
                 report.error(where, f"тест {test.get('suite')} «{name}» не найден в worktree")
-    if not path.exists():
-        report.error("scenarios.yaml", "файла нет")
+    if capability is None:
+        report.error("scenarios.yaml", f"capability {spec_dir.name} нет ни в spec/{spec_dir.name}/, ни во влитых spec/changes")
     return report
 
 
@@ -554,7 +555,7 @@ def draft_replaces(report, scenario, capability):
     elif capability is None:
         report.warn(where, f"replaces: каталога spec/ над черновиком нет, {replaced} не проверить")
     elif replaced not in capability:
-        report.error(where, f"replaces: сценария {replaced} нет ни в одном spec/*/scenarios.yaml")
+        report.error(where, f"replaces: сценария {replaced} нет в действующей спеке: ни в spec/<capability>/, ни во влитых spec/changes")
     else:
         superseded_before(report, where, scenario, replaced, capability)
 
@@ -670,6 +671,18 @@ def draft_abandoned(report, change):
         report.error("change.yaml", "abandoned без reason: почему брошено?")
 
 
+def draft_capability(report, change):
+    """Без capability черновик пока только предупреждается: живые задачи начаты до поля, ошибка держала бы их Stop-хук."""
+    names = [("change.yaml", change.get("capability"))]
+    names += [(f"change.yaml:{item.get('id')}", item["capability"]) for item in change.get("amendments") or []
+              if isinstance(item, dict) and "capability" in item]
+    if not change.get("capability") and not approvals.abandoned(change):
+        report.warn("change.yaml", "нет capability: после мержа задача будет действовать под именем задачи строчными")
+    for where, name in names:
+        if name is not None and not CAPABILITY_NAME.match(str(name)):
+            report.error(where, f"capability: {name!r} — ожидается одно слово (буквы, цифры, «-», «_», «.»)")
+
+
 def listed(value):
     return value if isinstance(value, list) else []
 
@@ -740,8 +753,8 @@ def check_draft(spec_dir, pack=None):
     try:
         draft = gate.load_spec(spec_dir)
         matrix = (yaml.safe_load((spec_dir / MATRIX_FILE).read_text()) or {}) if (spec_dir / MATRIX_FILE).exists() else None
-        capability = approvals.capability_scenarios(spec_dir)
-        capability_decisions = approvals.capability_scenarios(spec_dir, "decisions.yaml")
+        living = effective.items_by_id(spec_dir)
+        capability, capability_decisions = (living["scenario"], living["decision"]) if living else (None, None)
         signed = gate.read_list(spec_dir / "approvals.yaml")
     except (OSError, ValueError, yaml.YAMLError) as error:
         report.error(str(spec_dir), str(error))
@@ -771,6 +784,7 @@ def check_draft(spec_dir, pack=None):
     draft_scenario_set(report, draft["scenario"], draft["change"])
     draft_mode(report, draft)
     draft_abandoned(report, draft["change"])
+    draft_capability(report, draft["change"])
     if "amendments" in draft["change"]:
         check_amendments(report, listed(draft["change"].get("non_goals")), draft["change"]["amendments"], pack)
     if matrix is not None:
@@ -860,8 +874,8 @@ def main(argv=None, prog=None):
     stale.add_argument("--to", default="HEAD")
     draft = commands.add_parser("draft", help="черновик спеки до подписи: ссылки, ветви, негативные братья, guard, противоречия, матрица")
     draft.add_argument("--spec", required=True, help="каталог черновика spec/changes/KO-<n>")
-    capability = commands.add_parser("capability", help="сценарии spec/<capability>/: у каждого есть тест, и он найден в worktree")
-    capability.add_argument("--spec", required=True, help="каталог spec/<capability>")
+    capability = commands.add_parser("capability", help="сценарии capability действующей спеки (spec/<capability>/ и влитые spec/changes): у каждого есть тест, и он найден в worktree")
+    capability.add_argument("--spec", required=True, help="spec/<capability>: каталога может не быть, если capability есть только во влитых задачах")
     capability.add_argument("--repo", default=".", help="worktree с тестами")
     capability.add_argument("--repo-extra", default="", help="соседние worktree для тестов: префикс=путь через запятую, как у task-pack")
     config.add_argument(capability)

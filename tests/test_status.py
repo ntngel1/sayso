@@ -122,14 +122,26 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(facts["phase"], "pin")
         self.assertEqual((facts["pins"]["missing_ids"], facts["next"]), (["S-1-1"], "подпись тестов: S-1-1"))
 
-    def test_change_without_debt_is_ready_for_archive(self):
+    def test_change_without_debt_is_ready_to_merge(self):
         self.sign()
         self.write("pins.yaml", [PIN])
 
         facts = self.status("--spec", str(self.spec))
 
         self.assertEqual((facts["phase"], facts["gate"]["verdict"]), ("ready", "pass"))
-        self.assertEqual(facts["next"], "готово к `sayso archive`")
+        self.assertEqual(facts["next"], "готово к мержу")
+
+    def test_merged_task_without_capability_is_named_with_its_fallback(self):
+        merged = self.root / "spec/changes/KO-9"
+        merged.mkdir()
+        (merged / "change.yaml").write_text("task: KO-9\n")
+        (self.root / "spec/changes/KO-8").mkdir()
+        (self.root / "spec/changes/KO-8/change.yaml").write_text("task: KO-8\ncapability: bar\n")
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertEqual(facts["merged_without_capability"], [{"task": "KO-9", "capability": "ko-9"}])
+        self.assertIn("Влитые задачи без capability в change.yaml, читаются под именем задачи: KO-9 → ko-9", status.report(facts))
 
     def test_test_signature_by_judge_is_counted_apart(self):
         self.sign()
@@ -203,7 +215,7 @@ class StatusTests(unittest.TestCase):
 
         self.assertNotIn("outside_touches", facts)
         self.assertIn("nope", facts["outside_touches_error"])
-        self.assertEqual(facts["next"], "готово к `sayso archive`")
+        self.assertEqual(facts["next"], "готово к мержу")
         self.assertIn(f"Задетые capability не посчитаны: {facts['outside_touches_error']}", status.report(facts))
 
     def test_spec_without_pack_has_no_outside_touches(self):
@@ -212,7 +224,7 @@ class StatusTests(unittest.TestCase):
         facts = self.status("--spec", str(self.spec))
 
         self.assertNotIn("outside_touches", facts)
-        self.assertEqual(facts["next"], "готово к `sayso archive`")
+        self.assertEqual(facts["next"], "готово к мержу")
 
     def advance_main(self, name):
         self.git("checkout", "-q", "--detach", "origin/master")
@@ -262,7 +274,7 @@ class StatusTests(unittest.TestCase):
         self.assertEqual((facts["base"]["moved"], facts["base"]["main_ahead"]), (True, 0))
         self.assertEqual(facts["next"], "ветка перенесена, base в change.yaml старый: обнови base и прогони `sayso rebase-check`")
 
-    def test_ready_change_with_main_ahead_asks_to_rebase_instead_of_archive(self):
+    def test_ready_change_with_main_ahead_asks_to_rebase_before_merge(self):
         self.branch_from(self.git("rev-parse", "HEAD").strip(), ready=True)
         self.advance_main("a.txt")
 

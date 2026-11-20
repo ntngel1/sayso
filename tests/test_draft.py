@@ -526,7 +526,7 @@ class DraftValidateTests(DraftFixture):
 class ScopeTests(DraftFixture):
 
     def write_change(self, amendments=None):
-        change = {"task": "KO-1", "goal": "Админ возвращает продажу", "repos": ["online"],
+        change = {"task": "KO-1", "capability": "refunds", "goal": "Админ возвращает продажу", "repos": ["online"],
                   "non_goals": ["Партнёрский API", "Письма о возврате", "Пушкинская карта"],
                   **({"amendments": amendments} if amendments is not None else {})}
         (self.draft / "change.yaml").write_text(yaml.safe_dump(change, allow_unicode=True))

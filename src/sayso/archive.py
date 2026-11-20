@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from sayso import approvals, config, files
+from sayso import approvals, effective, files
 
 KINDS = ("scenario", "decision", "assumption")
 MANDATORY_DIMENSIONS = [
@@ -170,53 +170,54 @@ def matrix_candidates(paths, capability):
     return by_capability
 
 
-def task_files(args, spec_dir, targets, warnings):
-    """Все файлы задачи — в capability по умолчанию и в каждую capability поправок: какой пункт какой файл задел, не угадать."""
-    base = args.base or approvals.load_draft(spec_dir)["change"].get("base")
-    if not base:
-        warnings.append("нет base ни в change.yaml, ни в --base — files.yaml не пишется")
-        return {}
-    repo = Path(args.repo) if args.repo else config.repo_root()
-    tests = [test for new in targets.values() for scenario in new["scenario"] for test in scenario.get("tests") or []]
-    try:
-        paths = files.task_files(repo, base, config.load(args.config, repo), tests)
-    except (ValueError, FileNotFoundError, subprocess.CalledProcessError) as error:
-        warnings.append(f"файлы задачи не собраны, files.yaml не пишется: {error}")
-        return {}
-    names = list(dict.fromkeys([args.capability, *targets]))
+def task_files(spec_dir, capability, targets, warnings):
+    """Все файлы задачи — в capability по умолчанию и в каждую capability поправок: какой пункт какой файл задел, не угадать.
+    Берутся так же, как при чтении действующей спеки, чтобы сжатие не меняло прочитанного."""
+    paths = files.read(spec_dir)
+    if paths is None:
+        try:
+            paths = effective.commit_files(spec_dir)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            warnings.append(f"в папке задачи нет files.yaml, а файлы её коммитов не собраны — files.yaml capability не пополняется: "
+                            f"{(getattr(error, 'stderr', None) or str(error)).strip()}")
+            return {}
+        print(f"files.yaml: в папке задачи нет, файлы коммитов, трогавших её: {len(paths)}")
+    names = list(dict.fromkeys([capability, *targets]))
     print(f"files.yaml: файлов задачи {len(paths)} → {', '.join(names)}")
     return {name: paths for name in names}
 
 
 def main(argv=None, prog=None):
-    parser = argparse.ArgumentParser(prog=prog, description="Архивация изменения: подписанное вливается в spec/<capability>/, папка изменения удаляется")
+    parser = argparse.ArgumentParser(prog=prog, description="Необязательное сжатие влитой задачи: подписанное — в spec/<capability>/, папка изменения удаляется; "
+                                                          "действующая спека от этого не меняется")
     parser.add_argument("--spec", required=True, help="каталог изменения spec/changes/KO-<n>")
-    parser.add_argument("--capability", required=True, help="capability по умолчанию: spec/<capability>/")
-    parser.add_argument("--amendment-capability", action="append", default=[], help="AM-…=capability: пункты поправки — в свою capability; можно несколько раз")
+    parser.add_argument("--capability", help="переопределить capability из change.yaml; без обоих — имя задачи строчными")
+    parser.add_argument("--amendment-capability", action="append", default=[], help="AM-…=capability: переопределить capability поправки из change.yaml; можно несколько раз")
     parser.add_argument("--matrix-candidate", action="append", default=[], help="matrix-candidate.yaml черновика; можно несколько раз")
     parser.add_argument("--dry-run", action="store_true", help="напечатать, что куда уйдёт, ничего не записывая")
     parser.add_argument("--keep", action="store_true", help="не удалять папку изменения")
-    parser.add_argument("--repo", help="worktree задачи для files.yaml; по умолчанию текущий репозиторий")
-    parser.add_argument("--base", help="база задачи для files.yaml; по умолчанию base из change.yaml")
-    config.add_argument(parser)
     args = parser.parse_args(argv)
     spec_dir = Path(args.spec).resolve()
     if spec_dir.parent.name != "changes":
         print(f"{spec_dir}: ожидается spec/changes/<задача>", file=sys.stderr)
         return 1
-    mark = approvals.abandoned(approvals.load_draft(spec_dir)["change"])
+    change = effective.read_change(spec_dir)
+    mark = approvals.abandoned(change)
     if mark:
         print(f"Архивировать нельзя, изменение брошено {mark['at']}, {mark['by']}: {mark['reason']}")
         return 1
     root = spec_dir.parent.parent
-    amendments = dict(part.split("=", 1) for part in args.amendment_capability)
-    targets, dropped, debt = plan(spec_dir, args.capability, amendments)
+    default = args.capability or effective.capability_of(change, spec_dir)
+    if not args.capability and not change.get("capability"):
+        print(f"capability нет ни в change.yaml, ни в --capability — берётся имя задачи: {default}")
+    amendments = {**effective.amendment_capabilities(change), **dict(part.split("=", 1) for part in args.amendment_capability)}
+    targets, dropped, debt = plan(spec_dir, default, amendments)
     if debt:
         print(f"Архивировать нельзя, долг решений ({len(debt)}):")
         for line in debt:
             print(f"  {line}")
         return 1
-    candidates = matrix_candidates(args.matrix_candidate, args.capability)
+    candidates = matrix_candidates(args.matrix_candidate, default)
     warnings, written = [], {}
     for capability in dict.fromkeys([*targets, *candidates]):
         folder, new = root / capability, targets.get(capability, {name: [] for name in KINDS})
@@ -232,7 +233,7 @@ def main(argv=None, prog=None):
         written[capability] = content
         print(f"{capability}: только superseded_by у замещённых")
     apply_supersedes(written, targets, warnings)
-    owned = task_files(args, spec_dir, targets, warnings)
+    owned = task_files(spec_dir, default, targets, warnings)
     for item_id, reason in dropped:
         print(f"Не архивируется: {item_id} — {reason}")
     for line in warnings:

@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from sayso import approvals, rounds, validate
+from sayso import approvals, effective, rounds, validate
 
 KIND_WORDS = {"new": "новое поведение", "changed": "меняет существующее поведение", "guard": "существующее поведение, обязано сохраниться"}
 SOURCE_WORDS = {"jira": "из задачи", "owner": "от владельца", "agent-proposal": "предложение агента", "rebase": "из проверки ребейза"}
@@ -351,7 +351,7 @@ def main(argv=None, prog=None):
     path = Path(args.draft) / "approvals.yaml"
     signed = {entry.get("id"): entry for entry in (yaml.safe_load(path.read_text()) or [] if path.exists() else [])}
     draft["groups"] = section_groups(Path(args.draft) / "scenarios.yaml")
-    draft["capability_scenarios"] = approvals.capability_scenarios(args.draft)
+    draft["capability_scenarios"] = (effective.items_by_id(args.draft) or {}).get("scenario")
     out = Path(args.out)
     files = convert(draft, args.head, signed if args.unsigned else None)
     mark_branches(draft, signed, files["claims.json"]["items"])

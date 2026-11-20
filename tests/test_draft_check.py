@@ -9,7 +9,7 @@ import yaml
 
 from sayso import draft_pack, rounds, validate
 
-CHANGE = {"task": "KO-7", "goal": "Клиент отменяет заказ сам", "touches": ["refunds: возврат билетов не меняется"], "repos": ["online"]}
+CHANGE = {"task": "KO-7", "capability": "orders", "goal": "Клиент отменяет заказ сам", "touches": ["refunds: возврат билетов не меняется"], "repos": ["online"]}
 
 SCENARIOS = [
     {"id": "S-7-1", "title": "Отмена до сборки проходит", "given": "заказ оплачен, касса не начала сборку",
@@ -213,6 +213,19 @@ class DraftCheckErrorsTests(DraftCheckFixture):
 
 class DraftCheckWarningsTests(DraftCheckFixture):
 
+    def test_draft_without_capability_is_a_warning(self):
+        self.write(change={key: value for key, value in CHANGE.items() if key != "capability"})
+
+        report = self.check()
+
+        self.assertEqual(report.errors, [])
+        self.assertIn("change.yaml: нет capability: после мержа задача будет действовать под именем задачи строчными", report.warnings)
+
+    def test_capability_of_more_than_one_word_is_an_error(self):
+        self.write(change={**CHANGE, "capability": "bar orders"})
+
+        self.assertIn("change.yaml: capability: 'bar orders' — ожидается одно слово (буквы, цифры, «-», «_», «.»)", self.check().errors)
+
     def test_fewer_guards_than_touches_is_a_warning(self):
         self.write(change={**CHANGE, "touches": [*CHANGE["touches"], "refunds: коды ошибок без изменений"]})
 
@@ -387,7 +400,7 @@ class DraftReplacesTests(DraftCheckFixture):
 
         errors, _ = self.messages({**CHANGED, "replaces": "S-6-9"})
 
-        self.assertIn("scenarios.yaml:S-7-4: replaces: сценария S-6-9 нет ни в одном spec/*/scenarios.yaml", errors)
+        self.assertIn("scenarios.yaml:S-7-4: replaces: сценария S-6-9 нет в действующей спеке: ни в spec/<capability>/, ни во влитых spec/changes", errors)
 
     def test_replaces_outside_spec_folder_is_a_warning(self):
         self.draft = self.draft.rename(Path(self.tmp.name) / "KO-7")

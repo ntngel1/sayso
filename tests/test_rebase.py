@@ -7,7 +7,7 @@ import unittest
 
 import yaml
 
-from sayso import rebase_check, rebase_merge
+from sayso import approvals, rebase_check, rebase_merge
 
 SCENARIOS = '''# Возврат из админки
 - id: S-1-1
@@ -251,7 +251,18 @@ class RebaseCheckTests(unittest.TestCase):
         self.git("rm", "-q", "-r", "spec/changes/KO-9")
         self.git("commit", "-q", "-m", "archive KO-9")
 
-        self.assertEqual(self.changes(old), ["### KO-9 — нет в новой базе (заархивировано или брошено)"])
+        self.assertEqual(self.changes(old), ["### KO-9 — нет в новой базе (сжата archive или удалена)"])
+
+    def test_task_merged_without_archive_acts_in_its_capability_and_is_listed_among_other_changes(self):
+        scenario = {"id": "S-9-1", "title": "Бар продаёт", "given": "нет билета", "when": "заказ", "then": "ответ 200", "kind": "new"}
+        self.commit("KO-9 | Bar", {"spec/changes/KO-9/change.yaml": "task: KO-9\ncapability: bar\n",
+                                   "spec/changes/KO-9/scenarios.yaml": yaml.safe_dump([scenario], allow_unicode=True),
+                                   "spec/changes/KO-9/approvals.yaml": yaml.safe_dump([{"id": "S-9-1", "hash": approvals.item_hash("scenario", scenario),
+                                                                                          "by": "anna", "verdict": "approved"}])})
+
+        self.assertEqual(rebase_check.spec_section(self.root, {"touches": []}, self.base, "master", "KO-1")[1:],
+                         ["### bar — новая", "сценариев: 1, решений: 0", "    S-9-1 Бар продаёт"])
+        self.assertEqual(self.changes(self.base), ["### KO-9 — новая", "сценариев: 1, решений: 0", "    S-9-1 Бар продаёт"])
 
     def test_other_changes_absent_in_both_bases_give_none(self):
         self.assertEqual(self.changes(self.base), ["нет"])

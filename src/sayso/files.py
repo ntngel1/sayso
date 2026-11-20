@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from sayso import adapters, approvals, config, task_pack, validate
+from sayso import adapters, approvals, config, effective, task_pack, validate
 
 FILES = "files.yaml"
 NOT_CODE = ("spec/", "docs/", "local/")
@@ -29,18 +29,17 @@ def read(folder):
 
 
 def write(folder, paths):
-    path = Path(folder) / FILES
+    """Тот же список не переписывается: serve --watch пересобирает пакет по времени изменения файлов спеки."""
+    path, text = Path(folder) / FILES, yaml.safe_dump({"files": sorted(set(paths))}, allow_unicode=True, width=1000)
+    if path.exists() and path.read_text() == text:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump({"files": sorted(set(paths))}, allow_unicode=True, width=1000))
+    path.write_text(text)
 
 
-def capabilities(spec_root):
-    """{capability: [файлы]} всех spec/*/files.yaml, кроме изменений в работе."""
-    root = Path(spec_root)
-    if not root.is_dir():
-        return {}
-    return {folder.name: read(folder) for folder in sorted(root.iterdir())
-            if folder.is_dir() and folder.name != "changes" and (folder / FILES).exists()}
+def capabilities(spec_root, own=None):
+    """{capability: [файлы]} действующей спеки: сжатые spec/<capability>/files.yaml и влитые задачи, кроме своей."""
+    return effective.capability_files(spec_root, own)
 
 
 def touches_names(change):
@@ -55,10 +54,10 @@ def touches_names(change):
     return list(dict.fromkeys(names))
 
 
-def task_files(repo, base, settings, tests):
+def task_files(repo, base, settings, tests, head="HEAD"):
     """Код задачи без спеки, документов, local/ и тестов — плюс файлы тестов подписанных сценариев, найденные адаптером."""
     test_re = validate.test_path(settings)
-    code = {path for path in changed(repo, base) if not path.startswith(NOT_CODE) and not test_re.search(path)}
+    code = {path for path in changed(repo, base, head) if not path.startswith(NOT_CODE) and not test_re.search(path)}
     if not settings["test_index"]:
         return code
     adapter = adapters.load(settings["test_index"])
@@ -66,10 +65,10 @@ def task_files(repo, base, settings, tests):
     return code | {item["file"] for item in found if item}
 
 
-def touched(repo, change, base, head="HEAD"):
+def touched(repo, change, base, head="HEAD", own=None):
     diff, listed = changed(repo, base, head), set(touches_names(change))
     found = []
-    for name, paths in capabilities(Path(repo) / "spec").items():
+    for name, paths in capabilities(Path(repo) / "spec", own).items():
         hit = sorted(set(paths) & diff)
         if hit:
             found.append({"name": name, "files": hit, "in_touches": name in listed})
@@ -90,11 +89,11 @@ def rule_entry(decision):
 
 def rules(repo, paths):
     """Правила и подписанные решения capability, которой принадлежит хоть один из путей; замещённые не действуют."""
-    wanted, found = set(paths), []
+    wanted, found, spec = set(paths), [], effective.read(Path(repo) / "spec")
     for name, files in capabilities(Path(repo) / "spec").items():
         if not wanted & set(files):
             continue
-        decisions = [item for item in approvals.load_draft(Path(repo) / "spec" / name)["decision"] if not item.get("superseded_by")]
+        decisions = [item for item in spec.get(name, {}).get("decision", []) if not item.get("superseded_by")]
         ruled = [rule_entry(item) for item in decisions if item.get("kind") == "rule"]
         signed = [rule_entry(item) for item in decisions if item.get("kind") != "rule" and item.get("signed")]
         if ruled or signed:
@@ -114,7 +113,7 @@ def touched_main(args):
     if not base:
         print("files: нет base ни в change.yaml, ни в --base", file=sys.stderr)
         return 2
-    found = touched(repo, change, base, args.head)
+    found = touched(repo, change, base, args.head, Path(args.spec).resolve().name)
     if args.json:
         print(json.dumps({"capabilities": found}, ensure_ascii=False, indent=1))
         return 0
@@ -148,7 +147,7 @@ def rules_main(args):
 
 
 def main(argv=None, prog=None):
-    parser = argparse.ArgumentParser(prog=prog, description="Файлы capability из spec/<capability>/files.yaml: что задел diff и какие правила действуют на файл")
+    parser = argparse.ArgumentParser(prog=prog, description="Файлы capability действующей спеки: что задел diff и какие правила действуют на файл")
     commands = parser.add_subparsers(dest="command", required=True)
     touched_parser = commands.add_parser("touched", help="diff base...head ∩ файлы capability; capability вне touches черновика помечена")
     touched_parser.add_argument("--spec", required=True, help="каталог черновика spec/changes/KO-<n>")

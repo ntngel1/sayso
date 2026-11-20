@@ -74,7 +74,7 @@ class PinFixture(unittest.TestCase):
         (self.root / "spec" / "config.yaml").write_text("test_index: scalatest\n")
         self.write(SPEC_FILE, SCALA)
         self.spec = self.root / "spec" / "changes" / "KO-1"
-        self.write("spec/changes/KO-1/change.yaml", "task: KO-1\ngoal: Админ возвращает продажу\nrepos: [online]\n")
+        self.write("spec/changes/KO-1/change.yaml", "task: KO-1\ncapability: refunds\ngoal: Админ возвращает продажу\nrepos: [online]\n")
         self.write("spec/changes/KO-1/scenarios.yaml", SCENARIOS)
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "base")

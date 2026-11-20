@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from sayso import approvals, chat, files, gate, pins, rebuild, rounds, serve, task_pack, validate, weakening
+from sayso import approvals, chat, effective, files, gate, pins, rebuild, rounds, serve, task_pack, validate, weakening
 
 MAX_IDS = 8
 
@@ -87,16 +87,25 @@ def pack_facts(pack, saved, abandoned=False):
     return facts
 
 
-def outside_touches(change, saved):
+def outside_touches(change, saved, own):
     """Сбой подсчёта не роняет status: Stop-хук пропустил бы пакет целиком вместе с проверкой «отстал»."""
     if not saved.get("repo"):
         return {}
     if not change.get("base"):
         return {"outside_touches_error": "в change.yaml нет base"}
     try:
-        return {"outside_touches": [item["name"] for item in files.touched(saved["repo"], change, change["base"]) if not item["in_touches"]]}
+        return {"outside_touches": [item["name"] for item in files.touched(saved["repo"], change, change["base"], own=own) if not item["in_touches"]]}
     except (OSError, ValueError, yaml.YAMLError, subprocess.CalledProcessError) as error:
         return {"outside_touches_error": (getattr(error, "stderr", None) or str(error)).strip()}
+
+
+def merged_facts(spec_dir):
+    """Влитые задачи без capability в change.yaml читаются под запасным именем — владелец должен это знать."""
+    spec_dir = Path(spec_dir).resolve()
+    if spec_dir.parent.name != "changes":
+        return {}
+    found = effective.fallbacks(spec_dir.parent.parent, spec_dir.name)
+    return {"merged_without_capability": [{"task": task, "capability": name} for task, name in found]} if found else {}
 
 
 def main_branch(repo):
@@ -189,7 +198,7 @@ def next_step(facts):
     if base.get("main_ahead"):
         return (f"основная ветка ушла вперёд (коммитов: {base['main_ahead']}, файлов ветки задето: {base['overlap']}): "
                 "перенеси ветку, см. «Ребейз» в spec-format.md")
-    return "готово к `sayso archive`"
+    return "готово к мержу"
 
 
 def status(spec_dir, pack=None, saved=None):
@@ -210,7 +219,8 @@ def status(spec_dir, pack=None, saved=None):
              "provisional": provisional(draft, signed, spec_dir), "pins": pin_facts(draft, signed, states, pinned),
              **({"pack": pack_facts(pack, saved, bool(mark))} if pack else {}),
              "gate": {"verdict": result["verdict"], "total": result["total"], "debt": result["debt"]}}
-    facts.update(outside_touches(draft["change"], saved))
+    facts.update(outside_touches(draft["change"], saved, spec_dir.resolve().name))
+    facts.update(merged_facts(spec_dir))
     facts.update(base_facts(draft["change"], saved, bool(mark)))
     implementing = (spec_dir / pins.PINS_FILE).exists() or bool(saved.get("journal") and Path(saved["journal"]).exists())
     return {**facts, "phase": phase(facts, signed, implementing), "next": next_step(facts)}
@@ -264,6 +274,9 @@ def report(facts):
         lines.append(chat_line(pack["chat"]))
         if pack.get("weakening"):
             lines.append(f"Ослаблены тесты в файлах: {pack['weakening']}")
+    if facts.get("merged_without_capability"):
+        lines.append("Влитые задачи без capability в change.yaml, читаются под именем задачи: "
+                     + ", ".join(f"{item['task']} → {item['capability']}" for item in facts["merged_without_capability"]))
     if facts.get("outside_touches"):
         lines.append(f"Задеты capability вне touches: {', '.join(facts['outside_touches'])}")
     if facts.get("outside_touches_error"):

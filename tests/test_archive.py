@@ -1,5 +1,8 @@
 import contextlib
 import io
+from pathlib import Path
+import shutil
+import tempfile
 import unittest
 
 import yaml
@@ -210,34 +213,97 @@ class FilesTests(ArchiveFixture):
             self.write(path, "1")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "change")
+        self.head = self.git("rev-parse", "HEAD").strip()
         self.sign_all()
 
-    def test_archive_writes_task_files_and_signed_scenario_tests_into_every_capability_of_the_change(self):
+    def test_task_pack_writes_task_files_and_signed_scenario_tests_into_the_task_folder(self):
         self.change_task()
 
-        self.run_archive("--repo", str(self.root))
+        self.build_task()
 
-        expected = ["ok_admin/app/Refund.scala", "ok_admin/test/controllers/RefundSpec.scala"]
-        self.assertEqual((self.read("refunds", "files.yaml"), self.read("kinoplan", "files.yaml")), ({"files": expected}, {"files": expected}))
-        self.assertIn("files.yaml: файлов задачи 2 → refunds, kinoplan", self.output)
+        self.assertEqual(yaml.safe_load((self.spec / "files.yaml").read_text()),
+                         {"files": ["ok_admin/app/Refund.scala", "ok_admin/test/controllers/RefundSpec.scala"]})
+        self.assertIn("files.yaml задачи: файлов 2", self.output)
+
+    def test_task_pack_does_not_rewrite_the_same_task_files(self):
+        self.change_task()
+        self.build_task()
+        before = (self.spec / "files.yaml").stat().st_mtime_ns
+
+        self.build_task()
+
+        self.assertEqual((self.spec / "files.yaml").stat().st_mtime_ns, before)
+
+    def test_task_pack_without_base_writes_no_task_files(self):
+        self.build_task()
+
+        self.assertFalse((self.spec / "files.yaml").exists())
+        self.assertIn("files.yaml задачи не пишется: нет base в change.yaml", self.output)
+
+    def test_archive_puts_task_files_of_the_folder_into_every_capability_of_the_change(self):
+        self.sign_all()
+        self.write("spec/changes/KO-1/files.yaml", "files: [ok_admin/app/Refund.scala]\n")
+
+        self.run_archive()
+
+        self.assertEqual((self.read("refunds", "files.yaml"), self.read("kinoplan", "files.yaml")),
+                         ({"files": ["ok_admin/app/Refund.scala"]}, {"files": ["ok_admin/app/Refund.scala"]}))
+        self.assertIn("files.yaml: файлов задачи 1 → refunds, kinoplan", self.output)
 
     def test_archive_merges_files_with_existing_list(self):
-        self.change_task()
+        self.sign_all()
+        self.write("spec/changes/KO-1/files.yaml", "files: [ok_admin/app/Refund.scala]\n")
         self.write("spec/refunds/files.yaml", "files: [app/Old.scala, ok_admin/app/Refund.scala]\n")
 
-        self.run_archive("--repo", str(self.root))
+        self.run_archive()
 
-        self.assertEqual(self.read("refunds", "files.yaml")["files"],
-                         ["app/Old.scala", "ok_admin/app/Refund.scala", "ok_admin/test/controllers/RefundSpec.scala"])
+        self.assertEqual(self.read("refunds", "files.yaml")["files"], ["app/Old.scala", "ok_admin/app/Refund.scala"])
 
-    def test_archive_without_base_warns_and_writes_no_files_yaml(self):
+    def test_archive_without_task_files_takes_files_of_commits_that_touched_the_task_folder(self):
+        self.change_task()
+
+        self.run_archive()
+
+        self.assertEqual(self.read("refunds", "files.yaml")["files"], ["ok_admin/app/Refund.scala", "ok_admin/test/controllers/OtherSpec.scala",
+                                                                      "ok_admin/test/controllers/RefundSpec.scala"])
+
+    def test_archive_outside_git_warns_instead_of_failing(self):
         self.sign_all()
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        shutil.copytree(self.root / "spec", Path(outside.name) / "spec")
+        self.spec = Path(outside.name) / "spec/changes/KO-1"
 
-        code = self.run_archive("--repo", str(self.root))
+        code = self.run_archive("--dry-run")
 
         self.assertEqual(code, 0)
-        self.assertIn("Предупреждение: нет base ни в change.yaml, ни в --base — files.yaml не пишется", self.output)
-        self.assertFalse((self.capabilities / "refunds" / "files.yaml").exists())
+        self.assertIn("Предупреждение: в папке задачи нет files.yaml, а файлы её коммитов не собраны — files.yaml capability не пополняется", self.output)
+
+
+class CapabilityOfChangeTests(ArchiveFixture):
+
+    def test_archive_takes_capabilities_from_change_yaml(self):
+        self.sign_all()
+        change = yaml.safe_load((self.spec / "change.yaml").read_text())
+        change["amendments"] = [{"id": "AM-1-1", "at": "2026-11-04", "what": "раздел Kinoplan", "removes_non_goals": [], "capability": "kinoplan"}]
+        (self.spec / "change.yaml").write_text(yaml.safe_dump(change, allow_unicode=True))
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = archive.main(["--spec", str(self.spec)])
+
+        self.assertEqual(code, 0)
+        self.assertEqual([item["id"] for item in self.read("refunds", "scenarios.yaml")], ["S-1-1", "S-1-2"])
+        self.assertEqual([item["id"] for item in self.read("kinoplan", "scenarios.yaml")], ["S-1-6"])
+
+    def test_archive_without_capability_anywhere_takes_task_name(self):
+        self.sign_all()
+        (self.spec / "change.yaml").write_text("task: KO-1\n")
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            archive.main(["--spec", str(self.spec), "--dry-run"])
+
+        self.assertIn("capability нет ни в change.yaml, ни в --capability — берётся имя задачи: ko-1", out.getvalue())
+        self.assertIn("ko-1 (новая): сценариев 3", out.getvalue())
 
 
 class SupersedeTests(unittest.TestCase):
