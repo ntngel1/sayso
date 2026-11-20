@@ -6,7 +6,7 @@ import sys
 
 import yaml
 
-from sayso import approvals, effective, files
+from sayso import approvals, config, effective, files
 
 KINDS = ("scenario", "decision", "assumption")
 MANDATORY_DIMENSIONS = [
@@ -187,71 +187,111 @@ def task_files(spec_dir, capability, targets, warnings):
     return {name: paths for name in names}
 
 
-def main(argv=None, prog=None):
-    parser = argparse.ArgumentParser(prog=prog, description="Необязательное сжатие влитой задачи: подписанное — в spec/<capability>/, папка изменения удаляется; "
-                                                          "действующая спека от этого не меняется")
-    parser.add_argument("--spec", required=True, help="каталог изменения spec/changes/KO-<n>")
-    parser.add_argument("--capability", help="переопределить capability из change.yaml; без обоих — имя задачи строчными")
-    parser.add_argument("--amendment-capability", action="append", default=[], help="AM-…=capability: переопределить capability поправки из change.yaml; можно несколько раз")
-    parser.add_argument("--matrix-candidate", action="append", default=[], help="matrix-candidate.yaml черновика; можно несколько раз")
-    parser.add_argument("--dry-run", action="store_true", help="напечатать, что куда уйдёт, ничего не записывая")
-    parser.add_argument("--keep", action="store_true", help="не удалять папку изменения")
-    args = parser.parse_args(argv)
-    spec_dir = Path(args.spec).resolve()
-    if spec_dir.parent.name != "changes":
-        print(f"{spec_dir}: ожидается spec/changes/<задача>", file=sys.stderr)
-        return 1
+def compress(spec_dir, capability=None, amendment_overrides=None, candidate_paths=(), dry_run=False, keep=False):
+    """Сжать одну задачу; вернуть причину отказа или None."""
     change = effective.read_change(spec_dir)
     mark = approvals.abandoned(change)
     if mark:
         print(f"Архивировать нельзя, изменение брошено {mark['at']}, {mark['by']}: {mark['reason']}")
-        return 1
+        return "брошена"
     root = spec_dir.parent.parent
-    default = args.capability or effective.capability_of(change, spec_dir)
-    if not args.capability and not change.get("capability"):
+    default = capability or effective.capability_of(change, spec_dir)
+    if not capability and not change.get("capability"):
         print(f"capability нет ни в change.yaml, ни в --capability — берётся имя задачи: {default}")
-    amendments = {**effective.amendment_capabilities(change), **dict(part.split("=", 1) for part in args.amendment_capability)}
+    amendments = {**effective.amendment_capabilities(change), **(amendment_overrides or {})}
     targets, dropped, debt = plan(spec_dir, default, amendments)
     if debt:
         print(f"Архивировать нельзя, долг решений ({len(debt)}):")
         for line in debt:
             print(f"  {line}")
-        return 1
-    candidates = matrix_candidates(args.matrix_candidate, default)
+        return f"долг решений: {len(debt)}"
+    candidates = matrix_candidates(candidate_paths, default)
     warnings, written = [], {}
-    for capability in dict.fromkeys([*targets, *candidates]):
-        folder, new = root / capability, targets.get(capability, {name: [] for name in KINDS})
+    for name in dict.fromkeys([*targets, *candidates]):
+        folder, new = root / name, targets.get(name, {kind: [] for kind in KINDS})
         content = {kind: merge_items(read_list(folder / approvals.DRAFT_FILES[kind]), new[kind]) for kind in KINDS}
         matrix_path = folder / "matrix.yaml"
         existing = (yaml.safe_load(matrix_path.read_text()) or {}) if matrix_path.exists() else {}
-        content["matrix"] = merge_matrix(existing, *candidates.get(capability, []))
-        written[capability] = content
-        print(f"{capability}{'' if folder.exists() else ' (новая)'}: сценариев {len(new['scenario'])}, решений {len(new['decision'])}, "
+        content["matrix"] = merge_matrix(existing, *candidates.get(name, []))
+        written[name] = content
+        print(f"{name}{'' if folder.exists() else ' (новая)'}: сценариев {len(new['scenario'])}, решений {len(new['decision'])}, "
               f"допущений {len(new['assumption'])}; в capability после слияния {len(content['scenario'])}/{len(content['decision'])}/{len(content['assumption'])}; "
               f"матрица: измерений {len(content['matrix']['dimensions'])}, ячеек {len(content['matrix']['cells'])}")
-    for capability, content in holders(root, targets, written).items():
-        written[capability] = content
-        print(f"{capability}: только superseded_by у замещённых")
+    for name, content in holders(root, targets, written).items():
+        written[name] = content
+        print(f"{name}: только superseded_by у замещённых")
     apply_supersedes(written, targets, warnings)
     owned = task_files(spec_dir, default, targets, warnings)
     for item_id, reason in dropped:
         print(f"Не архивируется: {item_id} — {reason}")
     for line in warnings:
         print(f"Предупреждение: {line}")
-    if args.dry_run:
+    if dry_run:
         print("Ничего не записано (--dry-run)")
-        return 0
-    for capability, content in written.items():
-        for kind in (kind for kind in KINDS if kind in content):
-            dump(root / capability / approvals.DRAFT_FILES[kind], content[kind])
-        if "matrix" in content:
-            dump(root / capability / "matrix.yaml", content["matrix"])
-    for capability, paths in owned.items():
-        files.write(root / capability, [*(files.read(root / capability) or []), *paths])
-    if not args.keep:
+        return None
+    write(root, written, owned)
+    if not keep:
         shutil.rmtree(spec_dir)
         print(f"Папка изменения удалена: {spec_dir}")
-    return 0
+    return None
+
+
+def write(root, written, owned):
+    for name, content in written.items():
+        for kind in (kind for kind in KINDS if kind in content):
+            dump(root / name / approvals.DRAFT_FILES[kind], content[kind])
+        if "matrix" in content:
+            dump(root / name / "matrix.yaml", content["matrix"])
+    for name, paths in owned.items():
+        files.write(root / name, [*(files.read(root / name) or []), *paths])
+
+
+def compress_merged(spec_root, dry_run, keep):
+    """Уборка: все влитые задачи по имени папки; задача с отказом пропускается, остальные сжимаются."""
+    try:
+        root = Path(spec_root) if spec_root else config.repo_root() / "spec"
+        found = effective.landed(root)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"archive --merged: {(getattr(error, 'stderr', None) or str(error)).strip()}", file=sys.stderr)
+        return 1
+    done, skipped = [], []
+    for folder, _ in found:
+        print(f"— {folder.name}")
+        reason = compress(folder, dry_run=dry_run, keep=keep)
+        if reason:
+            skipped.append(f"{folder.name} ({reason})")
+        else:
+            done.append(folder.name)
+    print(f"Сжато {len(done)}{': ' + ', '.join(done) if done else ''}; пропущено {len(skipped)}{': ' + ', '.join(skipped) if skipped else ''}"
+          f"{' (--dry-run)' if dry_run else ''}")
+    return 0 if done or not skipped else 1
+
+
+def main(argv=None, prog=None):
+    parser = argparse.ArgumentParser(prog=prog, description="Необязательное сжатие влитых задач: подписанное — в spec/<capability>/, папка изменения удаляется; "
+                                                          "действующая спека от этого не меняется")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--spec", help="каталог изменения spec/changes/KO-<n>")
+    target.add_argument("--merged", action="store_true", help="все влитые задачи разом: папки, чей change.yaml есть в основной ветке, кроме брошенных")
+    parser.add_argument("--spec-root", help="корень спеки для --merged; по умолчанию spec в корне текущего репозитория")
+    parser.add_argument("--capability", help="переопределить capability из change.yaml; без обоих — имя задачи строчными")
+    parser.add_argument("--amendment-capability", action="append", default=[], help="AM-…=capability: переопределить capability поправки из change.yaml; можно несколько раз")
+    parser.add_argument("--matrix-candidate", action="append", default=[], help="matrix-candidate.yaml черновика; можно несколько раз")
+    parser.add_argument("--dry-run", action="store_true", help="напечатать, что куда уйдёт, ничего не записывая")
+    parser.add_argument("--keep", action="store_true", help="не удалять папку изменения")
+    args = parser.parse_args(argv)
+    if args.merged:
+        if args.capability or args.amendment_capability or args.matrix_candidate:
+            parser.error("--capability, --amendment-capability и --matrix-candidate — только с --spec")
+        return compress_merged(args.spec_root, args.dry_run, args.keep)
+    if args.spec_root:
+        parser.error("--spec-root — только с --merged")
+    spec_dir = Path(args.spec).resolve()
+    if spec_dir.parent.name != "changes":
+        print(f"{spec_dir}: ожидается spec/changes/<задача>", file=sys.stderr)
+        return 1
+    overrides = dict(part.split("=", 1) for part in args.amendment_capability)
+    return 1 if compress(spec_dir, args.capability, overrides, args.matrix_candidate, args.dry_run, args.keep) else 0
 
 
 if __name__ == "__main__":

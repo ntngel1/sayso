@@ -325,7 +325,8 @@ sayso page --inputs local/review-pack/<тема> --base <база> [--head <sha>
 2. Перенос: `git branch sayso/KO-<n>/pre-rebase HEAD`, затем `git rebase origin/master`; для ветки на чужой
    ветке, влитой сквошем, — `git rebase --onto origin/master <base>`. Задача пишет только в свою папку
    `spec/changes/KO-<n>/`, archive перед мержем не делается; конфликт в `spec/<capability>/` значит, что ветка
-   его зачем-то сжимала, — возьми сторону основной ветки.
+   его зачем-то сжимала, — возьми сторону основной ветки. Сжатие — уборка `sayso archive --merged` отдельным
+   коммитом на свежей основной ветке, не в ветке задачи; чужие влитые папки ветка не правит.
 3. После: `base` в `change.yaml` — `git merge-base HEAD origin/master`; `sayso rebase-remap --journal <журнал>
    --old sayso/KO-<n>/pre-rebase`; тесты проекта, `sayso gate --verify`, `sayso rebuild <пакет>`.
 4. Владельцу — одна строка: сколько сценариев задето, сколько новых сценариев и развилок в очереди.

@@ -143,6 +143,21 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(facts["merged_without_capability"], [{"task": "KO-9", "capability": "ko-9"}])
         self.assertIn("Влитые задачи без capability в change.yaml, читаются под именем задачи: KO-9 → ko-9", status.report(facts))
 
+    def test_merged_uncompressed_tasks_are_listed_without_changing_next_step(self):
+        for name in ("KO-8", "KO-9"):
+            (self.root / f"spec/changes/{name}").mkdir()
+            (self.root / f"spec/changes/{name}/change.yaml").write_text(f"task: {name}\ncapability: bar\n")
+        self.commit()
+        (self.root / "spec/changes/KO-7").mkdir()
+        (self.root / "spec/changes/KO-7/change.yaml").write_text("task: KO-7\ncapability: bar\n")
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertEqual(facts["uncompressed"], ["KO-8", "KO-9"])
+        self.assertEqual(facts["next"], status.next_step({key: value for key, value in facts.items() if key != "uncompressed"}))
+        self.assertIn("Влитых задач, не сжатых в capability: 2 (KO-8, KO-9) — уборка отдельным коммитом на свежей основной ветке: "
+                      "`sayso archive --merged`", status.report(facts))
+
     def test_test_signature_by_judge_is_counted_apart(self):
         self.sign()
         self.write("pins.yaml", [{**PIN, "chosen_via": "evidence", "judge": True}])

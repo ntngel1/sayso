@@ -18,6 +18,16 @@ def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout
 
 
+def main_branch(repo, local=False):
+    """Основная ветка: origin/HEAD, иначе origin/master или origin/main; с local — ещё локальные master и main."""
+    remote_head = subprocess.run(["git", "-C", str(repo), "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"], capture_output=True, text=True)
+    if remote_head.returncode == 0:
+        return remote_head.stdout.strip()
+    names = [f"refs/remotes/{name}" for name in ("origin/master", "origin/main")] + (["refs/heads/master", "refs/heads/main"] if local else [])
+    return next((name.split("/", 2)[2] for name in names
+                 if subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", name], capture_output=True).returncode == 0), None)
+
+
 def changed(repo, base, head="HEAD"):
     """Удалённые файлы не берутся: capability не владеет тем, чего больше нет."""
     return set(git(repo, "diff", "--name-only", "--diff-filter=d", f"{base}...{head}").split())

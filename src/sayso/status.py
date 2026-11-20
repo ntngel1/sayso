@@ -105,16 +105,17 @@ def merged_facts(spec_dir):
     if spec_dir.parent.name != "changes":
         return {}
     found = effective.fallbacks(spec_dir.parent.parent, spec_dir.name)
-    return {"merged_without_capability": [{"task": task, "capability": name} for task, name in found]} if found else {}
+    facts = {"merged_without_capability": [{"task": task, "capability": name} for task, name in found]} if found else {}
+    return {**facts, **uncompressed(spec_dir)}
 
 
-def main_branch(repo):
-    remote_head = subprocess.run(["git", "-C", repo, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"], capture_output=True, text=True)
-    if remote_head.returncode == 0:
-        return remote_head.stdout.strip()
-    return next((name for name in ("origin/master", "origin/main")
-                 if subprocess.run(["git", "-C", repo, "rev-parse", "-q", "--verify", f"refs/remotes/{name}"], capture_output=True).returncode == 0),
-                None)
+def uncompressed(spec_dir):
+    """Подсказка об уборке, не долг: вне git или без основной ветки её просто нет."""
+    try:
+        found = [path.name for path, _ in effective.landed(spec_dir.parent.parent, spec_dir.name)]
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return {}
+    return {"uncompressed": found} if found else {}
 
 
 def is_ancestor(repo, commit, head):
@@ -128,7 +129,7 @@ def base_facts(change, saved, abandoned):
     if not repo or not base or abandoned:
         return {}
     try:
-        main = main_branch(repo)
+        main = files.main_branch(repo)
         if not main:
             return {}
         sha = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], capture_output=True, text=True).stdout.strip()
@@ -277,6 +278,9 @@ def report(facts):
     if facts.get("merged_without_capability"):
         lines.append("Влитые задачи без capability в change.yaml, читаются под именем задачи: "
                      + ", ".join(f"{item['task']} → {item['capability']}" for item in facts["merged_without_capability"]))
+    if facts.get("uncompressed"):
+        lines.append(f"Влитых задач, не сжатых в capability: {len(facts['uncompressed'])} ({ids_text(facts['uncompressed'])}) — "
+                     "уборка отдельным коммитом на свежей основной ветке: `sayso archive --merged`")
     if facts.get("outside_touches"):
         lines.append(f"Задеты capability вне touches: {', '.join(facts['outside_touches'])}")
     if facts.get("outside_touches_error"):

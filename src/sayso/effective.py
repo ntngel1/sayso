@@ -30,6 +30,21 @@ def merged(spec_root, own=None):
     return [(path, change) for path, change in found if not approvals.abandoned(change)]
 
 
+def landed(spec_root, own=None):
+    """Влитые строго: change.yaml папки есть в основной ветке, — незаконченная задача своей ветки сюда не попадает."""
+    root = Path(spec_root).resolve()
+    try:
+        repo = Path(files.git(root if root.is_dir() else root.parent, "rev-parse", "--show-toplevel").strip()).resolve()
+    except (OSError, subprocess.CalledProcessError):
+        raise ValueError(f"{root}: не в git-репозитории")
+    main = files.main_branch(repo, local=True)
+    if not main:
+        raise ValueError(f"{repo}: нет основной ветки — ни origin/HEAD, ни origin/master, origin/main, master, main")
+    prefix = (root / "changes").relative_to(repo).as_posix()
+    listed = set(files.git(repo, "ls-tree", "-r", "-z", "--name-only", main, "--", prefix).split("\0"))
+    return [(path, change) for path, change in merged(root, own) if f"{prefix}/{path.name}/change.yaml" in listed]
+
+
 def fallbacks(spec_root, own=None):
     """Влитые задачи без capability в change.yaml: [(задача, запасная capability)]."""
     return [(path.name, capability_of(change, path)) for path, change in merged(spec_root, own) if not change.get("capability")]

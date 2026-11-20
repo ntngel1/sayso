@@ -1,6 +1,7 @@
 import contextlib
 import io
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -65,6 +66,11 @@ class EffectiveFixture(unittest.TestCase):
 
     def ids(self, spec, capability, kind="scenario"):
         return [item["id"] for item in spec.get(capability, {}).get(kind, [])]
+
+    def living(self, root):
+        spec = effective.read(root / "spec")
+        items = {name: {kind: sorted(found[kind], key=lambda item: item["id"]) for kind in archive.KINDS} for name, found in spec.items()}
+        return items, effective.capability_files(root / "spec")
 
 
 class EffectiveSpecTests(EffectiveFixture):
@@ -151,11 +157,6 @@ class EffectiveFilesTests(EffectiveFixture):
 
 class ArchiveInvariantTests(EffectiveFixture):
 
-    def living(self, root):
-        spec = effective.read(root / "spec")
-        items = {name: {kind: sorted(found[kind], key=lambda item: item["id"]) for kind in archive.KINDS} for name, found in spec.items()}
-        return items, effective.capability_files(root / "spec")
-
     def archive(self, root):
         with contextlib.redirect_stdout(io.StringIO()):
             return archive.main(["--spec", str(root / "spec/changes/KO-9")])
@@ -184,6 +185,103 @@ class ArchiveInvariantTests(EffectiveFixture):
 
         self.assertEqual(texts[0], texts[1])
         self.assertEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+
+
+KASSA = [{"id": "S-7-1", "title": "Касса печатает чек", "given": "оплата", "when": "продажа", "then": "чек", "kind": "new", "risk": "medium"}]
+
+
+class ArchiveMergedTests(EffectiveFixture):
+
+    def kassa(self, signed={"S-7-1": {"verdict": "approved"}}):
+        self.merged("KO-7", {"task": "KO-7", "capability": "kassa"}, scenarios=KASSA, decisions=[], signed=signed)
+        self.commit("KO-7 | Kassa")
+
+    def run_merged(self, *flags, root=None):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = archive.main(["--merged", "--spec-root", str((root or self.root) / "spec"), *flags])
+        self.output, self.errors = out.getvalue(), err.getvalue()
+        return code
+
+    def test_merged_compresses_every_merged_task_into_its_capability_and_removes_folders(self):
+        self.kassa()
+
+        code = self.run_merged()
+
+        self.assertEqual(code, 0)
+        self.assertEqual([item["id"] for item in archive.read_list(self.spec_root / "bar" / "scenarios.yaml")], ["S-9-1", "S-9-2"])
+        self.assertEqual([item["id"] for item in archive.read_list(self.spec_root / "kassa" / "scenarios.yaml")], ["S-7-1"])
+        self.assertEqual(list((self.spec_root / "changes").iterdir()), [])
+        self.assertIn("Сжато 2: KO-7, KO-9; пропущено 0", self.output)
+
+    def test_own_task_not_in_main_branch_is_not_compressed(self):
+        self.git("checkout", "-q", "-b", "task")
+        self.kassa()
+
+        self.run_merged()
+
+        self.assertTrue((self.spec_root / "changes" / "KO-7").is_dir())
+        self.assertFalse((self.spec_root / "kassa").exists())
+        self.assertFalse((self.spec_root / "changes" / "KO-9").exists())
+
+    def test_abandoned_merged_task_is_not_compressed(self):
+        self.write("spec/changes/KO-9/change.yaml", {"task": "KO-9", "capability": "bar", "abandoned": {"at": "2026-11-06", "by": "kirill", "reason": "закрыта"}})
+        self.commit("KO-9 | Abandon")
+
+        code = self.run_merged()
+
+        self.assertEqual(code, 0)
+        self.assertTrue((self.spec_root / "changes" / "KO-9").is_dir())
+        self.assertFalse((self.spec_root / "bar").exists())
+        self.assertIn("Сжато 0; пропущено 0", self.output)
+
+    def test_task_with_debt_is_skipped_and_named_while_others_are_compressed(self):
+        self.kassa(signed={})
+
+        code = self.run_merged()
+
+        self.assertEqual(code, 0)
+        self.assertTrue((self.spec_root / "changes" / "KO-7").is_dir())
+        self.assertFalse((self.spec_root / "changes" / "KO-9").exists())
+        self.assertIn("Сжато 1: KO-9; пропущено 1: KO-7 (долг решений: 1)", self.output)
+
+    def test_effective_spec_is_the_same_before_and_after_merged_compression(self):
+        self.kassa(signed={})
+        before = self.living(self.root)
+
+        self.run_merged()
+
+        self.assertEqual(self.living(self.root), before)
+
+    def test_two_clones_compressing_merged_tasks_get_identical_files_that_merge_cleanly(self):
+        self.kassa()
+        other = self.root.parent / "other"
+        self.git("worktree", "add", "-q", "-b", "bob", str(other))
+        self.git("checkout", "-q", "-b", "anna")
+        for root, who in ((self.root, "anna"), (other, "bob")):
+            self.assertEqual(self.run_merged(root=root), 0)
+            self.commit(f"{who} compresses merged tasks", cwd=root)
+
+        texts = [{path.relative_to(root).as_posix(): path.read_bytes() for path in sorted((root / "spec").rglob("*.yaml"))} for root in (self.root, other)]
+        merge = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", "bob"], cwd=self.root, capture_output=True, text=True)
+
+        self.assertEqual(texts[0], texts[1])
+        self.assertEqual(merge.returncode, 0, merge.stdout + merge.stderr)
+
+    def test_merged_together_with_spec_is_an_argument_error(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+            archive.main(["--merged", "--spec", str(self.spec_root / "changes" / "KO-9")])
+
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_merged_outside_git_is_a_plain_error(self):
+        outside = self.root.parent / "outside"
+        shutil.copytree(self.spec_root, outside / "spec")
+
+        code = self.run_merged(root=outside)
+
+        self.assertEqual(code, 1)
+        self.assertIn("не в git-репозитории", self.errors)
+        self.assertTrue((outside / "spec" / "changes" / "KO-9").is_dir())
 
 
 if __name__ == "__main__":
