@@ -6,7 +6,8 @@ TEST_PATH = re.compile(r"(^|/)(test|src/test)/|(Spec|Test)\.scala$")
 TEST_LINE = re.compile(r'^(\s*)"((?:[^"\\]|\\.)*)"\s+(should|when|must|can|which|in|ignore)\b')
 ASSERT_LINE = re.compile(r'^(?!\s*"(?:[^"\\]|\\.)*"\s+(?:should|when|must|can|which|in|ignore)\b).*'
                          r'(?:\bshould|\bmustBe\b|\bmust\s|\bassert\(|\bassertResult\b|===|\bfail\(|\bintercept\[)')
-DISABLED_BODY = re.compile(r"\bpending\b|\bcancel\(|\bassume\(")
+# pending — только оператором: `val pending = …`, `.pending(` и `Right(pending)` тест не выключают
+DISABLED_BODY = re.compile(r"(?:^\s*|\b(?:in|is)\s+|[{;]\s*)pending(?:UntilFixed\b|\s*(?:$|//|[;}]))|(?<![.\w])cancel\(|(?<![.\w])assume\(")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
 SPEC_CLASS = re.compile(r"^\s*(?:final\s+)?class\s+(\w+)", re.M)
 SUCCEEDED = re.compile(r"Tests: succeeded (\d+), failed (\d+)")

@@ -147,7 +147,8 @@ def spec_index(spec):
     living = (effective.items_by_id(spec) or {}).get("scenario", {})
     risk = {**{item_id: item.get("risk") for item_id, item in living.items()}, **{item.get("id"): item.get("risk") for item in draft["scenario"]}}
     own = {item.get("id") for kind in approvals.DRAFT_FILES for item in draft[kind]}
-    return {"closed": closed, "risk": risk, "items": own | set(closed)}
+    texts = {item.get("id"): json.dumps(item, ensure_ascii=False) for kind in approvals.DRAFT_FILES for item in draft[kind]}
+    return {"closed": closed, "risk": risk, "items": own | set(closed), "texts": texts}
 
 
 def explain_by_spec(items, index):
@@ -206,8 +207,9 @@ def refusal(verdict, finding, path, context):
     if ids and index is None:
         return "без --spec риск сценария не проверить"
     high = [item_id for item_id in ids if index["risk"].get(item_id) == "high"] if ids else []
-    if high and not (verdict["verdict"] == "covered" and all(item_id in str(by["name"]) for item_id in high)):
-        return f"сценарий high {', '.join(high)} — нужен тест-замена с тем же id"
+    proof = str(by["name"]) if verdict["verdict"] == "covered" else index["texts"].get(verdict.get("item"), "")
+    if high and not all(re.search(rf"\b{re.escape(item_id)}\b", proof) for item_id in high):
+        return f"сценарий high {', '.join(high)} — нужен тест-замена с тем же id или пункт спеки задачи, который его называет"
     return ""
 
 

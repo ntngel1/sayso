@@ -108,6 +108,12 @@ class WeakeningTests(Fixture):
         self.assertEqual(item["more"], 2)
         self.assertIn("и ещё удалённых ассертов: 2", self.run_weakening())
 
+    def test_value_named_pending_or_a_pending_call_does_not_disable_a_test(self):
+        self.write(SPEC, BASE.replace("      status shouldBe 200\n", "      val pending = order.pending(1)\n      Right(pending) shouldBe status\n      status shouldBe 200\n"))
+        self.commit()
+
+        self.assertEqual(self.findings(), {})
+
     def test_added_tests_and_code_changes_mean_no_weakening(self):
         self.write(SPEC, BASE.replace('    "S-4', '    "S-5 новый" in {\n      ok shouldBe true\n    }\n    "S-4'))
         self.write("app/Refund.scala", "object Refund { val x = 1 }\n")
@@ -299,6 +305,19 @@ class ExplainedWeakeningTests(Fixture):
         self.assertEqual(closed["explained"]["why"], "судья: снято пунктом S-2-2 — развилка отменила")
         self.assertEqual(refused["judge"]["refused"], "D-7-1 — не пункт спеки задачи и не снятый ею")
 
+    def test_judge_retired_closes_a_high_scenario_test_only_by_an_item_that_names_its_id(self):
+        scenarios = [*SCENARIOS, {"id": "S-2-5", "title": "вместо S-2-3 теперь 200", "kind": "changed", "risk": "medium"}]
+        self.write("spec/changes/T-2/scenarios.yaml", yaml.safe_dump(scenarios, allow_unicode=True))
+        self.write(SPEC, self.drop("S-2-3"))
+        self.commit()
+        key = self.key_of()
+
+        named = self.gone("--judge", self.judge([{"key": key, "verdict": "retired", "item": "S-2-5", "why": "ответ сменился"}]))
+        silent = self.gone("--judge", self.judge([{"key": key, "verdict": "retired", "item": "S-2-4", "why": "ответ сменился"}]))
+
+        self.assertEqual(named["explained"]["item"], "S-2-5")
+        self.assertIn("сценарий high S-2-3", silent["judge"]["refused"])
+
     def test_judge_does_not_close_a_high_scenario_test_unless_the_replacement_carries_its_id(self):
         self.write(SPEC, self.drop("S-2-3").replace('    "S-2-4', '    "S-2-3 новый повтор" in {\n      repeat mustBe Conflict\n    }\n    "S-2-4'))
         self.commit()
@@ -307,7 +326,7 @@ class ExplainedWeakeningTests(Fixture):
         foreign = self.gone("--judge", self.judge([{"key": key, "verdict": "covered", "by": {"file": SPEC, "name": "S-2-2 отказ без права"}, "why": "так"}]))
         own = self.gone("--judge", self.judge([{"key": key, "verdict": "covered", "by": {"file": SPEC, "name": "S-2-3 новый повтор"}, "why": "так"}]))
 
-        self.assertEqual(foreign["judge"]["refused"], "сценарий high S-2-3 — нужен тест-замена с тем же id")
+        self.assertEqual(foreign["judge"]["refused"], "сценарий high S-2-3 — нужен тест-замена с тем же id или пункт спеки задачи, который его называет")
         self.assertEqual(own["explained"]["by"], "judge")
 
 
