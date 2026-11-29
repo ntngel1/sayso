@@ -83,7 +83,9 @@ def pack_facts(pack, saved, abandoned=False):
     if saved.get("mutations"):
         facts["mutations"] = saved["mutations"]
     if saved.get("weakening") and Path(saved["weakening"]).exists():
-        facts["weakening"] = len(weakening.load(saved["weakening"]))
+        entries = weakening.load(saved["weakening"])
+        facts["weakening"] = sum(map(weakening.is_open, entries))
+        facts["weakening_explained"] = weakening.explained_count(entries)
     return facts
 
 
@@ -274,7 +276,8 @@ def report(facts):
             lines.append(f"Ответов, не открытых владельцем: {pack['unread_answers']}")
         lines.append(chat_line(pack["chat"]))
         if pack.get("weakening"):
-            lines.append(f"Ослаблены тесты в файлах: {pack['weakening']}")
+            explained = pack.get("weakening_explained")
+            lines.append(f"Ослаблены тесты в файлах: {pack['weakening']}{f' (объяснено автоматически находок: {explained})' if explained else ''}")
     if facts.get("merged_without_capability"):
         lines.append("Влитые задачи без capability в change.yaml, читаются под именем задачи: "
                      + ", ".join(f"{item['task']} → {item['capability']}" for item in facts["merged_without_capability"]))

@@ -455,16 +455,34 @@ def verify_items(verify_dir, spec):
 
 
 def weakening_items(path):
-    """Файлы с ослабленными тестами — пункты вкладки «Тесты», группа «Что ослабло»; «верно» — ослабление оправдано."""
+    """Файлы с открытыми находками — пункты вкладки «Тесты», группа «Что ослабло»; «верно» — ослабление оправдано.
+    Номер w<n> — позиция файла во всём weakening.json: отсев объяснённых не сдвигает подписи. Файлы, где объяснено всё, —
+    одним пунктом только для чтения."""
+    entries = weakening.load(path)
     items = []
-    for number, entry in enumerate(weakening.load(path), 1):
-        lines = weakening.item_lines(entry)
+    for number, entry in enumerate(entries, 1):
+        if not weakening.is_open(entry):
+            continue
         removed = any(finding["kind"] == "removed-file" for finding in entry["findings"])
         items.append({**verify_meta("weakening", f"w{number}", ""), "flow": WEAKENING_FLOW["id"], "phase": "tests",
                       "title": f"Ослаблены тесты: {Path(entry['file']).name}", "claim": f"Тесты ослаблены в {entry['file']}",
                       "risk": "medium", "code": [] if removed else [entry["file"]], "assumptions": [],
-                      "evidence": {"level": "none", "refs": []}, "weakening": {"file": entry["file"], "lines": lines}})
+                      "evidence": {"level": "none", "refs": []},
+                      "weakening": {"file": entry["file"], "lines": weakening.item_lines(entry), "explained": weakening.explained_lines(entry)}})
+    block = weakening.explained_block(entries)
+    if block:
+        items.append({**verify_meta("weakening", "w-auto", ""), "flow": WEAKENING_FLOW["id"], "phase": "tests", "queue": False, "readonly": True,
+                      "title": f"Объяснено автоматически: {len(block)}", "claim": "Находки, объяснённые переименованием, переносом, спекой задачи или судьёй",
+                      "risk": "low", "code": [], "assumptions": [], "evidence": {"level": "none", "refs": []},
+                      "weakening": {"file": "", "lines": [], "explained": block}})
     return items
+
+
+def weakening_summary(entries):
+    explained, unjudged = weakening.explained_count(entries), weakening.unjudged(entries)
+    return (f"Что ослабло: файлов {sum(map(weakening.is_open, entries))}"
+            + (f" (объяснено автоматически находок: {explained})" if explained else "")
+            + (f"; без вердикта судьи находок {unjudged} — агент sayso:weakening-judge, затем sayso weakening … --judge" if unjudged else ""))
 
 
 def product_items(spec, signed, records):
@@ -694,9 +712,9 @@ def main(argv=None, prog=None):
         pending = [item["scenario"] for item in pins_queued if item.get("risk") == "high" and item["evidence_of"]["mutation"] == "pending"]
         if pending:
             print(f"Мутации не прогонялись (high): {', '.join(pending)} — sayso mutations-plan, sayso mutations, пересборка с --mutations")
-    weakened = [item for item in items if "weakening" in item]
-    if weakened:
-        print(f"Что ослабло: файлов {len(weakened)}")
+    entries = weakening.load(args.weakening) if args.weakening else []
+    if entries:
+        print(weakening_summary(entries))
     if grouped:
         print(f"Группа среднего и низкого риска одной карточкой: {len(grouped)} {'сценарий' if len(grouped) == 1 else 'сценариев'}")
     if products:

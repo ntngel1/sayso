@@ -581,7 +581,7 @@ const inFixed = e => {
 const fixedMembers = () => entries.filter(inFixed);
 entries.forEach(e => { e.flowKeys = e.flows.length ? e.flows : ['—']; });
 const entryById = Object.fromEntries(entries.map(e => [e.id, e]));
-const counted = entries.filter(e => (DATA.task ? !e.readonly : !(e.kind === 'decision' && e.base === 4)) && e !== guardBlock && e !== fixedBlock);
+const counted = entries.filter(e => !e.readonly && (DATA.task || !(e.kind === 'decision' && e.base === 4)) && e !== guardBlock && e !== fixedBlock);
 const codeHref = ref => { const m = String(ref).match(/^(.+?)(?::(\d+(?:-\d+)?))?$/); return `${REPO}${m[1]}?at=${DATA.head}${m[2] ? '#' + m[2] : ''}`; };
 const vOf = id => verdicts[id]?.v;
 const lastRechoice = id => verdicts[id]?.history?.at(-1);
@@ -1552,6 +1552,7 @@ function paragraphs(e) {
   }
   const weak = e.weakening || sourceOf(e).weakening;
   if (weak) weak.lines.forEach(line => out.push({ label: 'Ослаблено', text: line }));
+  if (weak?.explained) weak.explained.forEach(line => out.push({ label: 'Объяснено', text: line }));
   return out;
 }
 function shortDiff(a, b) {

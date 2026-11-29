@@ -168,11 +168,17 @@ def build_items(claims, assumptions, mutations, step_files, module_dirs=(), draf
         items.append({"id": mutation["id"], "kind": "mutation", "title": None, "text": mutation["claim"], "rank": mutation_rank(mutation),
                       "flows": flows_by_code(code, step_files), "code": code, "mutation": mutation})
     for number, entry in enumerate(weakened, 1):
-        lines = weakening.item_lines(entry)
+        if not weakening.is_open(entry):
+            continue
         code = [] if any(finding["kind"] == "removed-file" for finding in entry["findings"]) else [entry["file"]]
         items.append({"id": f"w{number}", "kind": "weakening", "title": f"Ослаблены тесты: {Path(entry['file']).name}",
                       "text": entry["file"], "rank": WEAKENING_RANK, "flows": flows_by_code(code, step_files), "code": code,
-                      "weakening": {"file": entry["file"], "lines": lines}})
+                      "weakening": {"file": entry["file"], "lines": weakening.item_lines(entry), "explained": weakening.explained_lines(entry)}})
+    block = weakening.explained_block(weakened)
+    if block:
+        items.append({"id": "w-auto", "kind": "weakening", "title": f"Объяснено автоматически: {len(block)}",
+                      "text": "Находки, объяснённые переименованием, переносом, спекой задачи или судьёй", "rank": WEAKENING_RANK,
+                      "flows": [], "code": [], "readonly": True, "weakening": {"file": "", "lines": [], "explained": block}})
     for item in items:
         item["modules"] = modules_by_code(item["code"], module_dirs)
     items.sort(key=lambda item: (item["rank"], item["kind"] != "assumption", item["id"]))

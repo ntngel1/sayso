@@ -389,7 +389,6 @@ def extra_trees(report, repos):
 
 
 CAPABILITY_NAME = re.compile(r"^[\w.-]+$")
-SCENARIO_TEST = re.compile(r"\bS-\d+-R?\d+\b")
 
 
 def check_capability(spec_dir, locate):
@@ -407,7 +406,7 @@ def check_capability(spec_dir, locate):
             report.error(where, "нет ни одного теста")
         for test in tests:
             name = test.get("name") if isinstance(test, dict) else test
-            if not SCENARIO_TEST.search(str(name)):
+            if not approvals.SCENARIO_ID.search(str(name)):
                 continue
             if not isinstance(test, dict) or not test.get("suite"):
                 report.error(where, f"тест без сьюта, адаптеру его не найти: {test}")

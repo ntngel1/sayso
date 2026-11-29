@@ -683,6 +683,33 @@ class WeakeningGroupTests(TaskFixture):
         self.assertEqual(saved["weakening"], str(self.weakening.resolve()))
         self.assertIn("--weakening", rebuild.task_args(saved, self.head))
 
+    def test_explained_findings_leave_cards_to_open_files_and_go_to_one_readonly_block_without_renumbering(self):
+        renamed = {"kind": "removed-test", "name": "A / старое", "key": "k1", "explained": {"by": "renamed", "why": "переименован в «A / новое»"}}
+        rounds.write_json(self.weakening, {"head": self.head, "base": "x", "items": [
+            {"file": "ok_admin/test/controllers/ASpec.scala", "findings": [renamed]},
+            {"file": SPEC_FILE, "findings": [{**renamed, "key": "k2"},
+                                             {"kind": "removed-test", "name": "Возврат / S-1-3 повтор", "key": "k3",
+                                              "judge": {"verdict": "lost", "why": "ассерта нет нигде"}}]}]})
+
+        items = self.build_task("--weakening", str(self.weakening))
+        weak = {item_id: item for item_id, item in items.items() if "weakening" in item}
+
+        self.assertEqual(sorted(weak), ["verify:w-auto", "verify:w2"])
+        self.assertEqual(weak["verify:w2"]["weakening"], {"file": SPEC_FILE,
+            "lines": ["удалён тест «Возврат / S-1-3 повтор» — судья: защита потеряна: ассерта нет нигде"],
+            "explained": ["удалён тест «A / старое» — переименован в «A / новое»"]})
+        block = weak["verify:w-auto"]
+        self.assertEqual((block["title"], block["readonly"], block["queue"], block["phase"], block["queue_flow"]),
+                         ("Объяснено автоматически: 1", True, False, "tests", "weakening"))
+        self.assertEqual(block["weakening"]["explained"], ["ok_admin/test/controllers/ASpec.scala: удалён тест «A / старое» — переименован в «A / новое»"])
+        self.assertIn("Что ослабло: файлов 1 (объяснено автоматически находок: 2)", self.output)
+        self.assertEqual(validate.validate(self.root, self.pack, "HEAD", self.head).errors, [])
+
+    def test_summary_asks_for_the_judge_while_open_findings_have_no_verdict(self):
+        self.build_task("--weakening", str(self.weakening))
+
+        self.assertIn("без вердикта судьи находок 3 — агент sayso:weakening-judge", self.output)
+
 
 class FlowOrderTests(TaskFixture):
 

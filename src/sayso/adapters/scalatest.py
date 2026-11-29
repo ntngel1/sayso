@@ -14,6 +14,8 @@ FAILED_TEST = re.compile(r"^\[info\] - (?:should |must )?(.+?) \*\*\* FAILED \*\
 PASSED_TEST = re.compile(r"^\[info\] - (?!.*(?:\*\*\* FAILED \*\*\*|\(pending\)|!!! IGNORED|!!! CANCELED)).+$", re.M)
 DISCONNECTED = "sbt server disconnected"
 COMPILE_ERROR = re.compile(r"Compilation failed|^\[error\] .+\.scala:\d+:\d+", re.M)
+STRING = re.compile(r'""".*?"""|"(?:[^"\\]|\\.)*"')
+BODY_LIMIT = 60
 
 
 def git(root, *args):
@@ -64,11 +66,27 @@ def disabled_tests(text):
     lines = text.split("\n")
     found = []
     for test in declared_tests(text):
-        first = STRING.sub('""', lines[test["line"] - 1])
-        body = body_from(lines, test["line"])[0] if "{" in first else [lines[test["line"] - 1]]
+        body = test_body(lines, test["line"])
         if test["keyword"] == "ignore" or any(DISABLED_BODY.search(STRING.sub('""', line)) for line in body):
             found.append({"name": full_name(test), "line": test["line"]})
     return found
+
+
+def test_body(lines, start, limit=BODY_LIMIT):
+    """Тело без `{` в строке объявления — одна эта строка."""
+    first = STRING.sub('""', lines[start - 1])
+    return body_from(lines, start, limit)[0] if "{" in first else [lines[start - 1]]
+
+
+def test_bodies(text):
+    """Полные тела тестов по имени, включая выключенные; имя из строки объявления вырезано, чтобы переименование не меняло тело."""
+    lines = text.split("\n")
+    bodies = {}
+    for test in declared_tests(text):
+        body = test_body(lines, test["line"], None)
+        match = TEST_LINE.match(body[0])
+        bodies[full_name(test)] = {"line": test["line"], "lines": [body[0][:match.start(2)] + body[0][match.end(2):], *body[1:]]}
+    return bodies
 
 
 def index(root, base, head=None):
@@ -126,14 +144,10 @@ def killers(log_text):
     return FAILED_TEST.findall(log_text)
 
 
-STRING = re.compile(r'""".*?"""|"(?:[^"\\]|\\.)*"')
-BODY_LIMIT = 60
-
-
-def body_from(lines, start):
-    """Тело до закрывающей скобки уровня строки `"<имя>" in {`; скобки внутри строк не считаются."""
+def body_from(lines, start, limit=BODY_LIMIT):
+    """Тело до закрывающей скобки уровня строки `"<имя>" in {`; скобки внутри строк не считаются; limit None — без обрезки."""
     depth, opened, body = 0, False, []
-    for line in lines[start - 1:start - 1 + BODY_LIMIT]:
+    for line in lines[start - 1:start - 1 + limit if limit else None]:
         body.append(line)
         for char in STRING.sub('""', line):
             if char == "{":

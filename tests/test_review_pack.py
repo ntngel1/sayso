@@ -279,8 +279,20 @@ class PageQueueTests(unittest.TestCase):
         self.assertEqual((items[1]["flows"], items[1]["weakening"]["lines"]), (["f7"], ["выключен тест «W / S-1», строка 4"]))
         self.assertEqual((items[2]["code"], items[2]["weakening"]["lines"]), ([], ["файл удалён"]))
 
+    def test_fully_explained_files_become_one_readonly_item_and_cards_keep_their_numbers(self):
+        explained = {"kind": "removed-test", "name": "W / a", "explained": {"by": "moved", "why": "перенесён в b"}}
+        weakened = [{"file": "daemon/worker/test/ASpec.scala", "findings": [explained]},
+                    {"file": "daemon/worker/test/WSpec.scala", "findings": [{"kind": "disabled", "name": "W / S-1", "line": 4}, explained]}]
+
+        items = page.build_items([], [], [], {}, MODULE_DIRS, weakened=weakened)
+
+        self.assertEqual([(item["id"], item.get("readonly", False)) for item in items], [("w-auto", True), ("w2", False)])
+        self.assertEqual((items[0]["title"], items[0]["weakening"]["explained"]),
+                         ("Объяснено автоматически: 1", ["daemon/worker/test/ASpec.scala: удалён тест «W / a» — перенесён в b"]))
+        self.assertEqual(items[1]["weakening"]["explained"], ["удалён тест «W / a» — перенесён в b"])
+
     @unittest.skipUnless(shutil.which("node"), "нужен node")
-    def test_cards_show_mutation_class_under_status_and_weakening_findings(self):
+    def test_cards_show_mutation_class_under_status_and_open_and_explained_weakening_findings(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         constants = template[template.index("const MCLASS"):template.index("const SOURCE")]
         source = template[template.index("function paragraphs(e)"):template.index("const paragraphHtml")]
@@ -290,7 +302,7 @@ const EVIDENCE = {{}}, STATUS = {{}}, SOURCE = {{}};
 {source}
 const mutation = {{ kind: "mutation", mutation: {{ status: "survived", class: "equivalent", why: "тот же ответ", old: "a", new: "b" }} }};
 const verify = {{ kind: "claim", claim: {{ evidence: {{ level: "none" }}, triage: {{ class: "real" }} }} }};
-const weak = {{ kind: "weakening", weakening: {{ lines: ["файл удалён", "удалён тест «S-1»"] }} }};
+const weak = {{ kind: "weakening", weakening: {{ lines: ["файл удалён", "удалён тест «S-1»"], explained: ["удалён тест «S-2» — переименован"] }} }};
 const pin = pinParagraphs({{ tests: [], reds: [{{ how: "assert" }}], commits: [], mutations: [{{ old: "a", new: "b", status: "survived", class: "runner" }}] }}, "high");
 console.log(JSON.stringify([...[mutation, verify, weak].map(e => paragraphs(e)), pin].map(list => list.map(p => [p.label, p.text, !!p.alarm]))));"""
 
@@ -299,7 +311,8 @@ console.log(JSON.stringify([...[mutation, verify, weak].map(e => paragraphs(e)),
         self.assertEqual(mutation, [["Мутация выжила", "Ни один тест не упал: правило есть, теста на него нет.", False],
                                     ["Класс", "эквивалентная: тот же ответ", False]])
         self.assertIn(["Класс", "тест не защищает", True], verify)
-        self.assertEqual(weak, [["Ослаблено", "файл удалён", False], ["Ослаблено", "удалён тест «S-1»", False]])
+        self.assertEqual(weak, [["Ослаблено", "файл удалён", False], ["Ослаблено", "удалён тест «S-1»", False],
+                                ["Объяснено", "удалён тест «S-2» — переименован", False]])
         self.assertEqual(pin[-2:], [["Мутация", "a  →  b · выжила", False], ["Класс", "сбой прогона", False]])
 
 

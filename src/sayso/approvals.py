@@ -21,6 +21,7 @@ SCOPE_PREFIX = "scope:"
 PRODUCT_FILE = "product-questions.yaml"
 PRODUCT_PACK = "product.json"
 TASK_FILE = "task.json"
+SCENARIO_ID = re.compile(r"\bS-\d+-R?\d+\b")
 
 
 def flat(value):
