@@ -319,6 +319,7 @@ details.pin-more[open] summary { margin-bottom: 8px; }
 .g-sum { font-size: 15px; line-height: 1.45; }
 .g-title { font-size: 12.5px; color: var(--muted); }
 .answer-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.answer-actions .act-open { text-align: left; text-decoration: underline; padding: 4px 0; flex-basis: 100%; }
 .answer-actions .c-opt { border: 1px solid var(--line); }
 .decided h2 { font-size: 16px; margin: 6px 0 8px; }
 .decided ul, .related ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
@@ -1651,11 +1652,11 @@ const amendable = index => {
   const entry = scopeEntries().find(x => x.index === Number(index));
   return !entry || (scopeOf(entry).canSend && scopeOpen !== entry.index);
 };
-const shownActions = answer => (answer.actions || []).filter(a => a.kind !== 'amend' || amendable(a.index));
-const actionsHtml = (answer, source = '') => shownActions(answer).length ? `<div class="answer-actions">${shownActions(answer).map(a => a.kind === 'choose'
+const shownActions = (answer, source) => (answer.actions || []).filter(a => a.kind === 'amend' ? amendable(a.index) : a.kind === 'choose' || a.id !== source);
+const actionsHtml = (answer, source = '') => shownActions(answer, source).length ? `<div class="answer-actions">${shownActions(answer, source).map(a => a.kind === 'choose'
   ? `<button type="button" class="c-opt" data-act-choose="${esc(a.id)}" data-act-choice="${esc(a.choice)}" data-act-source="${esc(source)}">${esc(a.label || `Выбрать в ${a.id} вариант ${a.choice}`)}</button>`
   : a.kind === 'amend' ? `<button type="button" class="c-opt" data-act-amend="${esc(a.index)}">${esc(a.label || `Снять из рамок пункт ${a.index}`)}</button>`
-  : `<button type="button" class="c-opt" data-ref="${esc(a.id)}">${esc((a.label || `Открыть ${a.id}`) + forkMark(a.id))}</button>`).join('')}</div>` : '';
+  : `<button type="button" class="linkish act-open" data-ref="${esc(a.id)}">${esc((a.label ? `Перейти: ${a.label}` : `Открыть ${a.id}`) + forkMark(a.id))} →</button>`).join('')}</div>` : '';
 function forkMark(id) {
   if (!entryById[id]?.decision) return '';
   const chosen = ownerChoice(id);

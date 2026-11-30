@@ -976,13 +976,15 @@ const entryById = {{ "D-1-1": fork("a: Красное", "Красное при �
 {cut("const chosenOption", "const stateOf")}
 {cut("const optionTitle", "function choiceStatus")}
 {cut("const shownActions", "function chooseFor")}
-console.log(actionsHtml({{ actions: [{{ kind: "open", id: "D-1-1", label: "Красное при праве обхода" }}, {{ kind: "open", id: "D-1-2" }}, {{ kind: "open", id: "S-1-1" }}] }}));"""
+console.log(actionsHtml({{ actions: [{{ kind: "open", id: "D-1-1", label: "Красное при праве обхода" }}, {{ kind: "open", id: "D-1-2" }}, {{ kind: "open", id: "S-1-1" }}, {{ kind: "open", id: "S-1-9" }}] }}, "S-1-9"));"""
 
         html = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
 
-        self.assertIn(">Красное при праве обхода · выбрано: a «Красное при праве обхода»</button>", html)
-        self.assertIn(">Открыть D-1-2 · ждёт выбора</button>", html)
-        self.assertIn(">Открыть S-1-1</button>", html)
+        self.assertIn(">Перейти: Красное при праве обхода · выбрано: a «Красное при праве обхода» →</button>", html)
+        self.assertIn(">Открыть D-1-2 · ждёт выбора →</button>", html)
+        self.assertIn(">Открыть S-1-1 →</button>", html)
+        self.assertNotIn("c-opt", html)
+        self.assertNotIn("S-1-9", html)
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
     def test_closed_question_keeps_an_editable_note_and_can_be_reopened(self):
@@ -1114,7 +1116,7 @@ console.log(JSON.stringify([answerText("Выбери c в D-6169-56, сцена�
         self.assertIn('data-ref="S-6169-125"', text)
         self.assertNotIn('data-ref="S-6169-999"', text)
         self.assertIn('data-act-choose="D-6169-56" data-act-choice="c" data-act-source="">Выбрать в D-56 вариант c</button>', actions)
-        self.assertIn('data-ref="S-6169-125">Открыть S-6169-125</button>', actions)
+        self.assertIn('data-ref="S-6169-125">Открыть S-6169-125 →</button>', actions)
 
 
 class DecidedSummaryTests(TaskFixture):
