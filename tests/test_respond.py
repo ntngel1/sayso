@@ -268,6 +268,33 @@ class RespondTest(unittest.TestCase):
         self.assertEqual((done, job["process"].returncode, job["error"]), (True, -9, None))
         self.assertFalse((self.inputs / serve.RESPOND_FAILURE).exists())
 
+    def test_claude_that_lingers_after_its_result_with_a_written_response_is_stopped_and_not_failed(self):
+        number = self.ask()
+        claude = FakeClaude(steps=5, stream=[event("result", subtype="success", result="ответил", is_error=False)])
+        job = self.step(claude)
+        rounds.write_json(respond.response_path(self.inputs, number), {"round": number, "items": []})
+
+        with mock.patch.object(respond.os, "killpg", claude.killpg), contextlib.redirect_stdout(io.StringIO()):
+            early = respond.finished(job, self.options)
+            job["ended"] -= respond.LINGER
+            done = respond.finished(job, self.options)
+
+        self.assertEqual((early, done, job["process"].returncode, job["error"]), (False, True, -9, None))
+        self.assertIn("claude не завершился", (self.inputs / "respond.log").read_text())
+
+    def test_silent_claude_with_a_written_response_is_stopped_and_one_without_a_response_is_not(self):
+        number = self.ask()
+        claude = FakeClaude(steps=9)
+        job = self.step(claude)
+        job["heard"] = respond.time.monotonic() - respond.SILENCE
+
+        with mock.patch.object(respond.os, "killpg", claude.killpg), contextlib.redirect_stdout(io.StringIO()):
+            waiting = respond.finished(job, self.options)
+            rounds.write_json(respond.response_path(self.inputs, number), {"round": number, "items": []})
+            done = respond.finished(job, self.options)
+
+        self.assertEqual((waiting, done, job["error"]), (False, True, None))
+
     def test_round_past_timeout_is_killed_and_failed(self):
         number = self.ask()
         self.options.timeout = 0

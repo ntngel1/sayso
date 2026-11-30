@@ -29,6 +29,8 @@ ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 RULE = re.compile(r"[^\s,()]+(?:\([^)]*\))?")
 RELOADED = ("allowed_tools", "timeout", "implement_timeout")
 DEFAULTS = {"permission_mode": "acceptEdits", "allowed_tools": "", "plugin_dir": "", "timeout": 3600, "implement_timeout": 10800}
+# claude -p иногда не выходит после последнего сообщения и держит очередь раундов до предела
+LINGER, SILENCE = 60, 1200
 
 
 def now_text():
@@ -163,6 +165,8 @@ def read_output(job, start=0):
 def follow(job):
     """Дочитывает целые строки, дописанные claude с прошлой проверки, и обновляет respond-progress.json."""
     data = read_output(job, job["read"])
+    if data:
+        job["heard"] = time.monotonic()
     end = data.rfind(b"\n") + 1
     job["read"] += end
     actions = []
@@ -319,19 +323,31 @@ def fail(job, error):
     print(f"{job['name']}: раунд {number}: ошибка — {error}", flush=True)
 
 
+def lingering(job):
+    """Ход закончен, а claude не вышел: ответ записан и итог хода пришёл LINGER секунд назад или claude молчит SILENCE секунд."""
+    if not response_path(job["inputs"], job["number"]).exists():
+        return False
+    now = time.monotonic()
+    if job["result"]:
+        job.setdefault("ended", now)
+    return now - job.get("ended", now) >= LINGER or now - job.get("heard", job["started"]) >= SILENCE
+
+
 def finished(job, options):
     """Проверяет идущий раунд, не дожидаясь его: True, когда claude завершился или вышло время, и итог уже записан."""
     process, inputs, number = job["process"], job["inputs"], job["number"]
     code = process.poll()
     follow(job)
-    if code is None and time.monotonic() - job["started"] < job["timeout"]:
+    stuck = code is None and lingering(job)
+    if code is None and not stuck and time.monotonic() - job["started"] < job["timeout"]:
         return False
     error = None
     if code is None:
         kill_group(process)
         # ответ уже записан, claude оборвали на завершающих шагах: раунд отвечен, а не упал
         if response_path(inputs, number).exists():
-            write_log(inputs, number, f"остановлен по пределу {job['timeout']} с, ответ уже записан")
+            write_log(inputs, number, "остановлен: ответ записан, а claude не завершился" if stuck
+                      else f"остановлен по пределу {job['timeout']} с, ответ уже записан")
         else:
             error = f"нет ответа за {job['timeout']} с"
     else:
