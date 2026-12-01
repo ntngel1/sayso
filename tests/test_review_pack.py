@@ -759,9 +759,10 @@ class ServeTests(unittest.TestCase):
         for by in ("a", "b", "c"):
             with contextlib.redirect_stdout(io.StringIO()) as out:
                 code = rounds.main(["pending", "--inputs", str(self.inputs), "--by", by])
-            taken.append((code, Path(out.getvalue().strip().splitlines()[-1]).name if code == 0 else None))
+            taken.append((code, out.getvalue().splitlines()[0] if code == 0 else None))
 
-        self.assertEqual(taken, [(0, "1-request.json"), (0, "2-request.json"), (1, None)])
+        self.assertEqual(taken, [(0, f"Раунд 1 · вопрос с карточки: {self.inputs / 'rounds' / '1-request.json'}"),
+                                 (0, f"Раунд 2 · вопрос с карточки: {self.inputs / 'rounds' / '2-request.json'}"), (1, None)])
 
     def test_page_data_is_served_with_etag_and_unchanged_data_is_not_sent_again(self):
         self.assertEqual(self.call("GET", "/p/pr1/data.json")[0], 404)
@@ -800,7 +801,7 @@ class ServeTests(unittest.TestCase):
         response = json.loads((self.inputs / "rounds" / "1-response.json").read_text())
         self.assertEqual((json.loads(first[1]), response["status"], response["note"]), ({"round": 1}, "fixed", "только подтверждения"))
         self.assertTrue((self.inputs / "rounds" / "1-request.json").exists())
-        self.assertEqual((json.loads(noted[1]), pending, Path(out.getvalue().strip()).name), ({"round": 2}, 0, "2-request.json"))
+        self.assertEqual((json.loads(noted[1]), pending, out.getvalue().splitlines()[0].split(": ")[0]), ({"round": 2}, 0, "Раунд 2 · пачка замечаний"))
         self.assertFalse((self.inputs / "rounds" / "2-response.json").exists())
         self.assertFalse(serve.only_confirmations(self.inputs, {"items": [], "confirmed": [{"id": "D-1", "choice": "opt1"}]}))
         self.assertFalse(serve.only_confirmations(self.inputs, {"items": [], "confirmed": [{"id": "D-1", "choice": "opt0", "rewrites": ["c1"]}]}))

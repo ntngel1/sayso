@@ -630,7 +630,8 @@ class ServeRespondTest(unittest.TestCase):
         summary = serve.pack_summary("pack", self.inputs, True)["respond"]
 
         self.assertEqual(summary, {"running": True, "off": False, "session": "01234567", "failed": {"round": 3, "error": "x"},
-                                   "claim": None, "progress": None, "last": None, "elsewhere": None, "denied": []})
+                                   "claim": None, "progress": None, "last": None, "elsewhere": None, "denied": [],
+                                   "listener": None, "taken": None, "inputs": str(self.inputs)})
 
     def test_summary_names_other_pack_the_responder_is_busy_with(self):
         other = self.root / "other"

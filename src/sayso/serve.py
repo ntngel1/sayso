@@ -95,6 +95,15 @@ def responder_claim(inputs):
                  for item in rounds.open_rounds(inputs) if (item["claim"] or {}).get("by") == respond.RESPONDER), None)
 
 
+def session_claim(inputs, now=None):
+    """Раунд, который взяла сессия агента (`sayso rounds pending`), а не ответчик; истёкший захват не в счёт."""
+    now = time.time() if now is None else now
+    return next(({"round": item["round"], "kind": item["request"].get("kind") or "batch", "since": item["claim"].get("claimed_at"),
+                  "by": item["claim"].get("by")}
+                 for item in rounds.open_rounds(inputs) if item["claim"] and item["claim"].get("by") != respond.RESPONDER
+                 and now - item["claim"].get("ts", now) < rounds.CLAIM_TTL_SECONDS), None)
+
+
 def busy_elsewhere(packs, own):
     """Ответчик на машине один: раунд этого пакета ждёт, пока он разбирает раунд другого."""
     own = Path(own).resolve()
@@ -116,7 +125,8 @@ def responder_summary(inputs, responding, packs=None):
             "failed": {"round": failure.get("round"), "error": failure.get("error")} if failure else None,
             "claim": claim, "progress": claim_progress(inputs, claim), "last": last_log_line(inputs),
             "elsewhere": busy_elsewhere(packs, inputs) if responding and packs and not claim else None,
-            "denied": [{key: entry.get(key) for key in ("rule", "command", "round")} for entry in respond.read_denied(inputs)]}
+            "denied": [{key: entry.get(key) for key in ("rule", "command", "round")} for entry in respond.read_denied(inputs)],
+            "listener": rounds.listener(inputs), "taken": session_claim(inputs), "inputs": str(inputs)}
 
 
 def claim_progress(inputs, claim):

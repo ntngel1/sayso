@@ -86,7 +86,27 @@ def unproven(pack, state):
             f"`sayso mutations`) или судью и пересобери пакет с `--mutations` и `--judge`: без этого владелец не подпишет тесты в чате"]
 
 
-def check(pack, facts, errors=()):
+def unanswered(pack, state):
+    """Раунд без ответа и без захвата, а его никто не ждёт: ни сессия в `rounds pending`, ни ответчик — владелец ждёт зря."""
+    waiting = state.get("unclaimed_rounds") or []
+    if not waiting or state.get("listening") or state.get("responder"):
+        return []
+    return [f"{pack}: пачка {waiting[0]} ждёт ответа: разбери её или запусти ожидание в фоне "
+            f"`sayso rounds pending --inputs {pack} --by <ветка> --wait 86400`"]
+
+
+def deaf(pack, facts, session):
+    """Пакет этой сессии уже ходил через страницу, у владельца остался долг, а подписи со страницы никто не ждёт."""
+    state = facts["pack"]
+    if not session or state.get("session") != session or not state.get("rounds") or state.get("open_rounds"):
+        return []
+    if state.get("listening") or state.get("responder") or not facts["gate"]["total"]:
+        return []
+    return [f"{pack}: страницу никто не слушает — подписи владельца до тебя не дойдут: запусти ожидание в фоне "
+            f"`sayso rounds pending --inputs {pack} --by <ветка> --wait 86400`"]
+
+
+def check(pack, facts, errors=(), session=""):
     found = []
     if errors:
         first = "; ".join(f"{error.get('where')}: {error.get('message')}" for error in errors[:MAX_DRAFT_ERRORS])
@@ -102,7 +122,7 @@ def check(pack, facts, errors=()):
     answer = state.get("last_answer") or {}
     if answer.get("problems"):
         found.append(f"{pack}: ответ на раунд {answer['round']} не проходит `sayso rounds check`: {'; '.join(answer['problems'][:MAX_DRAFT_ERRORS])}")
-    found += unproven(pack, state)
+    found += unproven(pack, state) + unanswered(pack, state) + deaf(pack, facts, session)
     debt = f"{pack}: долг: {facts['gate']['total']} ({facts['gate']['verdict']}) — ждёт владельца, хук его не блокирует"
     return found + [debt] if found else []
 
@@ -122,7 +142,7 @@ def main():
     try:
         for done, pack in enumerate(packs):
             facts = task_status(pack, cwd)
-            found += check(pack, facts, draft_errors(facts, cwd)) if facts else []
+            found += check(pack, facts, draft_errors(facts, cwd), event.get("session_id") or "") if facts else []
     except OutOfTime:
         print(f"sayso stop-хук: не успел проверить {len(packs) - done} пакетов", file=sys.stderr)
     except (HookError, OSError, ValueError, KeyError) as error:

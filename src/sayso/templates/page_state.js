@@ -131,31 +131,48 @@ function wordDiff(a, b) {
 }
 
 const ROUND_WORDS = { batch: 'пачку', question: 'вопрос', amendment: 'поправку' };
+const sinceText = (since, nowIso) => {
+  const minutes = Math.floor((Date.parse(nowIso) - Date.parse(since)) / 60000);
+  return minutes >= 1 ? `${minutes} мин` : 'только что';
+};
+const chatPhrase = inputs => `Пришла пачка по пакету ${inputs || ''} — разбери по скиллу review-pack`;
 function responderState(respond, rounds, nowIso) {
   if (!respond) return null;
-  const { claim, failed } = respond;
+  const { claim, failed, taken, listener } = respond;
+  const kindOf = c => (rounds || []).find(r => r.round === c.round)?.request?.kind || c.kind || 'batch';
   if (respond.running && claim) {
-    const kind = (rounds || []).find(r => r.round === claim.round)?.request?.kind || claim.kind || 'batch';
-    const minutes = Math.floor((Date.parse(nowIso) - Date.parse(claim.since)) / 60000);
+    const kind = kindOf(claim);
     const { steps = 0, last = null, recent = [] } = respond.progress || {};
     const detail = last && last.length > 60 ? `${last.slice(0, 59)}…` : last;
     const what = kind === 'implement' ? `Ответчик работает · раунд ${claim.round}` : `Ответчик разбирает ${ROUND_WORDS[kind] || 'раунд'} ${claim.round}`;
     return { state: 'busy', round: claim.round, cls: 'c-wait busy', title: recent.length ? recent.join('\n') : respond.last || '',
       detail, recent, steps,
-      text: `${what} · ${minutes >= 1 ? `${minutes} мин` : 'только что'}${detail ? ` · ${detail}` : ''}` };
+      text: `${what} · ${sinceText(claim.since, nowIso)}${detail ? ` · ${detail}` : ''}` };
   }
-  if (failed) return { state: 'failed', round: failed.round, cls: 'send-error', text: `Ответчик упал на раунде ${failed.round}: ${failed.error || ''}`,
+  if (taken) {
+    const kind = kindOf(taken);
+    const what = kind === 'implement' ? `Агент в сессии работает · раунд ${taken.round}` : `Агент в сессии разбирает ${ROUND_WORDS[kind] || 'раунд'} ${taken.round}`;
+    return { state: 'session', round: taken.round, cls: 'c-wait busy', title: `взял ${taken.by || 'сессия'}`, detail: null, recent: [], steps: 0,
+      text: `${what} · ${sinceText(taken.since, nowIso)}` };
+  }
+  if (listener) return { state: 'waiting', cls: 'c-wait', text: 'Сессия агента ждёт твоих подписей',
+    title: `ждёт ${listener.by || 'сессия'} с ${String(listener.since || '').slice(0, 16).replace('T', ' ')}` };
+  if (respond.running && failed) return { state: 'failed', round: failed.round, cls: 'send-error', text: `Ответчик упал на раунде ${failed.round}: ${failed.error || ''}`,
     title: 'нажми «повторить» — ответчик возьмёт раунд снова' };
-  if (respond.off) return { state: 'off', cls: 'c-wait', text: 'Ответчик выключен для этого пакета', title: 'pack.yaml respond: false' };
+  if (respond.running && respond.off) return { state: 'off', cls: 'c-wait', text: 'Ответчик выключен для этого пакета', title: 'pack.yaml respond: false' };
   if (respond.running && respond.elsewhere) {
     const { pack, round, since } = respond.elsewhere;
-    const minutes = Math.floor((Date.parse(nowIso) - Date.parse(since)) / 60000);
     return { state: 'queued', cls: 'c-wait', title: 'ответчик на машине один: раунды этого пакета он возьмёт следующими',
-      text: `Ответчик занят: ${pack}, раунд ${round} · ${minutes >= 1 ? `${minutes} мин` : 'только что'}` };
+      text: `Ответчик занят: ${pack}, раунд ${round} · ${sinceText(since, nowIso)}` };
   }
-  if (!respond.running) return { state: 'none', cls: 'send-error', text: 'Ответчика нет', title: 'запусти sayso serve --watch --respond или sayso respond' };
+  if (!respond.running) return { state: 'none', cls: 'c-wait idle', phrase: chatPhrase(respond.inputs),
+    text: 'Агент не слушает: открой сессию Claude Code в репозитории и скажи «продолжай»',
+    title: 'запасной вариант — фоновый ответчик: sayso serve --watch --respond' };
   return { state: 'listening', cls: 'c-wait', text: `Ответчик слушает${respond.session ? ` · сессия ${respond.session}` : ''}`, title: respond.last || '' };
 }
+
+// с живой сессией общий вопрос по задаче — это чат; лента нужна фоновому ответчику и уже начатым разговорам
+const taskScreenShown = (respond, history) => history > 0 || !!respond?.running;
 
 function deniedChips(denied) {
   return (denied || []).map(({ rule, command, round }) => {
@@ -231,4 +248,4 @@ function taskFollowup(keys, verdicts, rounds) {
   return key ? { key, round: verdicts[key].sent } : null;
 }
 
-if (typeof module !== 'undefined') module.exports = { chatAdopted, taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, deniedChips, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason };
+if (typeof module !== 'undefined') module.exports = { chatAdopted, taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, taskScreenShown, deniedChips, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason };

@@ -87,7 +87,7 @@ const status = p => p.answers ? ['answers', `Ответов ждут тебя: $
 const when = p => p.answers && p.answered ? `ответ ${ago(p.answered)}`
   : p.round?.created ? `отправлено ${ago(Date.parse(p.round.created) / 1000)}`
   : p.answered ? `последний ответ ${ago(p.answered)}` : '';
-const responder = r => !r ? '' : r.off ? 'ответчик выключен: respond: false в pack.yaml'
+const responder = r => !r ? '' : r.taken ? `агент в сессии разбирает раунд ${r.taken.round}` : r.listener ? 'сессия агента ждёт' : r.off ? 'ответчик выключен: respond: false в pack.yaml'
   : r.failed ? `ответчик упал на раунде ${r.failed.round}` : [r.running ? 'ответчик включён' : '', r.session ? `сессия ${r.session}` : ''].filter(Boolean).join(' · ');
 const rank = p => p.answers ? 0 : p.draft ? 1 : p.round ? 2 : 3;
 

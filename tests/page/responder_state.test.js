@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { responderState } = require(path.join(__dirname, '../../src/sayso/templates/page_state.js'));
+const { responderState, taskScreenShown } = require(path.join(__dirname, '../../src/sayso/templates/page_state.js'));
 
 const NOW = '2026-11-10T12:10:30Z';
 const respond = fields => ({ running: true, off: false, session: 'ab76df48', failed: null, claim: null, last: 'раунд 4: продолжаю сессию', ...fields });
@@ -32,8 +32,22 @@ const cases = [
     { state: 'queued', cls: 'c-wait', text: 'Ответчик занят: KO-5929-spec, раунд 14 · 28 мин' }],
   ['own claimed round wins over another pack', respond({ claim: { round: 4, since: '2026-11-10T12:07:00Z' }, elsewhere: { pack: 'other', round: 1, since: '2026-11-10T12:00:00Z' } }),
     { state: 'busy', round: 4 }],
-  ['without a live lock there is no responder', respond({ running: false, claim: { round: 4, since: '2026-11-10T12:07:00Z' } }),
-    { state: 'none', cls: 'send-error', text: 'Ответчика нет', title: 'запусти sayso serve --watch --respond или sayso respond' }],
+  ['nobody listens without a live lock or a waiting session and the chat phrase names the pack',
+    respond({ running: false, claim: { round: 4, since: '2026-11-10T12:07:00Z' }, inputs: '/repo/local/sayso/KO-1' }),
+    { state: 'none', cls: 'c-wait idle', text: 'Агент не слушает: открой сессию Claude Code в репозитории и скажи «продолжай»',
+      title: 'запасной вариант — фоновый ответчик: sayso serve --watch --respond',
+      phrase: 'Пришла пачка по пакету /repo/local/sayso/KO-1 — разбери по скиллу review-pack' }],
+  ['old failure without a running responder is not shown', respond({ running: false, failed: { round: 3, error: 'x' } }), { state: 'none' }],
+  ['waiting session without a taken round is a calm status', respond({ running: false, listener: { by: 'KO-1', since: '2026-11-10T11:00:00+00:00' } }),
+    { state: 'waiting', cls: 'c-wait', text: 'Сессия агента ждёт твоих подписей', title: 'ждёт KO-1 с 2026-11-10 11:00' }],
+  ['waiting session wins over a running responder that skips its pack', respond({ listener: { by: 'KO-1', since: '2026-11-10T11:00:00Z' } }),
+    { state: 'waiting' }],
+  ['round taken by the session names its kind and minutes without steps', respond({ running: false, taken: { round: 5, kind: 'batch', by: 'KO-1', since: '2026-11-10T12:06:00Z' } }),
+    { state: 'session', round: 5, cls: 'c-wait busy', text: 'Агент в сессии разбирает пачку 5 · 4 мин', recent: [], steps: 0 }],
+  ['question taken by the session takes its kind from the page rounds', respond({ running: false, taken: { round: 4, kind: 'batch', since: '2026-11-10T12:10:10Z' } }),
+    { text: 'Агент в сессии разбирает вопрос 4 · только что' }],
+  ['implement round taken by the session says it is working', respond({ running: false, taken: { round: 7, kind: 'implement', since: '2026-11-10T12:00:00Z' } }),
+    { state: 'session', text: 'Агент в сессии работает · раунд 7 · 10 мин' }],
   ['failure wins over listening', respond({ failed: { round: 3, error: 'claude завершился с кодом 1' } }),
     { state: 'failed', round: 3, cls: 'send-error', text: 'Ответчик упал на раунде 3: claude завершился с кодом 1' }],
   ['failure points to the retry button', respond({ failed: { round: 3, error: 'нет ответа' } }),
@@ -49,4 +63,11 @@ for (const [name, given, expected] of cases) {
 
 test('page without responder data shows nothing', () => {
   assert.equal(responderState(null, rounds, NOW), null);
+});
+
+test('task questions screen is hidden only without responder, session and history', () => {
+  assert.deepEqual([
+    taskScreenShown({ running: false }, 0), taskScreenShown(null, 0), taskScreenShown({ running: true }, 0),
+    taskScreenShown({ running: false }, 2), taskScreenShown({ running: false, listener: { by: 'KO-1' } }, 0),
+    taskScreenShown({ running: false, taken: { round: 1 } }, 0)], [false, false, true, true, false, false]);
 });

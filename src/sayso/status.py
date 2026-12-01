@@ -3,10 +3,11 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import yaml
 
-from sayso import approvals, chat, effective, files, gate, pins, rebuild, rounds, serve, task_pack, validate, weakening
+from sayso import approvals, chat, effective, files, gate, pins, rebuild, respond, rounds, serve, task_pack, validate, weakening
 
 MAX_IDS = 8
 
@@ -68,16 +69,28 @@ def last_answer(pack):
         return {"round": number, "problems": [f"ответ не читается: {error}"]}
 
 
+def unclaimed(pack, now=None):
+    now = time.time() if now is None else now
+    return [item["round"] for item in rounds.open_rounds(pack)
+            if not item["claim"] or now - item["claim"].get("ts", now) >= rounds.CLAIM_TTL_SECONDS]
+
+
+def responder_on(pack):
+    """Ответчик возьмёт раунды пакета: жив процесс из respond.lock рядом со списком проверок, пакет не выключен для него."""
+    return bool(respond.lock_holder(serve.DEFAULT_REGISTRY)) and respond.enabled(pack)
+
+
 def pack_facts(pack, saved, abandoned=False):
     """У брошенного изменения «отстал» и устаревшие пункты не считаются: Stop-хук не должен требовать пересборки."""
     meta = rounds.read_complete_json(pack / "pack.json") or {}
     head = meta.get("head") or ""
     repo = saved.get("repo") or ""
     worktree_head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-    facts = {"path": str(pack), "repo": repo, "head": head, "worktree_head": worktree_head,
+    facts = {"path": str(pack), "repo": repo, "head": head, "worktree_head": worktree_head, "session": saved.get("session") or "",
              "behind": not abandoned and bool(head) and not worktree_head.startswith(head),
              "stale_items": [item["id"] for item in validate.stale_items(repo, pack, head)] if head and not abandoned else [],
              "open_rounds": [item["round"] for item in rounds.open_rounds(pack)], "rounds": len(rounds.load_rounds(pack)),
+             "unclaimed_rounds": unclaimed(pack), "listening": bool(rounds.listener(pack)), "responder": responder_on(pack),
              "unproven": rounds.unproven_tests(pack), "last_answer": last_answer(pack),
              "unread_answers": serve.pack_summary(pack.name, pack)["answers"], "chat": chat.facts(pack)}
     if saved.get("mutations"):
@@ -272,6 +285,8 @@ def report(facts):
             lines.append(f"Ответ на раунд {pack['last_answer']['round']} с ошибками: {'; '.join(pack['last_answer']['problems'])}")
         if pack["open_rounds"]:
             lines.append(f"Пачки без ответа: {', '.join(map(str, pack['open_rounds']))}")
+        if pack["listening"]:
+            lines.append("Раунды ждёт сессия агента: sayso rounds pending --wait")
         if pack["unread_answers"]:
             lines.append(f"Ответов, не открытых владельцем: {pack['unread_answers']}")
         lines.append(chat_line(pack["chat"]))

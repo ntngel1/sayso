@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sys
 import threading
 import time
@@ -15,6 +16,12 @@ REQUEST = re.compile(r"^(\d+)-request\.json$")
 OWN_ROUNDS = {"question", "amendment", "implement"}
 IMPLEMENT = "implement"
 SCOPE_FILE = "scope.json"
+LISTENING = "listening.json"
+LISTEN_BEAT = 3
+# сессия может подвиснуть на секунды под нагрузкой: порог с запасом к периоду обновления
+LISTEN_FRESH = 30
+WAIT_HINT = 86400
+KIND_WORDS = {"question": "вопрос с карточки", "amendment": "поправка рамок", IMPLEMENT: "работа по подписанному"}
 
 
 def rounds_dir(inputs):
@@ -124,6 +131,78 @@ def claim_round(inputs, number, by, now=None):
 
 def release_round(inputs, number):
     (rounds_dir(inputs) / f"{number}-claim.json").unlink(missing_ok=True)
+
+
+def take_round(inputs, by, skip=None):
+    """Первый открытый раунд без живого захвата, кроме `skip`: так раунды берут и ответчик, и сессия в `pending`."""
+    return next((item for item in open_rounds(inputs) if item["round"] != skip and claim_round(inputs, item["round"], by)), None)
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def listen(inputs, by, started, now=None):
+    now = time.time() if now is None else now
+    write_json(Path(inputs) / LISTENING, {"by": by, "pid": os.getpid(), "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
+                                          "since": started, "at": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"), "ts": now})
+
+
+def unlisten(inputs):
+    path = Path(inputs) / LISTENING
+    if (read_complete_json(path) or {}).get("pid") == os.getpid():
+        path.unlink(missing_ok=True)
+
+
+def listener(inputs, now=None):
+    """Сессия, которая сейчас ждёт раунды пакета в `pending --wait`; устаревший признак или мёртвый pid — никто не ждёт."""
+    now = time.time() if now is None else now
+    found = read_complete_json(Path(inputs) / LISTENING)
+    if not isinstance(found, dict) or now - found.get("ts", 0) > LISTEN_FRESH or not found.get("pid") or not pid_alive(found["pid"]):
+        return None
+    return {key: found.get(key) for key in ("by", "session", "since", "at")}
+
+
+def round_text(inputs, item):
+    number, kind = item["round"], item["request"].get("kind")
+    section = "Работа по подписанному" if kind == IMPLEMENT else "Работа по пачкам"
+    return (f"Раунд {number} · {KIND_WORDS.get(kind, 'пачка замечаний')}: {rounds_dir(inputs) / f'{number}-request.json'}\n"
+            f"Разбери по скиллу review-pack (раздел «{section}»), ответь rounds/{number}-response.json, проверь "
+            f"`sayso rounds check --inputs {inputs} --round {number}` и снова запусти ожидание.")
+
+
+def wait_round(inputs, by, wait):
+    """Ждёт и захватывает открытый раунд; пока ждёт, держит `listening.json`: ответчик пакет не трогает, страница видит сессию."""
+    deadline, started, reported = time.monotonic() + wait, datetime.now(timezone.utc).isoformat(timespec="seconds"), None
+    stop = lambda *_: sys.exit(1)
+    previous = signal.signal(signal.SIGTERM, stop) if threading.current_thread() is threading.main_thread() else None
+    try:
+        while True:
+            taken = take_round(inputs, by)
+            if taken:
+                print(round_text(inputs, taken))
+                return 0
+            waiting = open_rounds(inputs)
+            found = waiting[0] if waiting else None
+            if found and reported != found["round"]:
+                claim = found["claim"] or {}
+                print(f"Раунд {found['round']} уже разбирает {claim.get('by', 'другая сессия')} с {claim.get('claimed_at', '?')}; "
+                      f"если та сессия не работает — sayso rounds release --round {found['round']}", flush=True)
+                reported = found["round"]
+            if time.monotonic() >= deadline:
+                return 1
+            listen(inputs, by, started)
+            time.sleep(LISTEN_BEAT)
+    finally:
+        unlisten(inputs)
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
 
 
 PACK_ITEMS = ("claims.json", "decisions.json", "assumptions.json")
@@ -282,9 +361,9 @@ def draft_problems(inputs):
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Пачки замечаний review-pack: ожидание и проверка ответа")
     commands = parser.add_subparsers(dest="command", required=True)
-    pending = commands.add_parser("pending", help="напечатать пачку без ответа; код 1, если её нет")
+    pending = commands.add_parser("pending", help="захватить открытый раунд и напечатать его; код 1, если его нет")
     pending.add_argument("--inputs", required=True)
-    pending.add_argument("--wait", type=int, default=0, help="ждать появления пачки, секунд")
+    pending.add_argument("--wait", type=int, default=0, help=f"ждать появления раунда, секунд; 0 — не ждать, в сессии — {WAIT_HINT}")
     pending.add_argument("--by", default="", help="кто берёт пачку: ветка или имя сессии")
     release = commands.add_parser("release", help="снять захват пачки, если взявшая её сессия больше не работает")
     release.add_argument("--inputs", required=True)
@@ -300,23 +379,7 @@ def main(argv=None, prog=None):
         return 0
 
     if args.command == "pending":
-        deadline = time.monotonic() + args.wait
-        reported = None
-        while True:
-            waiting = open_rounds(args.inputs)
-            taken = next((item for item in waiting if claim_round(args.inputs, item["round"], args.by or f"pid {os.getppid()}")), None)
-            if taken:
-                print(rounds_dir(args.inputs) / f"{taken['round']}-request.json")
-                return 0
-            found = waiting[0] if waiting else None
-            if found and reported != found["round"]:
-                claim = found["claim"] or {}
-                print(f"Пачку {found['round']} уже разбирает {claim.get('by', 'другая сессия')} с {claim.get('claimed_at', '?')}; "
-                      f"если та сессия не работает — sayso rounds release --round {found['round']}", flush=True)
-                reported = found["round"]
-            if time.monotonic() >= deadline:
-                return 1
-            time.sleep(3)
+        return wait_round(args.inputs, args.by or f"pid {os.getppid()}", args.wait)
 
     folder = rounds_dir(args.inputs)
     request_path, response_path = folder / f"{args.round}-request.json", folder / f"{args.round}-response.json"

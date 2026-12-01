@@ -280,15 +280,12 @@ def registry_packs(registry):
 
 
 def next_round(inputs):
-    """Первый раунд без ответа, без живого захвата и не тот, на котором ответчик упал; пакет с `respond: false` пропускается."""
-    if not inputs.is_dir() or not enabled(inputs):
+    """Первый раунд без ответа, без живого захвата и не тот, на котором ответчик упал; пакет с `respond: false`
+    и пакет, который ждёт сессия агента (`sayso rounds pending --wait`), пропускаются."""
+    if not inputs.is_dir() or not enabled(inputs) or rounds.listener(inputs):
         return None
-    skipped = failed_round(inputs)
-    for item in rounds.open_rounds(inputs):
-        number = item["round"]
-        if number != skipped and rounds.claim_round(inputs, number, RESPONDER):
-            return number
-    return None
+    taken = rounds.take_round(inputs, RESPONDER, skip=failed_round(inputs))
+    return taken["round"] if taken else None
 
 
 def start(name, inputs, number, options, popen):
@@ -429,16 +426,6 @@ def release_own_claims(packs):
                 rounds.release_round(inputs, item["round"])
 
 
-def pid_alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 def lock_path(registry):
     return Path(registry).parent / LOCK
 
@@ -448,7 +435,7 @@ def lock_holder(registry):
         holder = int(lock_path(registry).read_text().strip() or 0)
     except (FileNotFoundError, ValueError):
         return None
-    return holder if holder and pid_alive(holder) else None
+    return holder if holder and rounds.pid_alive(holder) else None
 
 
 def take_lock(registry):

@@ -4,11 +4,13 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 import yaml
 
-from sayso import approvals, rounds, status, validate
+from sayso import approvals, respond, rounds, serve, status, validate
 
 SCENARIOS = [{"id": "S-1-1", "title": "Админ возвращает продажу", "given": "продажа оплачена", "when": "админ вызывает возврат",
               "then": "ответ 200", "kind": "new", "risk": "high"},
@@ -185,6 +187,24 @@ class StatusTests(unittest.TestCase):
         facts = self.status("--pack", str(pack))
 
         self.assertEqual((facts["spec"], facts["pack"]["behind"], facts["pack"]["open_rounds"]), (str(self.spec), False, []))
+
+    def test_pack_reports_unclaimed_rounds_listening_session_and_running_responder(self):
+        self.sign()
+        pack = self.make_pack()
+        registry = self.root / "home" / "packs.json"
+        self.enterContext(mock.patch.object(serve, "DEFAULT_REGISTRY", registry))
+        for _ in range(2):
+            rounds.create_round(pack, [{"id": "C-1"}], "abc", kind="question")
+        rounds.claim_round(pack, 1, "KO-1")
+        quiet = self.status("--pack", str(pack))["pack"]
+        rounds.listen(pack, "KO-1", "2026-12-01T10:00:00+00:00", time.time())
+        respond.take_lock(registry)
+        self.addCleanup(respond.drop_lock, registry)
+
+        heard = self.status("--pack", str(pack))["pack"]
+
+        self.assertEqual((quiet["open_rounds"], quiet["unclaimed_rounds"], quiet["listening"], quiet["responder"]), ([1, 2], [2], False, False))
+        self.assertEqual((heard["listening"], heard["responder"]), (True, True))
 
     def test_pack_reports_number_of_files_with_open_weakened_tests_and_explained_findings(self):
         self.sign()

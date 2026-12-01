@@ -52,7 +52,7 @@ class StopHookTests(unittest.TestCase):
         return self.run_hook_with_errors(active, with_sayso)[:2]
 
     def run_hook_with_errors(self, active=False, with_sayso=True):
-        event = {"hook_event_name": "Stop", "cwd": str(self.repo), "stop_hook_active": active}
+        event = {"hook_event_name": "Stop", "cwd": str(self.repo), "stop_hook_active": active, "session_id": "s-1"}
         path = os.pathsep.join([*([str(self.bin)] if with_sayso else []), "/usr/bin", "/bin"])
         env = {"PATH": path, "HOME": str(self.home), "REVIEW_PACK_HOME": str(self.home)}
         result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True, text=True, env=env)
@@ -93,6 +93,45 @@ class StopHookTests(unittest.TestCase):
 
     def test_clean_last_answer_stays_silent(self):
         self.status(last_answer={"round": 7, "problems": []})
+
+        self.assertEqual(self.run_hook(), (0, None))
+
+    def test_unanswered_round_nobody_listens_to_blocks_with_wait_command(self):
+        self.status(open_rounds=[4], unclaimed_rounds=[4], listening=False, responder=False)
+
+        _, output = self.run_hook()
+
+        self.assertEqual(output["decision"], "block")
+        self.assertIn(f"{self.pack}: пачка 4 ждёт ответа: разбери её или запусти ожидание в фоне "
+                      f"`sayso rounds pending --inputs {self.pack} --by <ветка> --wait 86400`", output["reason"])
+
+    def test_unanswered_round_with_listening_session_or_running_responder_stays_silent(self):
+        self.status(open_rounds=[4], unclaimed_rounds=[4], listening=True, responder=False)
+        listened = self.run_hook()
+        self.status(open_rounds=[4], unclaimed_rounds=[4], listening=False, responder=True)
+
+        self.assertEqual((listened, self.run_hook()), ((0, None), (0, None)))
+
+    def test_own_pack_that_went_through_the_page_blocks_until_the_session_listens(self):
+        self.status(rounds=3, open_rounds=[], session="s-1", listening=False, responder=False)
+
+        _, output = self.run_hook()
+
+        self.assertEqual(output["decision"], "block")
+        self.assertIn(f"{self.pack}: страницу никто не слушает", output["reason"])
+
+    def test_listening_session_foreign_pack_and_pack_without_rounds_stay_silent(self):
+        cases = [dict(rounds=3, session="s-1", listening=True), dict(rounds=3, session="s-2"), dict(rounds=0, session="s-1"),
+                 dict(rounds=3, session="s-1", responder=True)]
+        results = []
+        for case in cases:
+            self.status(open_rounds=[], **case)
+            results.append(self.run_hook())
+
+        self.assertEqual(results, [(0, None)] * 4)
+
+    def test_round_taken_by_a_session_stays_silent(self):
+        self.status(open_rounds=[4], unclaimed_rounds=[], listening=False, responder=False)
 
         self.assertEqual(self.run_hook(), (0, None))
 
