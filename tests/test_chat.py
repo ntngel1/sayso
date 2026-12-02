@@ -13,7 +13,7 @@ import yaml
 from sayso import approvals, chat, rounds
 from test_task import TaskFixture
 
-HOOK = Path(__file__).parent.parent / "plugin" / "hooks" / "chat_verdicts.py"
+HOOK = Path(__file__).parent.parent / "src" / "sayso" / "hooks" / "chat_verdicts.py"
 SPEC = importlib.util.spec_from_file_location("chat_verdicts", HOOK)
 chat_verdicts = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(chat_verdicts)
@@ -214,6 +214,70 @@ class ChatHookTests(unittest.TestCase):
     def test_hook_without_sayso_or_without_result_stays_silent(self):
         self.assertEqual(self.run_hook("", sayso=None)[:2], (0, ""))
         self.assertEqual(self.run_hook("")[:2], (0, ""))
+
+class DshChatTests(ChatFixture):
+
+    def dsh_event(self, found, *pairs):
+        questions = [{"id": item["id"], "question": item["question"], "header": item["header"],
+                      "options": item["options"], "multi_select": item["multiSelect"]} for item in found["questions"]]
+        answers = [{"id": item_id, "selected": [reply]} for item_id, reply in pairs]
+        return {"cwd": str(self.root), "tool_name": "ask_user_question", "tool_input": {"questions": questions},
+                "tool_response": json.dumps({"answers": answers})}
+
+    def answer_dsh(self, event):
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(event))), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = chat.main(["answer", "--pack", str(self.pack)])
+        self.assertEqual(code, 0)
+        return out.getvalue()
+
+    def test_answers_by_id_are_written_like_claude_answers(self):
+        self.build_task()
+        found = chat.plan(self.pack)
+
+        output = self.answer_dsh(chat_verdicts.claude_event(self.dsh_event(found, ("D-1-1", "b: 503"), ("S-1-1", "Верно"))))
+
+        verdicts = self.verdicts()
+        self.assertEqual((verdicts["D-1-1"]["choice"], verdicts["S-1-1"]["v"]), ("opt1", "ok"))
+        self.assertIn("записаны оценки из чата (2)", output)
+
+    def test_custom_text_is_an_own_choice(self):
+        self.build_task()
+        found = chat.plan(self.pack)
+        event = self.dsh_event(found)
+        event["tool_response"] = json.dumps({"answers": [{"id": "D-1-2", "selected": [], "custom": "сделать третье"}]})
+
+        self.answer_dsh(chat_verdicts.claude_event(event))
+
+        self.assertEqual(self.verdicts()["D-1-2"]["choice"], "own")
+
+    def test_several_selected_or_skipped_answers_are_not_written(self):
+        self.build_task()
+        found = chat.plan(self.pack)
+        event = self.dsh_event(found)
+        event["tool_response"] = json.dumps({"answers": [{"id": "S-1-1", "selected": ["Верно", "Ошибка"]},
+                                                          {"id": "S-1-2", "selected": []}]})
+
+        output = self.answer_dsh(chat_verdicts.claude_event(event))
+
+        self.assertEqual(self.verdicts(), {})
+        self.assertIn("S-1-1 — нет ответа или выбрано несколько вариантов", output)
+        self.assertIn("S-1-2 — нет ответа или выбрано несколько вариантов", output)
+
+    def test_hook_transforms_the_payload_before_sayso_chat(self):
+        question = {"id": "S-1-1", "question": "S-1-1: Текст\nутверждение", "header": "S-1-1",
+                    "options": [{"label": "Верно", "description": "да"}], "multi_select": False}
+        event = {"cwd": "/tmp", "tool_name": "ask_user_question", "tool_input": {"questions": [question]},
+                 "tool_response": json.dumps({"answers": [{"id": "S-1-1", "selected": ["Верно"]}]})}
+        result = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with (mock.patch.object(chat_verdicts.shutil, "which", return_value="/usr/local/bin/sayso"),
+              mock.patch.object(chat_verdicts.subprocess, "run", return_value=result) as run,
+              mock.patch("sys.stdin", io.StringIO(json.dumps(event)))):
+            self.assertEqual(chat_verdicts.main(dsh=True), 0)
+
+        sent = json.loads(run.call_args.kwargs["input"])
+        self.assertEqual(sent["tool_response"], {"answers": {"S-1-1: Текст\nутверждение": "Верно"}})
+        self.assertEqual(sent["tool_input"]["questions"], [{"question": "S-1-1: Текст\nутверждение", "header": "S-1-1",
+                                                            "options": [{"label": "Верно", "description": "да"}], "multiSelect": False}])
 
 
 if __name__ == "__main__":

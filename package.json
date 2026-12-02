@@ -1,0 +1,15 @@
+{
+  "name": "sayso-dev",
+  "private": true,
+  "scripts": {
+    "rulesync:generate": "rulesync generate",
+    "rulesync:check": "rulesync generate --check",
+    "rulesync:doctor": "rulesync doctor"
+  },
+  "devDependencies": {
+    "rulesync": "43.18.2"
+  },
+  "engines": {
+    "node": ">=22.22.0"
+  }
+}

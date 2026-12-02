@@ -1,3 +1,9 @@
+---
+root: true
+targets: [agentsmd]
+description: Правила разработки sayso
+---
+
 # sayso
 
 CLI `sayso` (Python-пакет `src/sayso`) и плагин Claude Code (`plugin/`) для пакета проверки
@@ -7,6 +13,13 @@ CLI `sayso` (Python-пакет `src/sayso`) и плагин Claude Code (`plugin
 
 - Python 3.12+, зависимости и запуск — через uv; новые зависимости — только при явной нужде, сейчас одна (`pyyaml`).
 - Тесты — `unittest`: `uv run python -m unittest discover tests`. Перед коммитом все тесты зелёные.
+- Правила, скиллы и агенты правятся в `.rulesync/`, хуки настраиваются в `.rulesync/hooks.jsonc`.
+  `AGENTS.md`, `plugin/skills/`, `plugin/agents/` и `plugin/hooks/hooks.json` генерируются: `npm ci`,
+  затем `npm run rulesync:generate`; проверка актуальности — `npm run rulesync:check`.
+  Общая логика хуков — `src/sayso/hooks/`, в `plugin/hooks/` — обёртки CLI.
+  Конфигурация Codex генерируется в `src/sayso/codex_assets/` и устанавливается `sayso setup-codex --repo <проект>`.
+  Бандл DeepSeek Harness собирается `sayso setup-dsh --repo <проект>` в `.dsh/bundles/sayso-hooks` поверх моста Claude Code hooks.
+  Манифесты и eval-кейсы остаются в `plugin/`.
 - Плагин после правок: `claude plugin validate plugin` и `claude plugin validate .`.
 - CLI из репозитория: `uv run sayso <команда> …`.
 
@@ -19,8 +32,8 @@ CLI `sayso` (Python-пакет `src/sayso`) и плагин Claude Code (`plugin
   `verdict`, `killers` (контракт — в `adapters/__init__.py`).
 - Новый ключ конфига — в `DEFAULTS` в `config.py`, в таблицу `README.md` и, если нужно, в пример
   `docs/example-config.online.yaml`. Неизвестные ключи конфиг отвергает.
-- Шаблоны страниц — `src/sayso/templates/`. Скилл и контракты помощников — `plugin/skills/review-pack/`,
-  агенты — `plugin/agents/`. Команды в них пишутся как `sayso <команда>`.
+- Шаблоны страниц — `src/sayso/templates/`. Исходники скилла и контрактов помощников — `.rulesync/skills/review-pack/`,
+  агентов — `.rulesync/subagents/`. Команды в них пишутся как `sayso <команда>`.
 
 ## Стиль
 

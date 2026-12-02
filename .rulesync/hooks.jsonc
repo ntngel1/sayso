@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  // write|edit — имена тулов DSH: один hooks.json работает и в Claude Code,
+  // и через мост dsh-hooks-claude-code.
+  "claudecode": {
+    "hooks": {
+      "preToolUse": [
+        {
+          "type": "command",
+          "command": "python3 ./hooks/guard_approvals.py",
+          "timeout": 10,
+          "matcher": "^(Write|Edit|MultiEdit|write|edit)$"
+        }
+      ],
+      "postToolUse": [
+        {
+          "type": "command",
+          "command": "python3 ./hooks/check_draft.py",
+          "timeout": 20,
+          "matcher": "^(Write|Edit|MultiEdit|write|edit)$"
+        },
+        {
+          "type": "command",
+          "command": "python3 ./hooks/chat_verdicts.py",
+          "timeout": 30,
+          "matcher": "AskUserQuestion"
+        }
+      ],
+      "stop": [
+        {
+          "type": "command",
+          "command": "python3 ./hooks/stop_gate.py",
+          "timeout": 30
+        }
+      ]
+    }
+  },
+  "codexcli": {
+    "hooks": {
+      "preToolUse": [
+        {
+          "type": "command",
+          "command": "sayso hook guard --codex",
+          "timeout": 10,
+          "matcher": "^apply_patch$"
+        }
+      ],
+      "postToolUse": [
+        {
+          "type": "command",
+          "command": "sayso hook draft --codex",
+          "timeout": 20,
+          "matcher": "^apply_patch$"
+        }
+      ],
+      "stop": [
+        {
+          "type": "command",
+          "command": "sayso hook stop --codex",
+          "timeout": 30
+        }
+      ]
+    }
+  },
+  "hooks": {}
+}

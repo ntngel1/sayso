@@ -2,12 +2,15 @@ import importlib
 import sys
 
 COMMANDS = {
+    "hook": ("sayso.hooks.cli", "хуки sayso для Claude Code, Codex и DeepSeek Harness"),
+    "setup-codex": ("sayso.codex_setup", "подключить скилл, агентов и хуки sayso к Codex"),
+    "setup-dsh": ("sayso.dsh_setup", "собрать бандл DeepSeek Harness с хуками sayso"),
     "tests-index": ("sayso.tests_index", "индекс тестов изменённых спеков"),
     "validate": ("sayso.validate", "проверка пакета против проверяемого коммита и устаревшие пункты"),
     "page": ("sayso.page", "сборка страницы проверки"),
     "serve": ("sayso.serve", "общий локальный сервер проверок"),
     "rounds": ("sayso.rounds", "пачки замечаний: ожидание, захват, проверка ответа"),
-    "respond": ("sayso.respond", "фоновый ответчик: продолжает сохранённую сессию Claude Code на каждый раунд"),
+    "respond": ("sayso.respond", "фоновый ответчик: продолжает сессию Claude Code или Codex на каждый раунд"),
     "mutations": ("sayso.mutations", "мутационная проверка правил тестами"),
     "mutations-plan": ("sayso.mutations_plan", "план мутаций из журнала исполнителя"),
     "triage": ("sayso.triage", "класс выжившей мутации: equivalent, diagnostic, runner или real"),

@@ -14,7 +14,7 @@ import yaml
 
 from sayso import approvals, draft_pack, questions, rounds, validate
 
-GUARD = Path(__file__).parent.parent / "plugin" / "hooks" / "guard_approvals.py"
+GUARD = Path(__file__).parent.parent / "src" / "sayso" / "hooks" / "guard_approvals.py"
 NOW = datetime(2026, 11, 4, 12, 30, 45)
 
 SCENARIOS = '''# Возврат из админки

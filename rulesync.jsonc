@@ -1,0 +1,26 @@
+{
+  "$schema": "https://github.com/dyoshikawa/rulesync/releases/latest/download/config-schema.json",
+  "inputRoots": [
+    ".rulesync"
+  ],
+  "targets": {
+    "agentsmd": [
+      "rules"
+    ],
+    "claudecode-plugin": [
+      "subagents",
+      "skills",
+      "hooks"
+    ],
+    "codexcli": [
+      "subagents",
+      "skills",
+      "hooks"
+    ]
+  },
+  "outputRoots": {
+    "agentsmd": ".",
+    "claudecode-plugin": "./plugin",
+    "codexcli": "./src/sayso/codex_assets"
+  }
+}

@@ -13,7 +13,7 @@ import yaml
 from sayso import validate
 from tests.test_draft_check import ASSUMPTIONS, CHANGE, DECISIONS, SCENARIOS, edited
 
-HOOK = Path(__file__).parent.parent / "plugin" / "hooks" / "check_draft.py"
+HOOK = Path(__file__).parent.parent / "src" / "sayso" / "hooks" / "check_draft.py"
 SPEC = importlib.util.spec_from_file_location("check_draft", HOOK)
 check_draft = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(check_draft)

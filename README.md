@@ -12,6 +12,8 @@
   сервер проверок, пачки замечаний и мутации;
 - **плагин Claude Code** (`plugin/`) — скилл `review-pack` и агенты `cartographer`, `assumption-auditor`, `analyst`, `judge` и `weakening-judge`.
 
+Скилл и хуки работают и в DeepSeek Harness — см. «Подключение DeepSeek Harness».
+
 Инструменты выделены из ветки `no-jira/review-pack` репозитория online, коммит `9f8137298`.
 Формат файлов спецификаций описан в [docs/spec-format.md](docs/spec-format.md).
 
@@ -84,6 +86,73 @@ sayso --help
 
 У команд, которым нужен конфиг проекта, есть флаг `--config`. По умолчанию это `spec/config.yaml` в корне репозитория.
 
+## Подключение Codex
+
+После установки CLI выполни из любого каталога:
+
+```bash
+sayso setup-codex --repo /path/to/online
+```
+
+Команда устанавливает `$review-pack` с контрактами в `~/.agents/skills/review-pack/`, пять помощников
+в `~/.codex/agents/` и добавляет хуки sayso в `.codex/hooks.json` проекта, сохраняя его текущие хуки.
+Для linked worktree указывай основной checkout: Codex берёт определения проектных хуков оттуда.
+Скилл и помощники доступны пользователю во всех worktree. Исходные настройки проекта и AGENTS.md
+команда не меняет. Перед первым изменением hooks.json сохраняется `hooks.json.before-sayso`.
+Уже изменённые вручную файлы установленного скилла и помощников команда не перезаписывает.
+
+Начни новую сессию Codex, проверь и доверь добавленные команды через `/hooks`; установщик не выдаёт
+доверие за владельца и не использует флаги обхода доверия. Затем вызывай `$review-pack`.
+`PreToolUse` защищает решения владельца во всех файлах `apply_patch`, включая удаления, переименования
+и symlink; непонятный формат патча блокируется. `PostToolUse` проверяет каждый затронутый черновик,
+`Stop` проверяет пакеты и раунды. Запись через shell, как и у Claude-плагина, эти хуки не перехватывают.
+
+В Codex подписи принимаются на странице sayso, через обычный цикл `sayso rounds pending` →
+`sayso approve`. Подпись через `AskUserQuestion` остаётся возможностью Claude Code; ответы из чата Codex
+не записываются в `verdicts.json`. При первой сборке пакета можно передать
+`--codex-session "$CODEX_THREAD_ID"`, если ID доступен в окружении.
+
+`setup-codex` выбирает Codex как клиент будущего фонового ответчика в `~/.review-pack/respond.json`,
+сохраняя остальные настройки. Сама установка не запускает сервер, модель или ответчик. При явном запросе
+на запуск ответчика используй `sayso serve --inputs <пакет> --watch --respond --backend codex`
+или `sayso respond --inputs <пакет> --backend codex`. Он запускает `codex exec --json`, продолжает
+`codex exec resume <id>`, пишет прогресс и итог в прежние файлы пакета. ID Codex хранится в `codex_session`
+отдельно от Claude `session`; пересборка сохраняет оба. Вернуться к Claude можно флагом `--backend claude`.
+
+Ответчик Codex использует `workspace-write` без интерактивных разрешений; дополнительные каталоги
+пакета и `repo_extra` добавляются в разрешённые для записи пути. Настройки прав и сетевого доступа Codex
+продолжают действовать, доверие хукам требуется заранее. `--allowed-tools`, `--permission-mode` и
+`--plugin-dir` относятся только к Claude и в команду Codex не передаются. Если сборке нужен доступ вне
+песочницы, выполни её в интерактивной сессии с обычным согласованием прав.
+
+## Подключение DeepSeek Harness
+
+Скилл `review-pack` DSH читает из `~/.agents/skills` — это тот же каталог, куда его кладёт
+`sayso setup-codex`, отдельная установка скилла не нужна. Хуки подключаются бандлом:
+
+```bash
+sayso setup-dsh --repo /path/to/online
+```
+
+Команда собирает `.dsh/bundles/sayso-hooks/` в проекте: `hooks.json` с хуками sayso под имена тулов
+DSH (`write`, `edit`), `cordis.patch.yml` с абсолютным путём к нему и `package.json` бандла.
+Бандл ставится через **Plugins → Add plugin** (или `plugin_manager` `install_bundle` с каталогом
+бандла) и включается после перезапуска профиля. Зависимость моста пиннится на версию DSH из
+`dsh --version` (переопределяется `--dsh-version`); если версия не определена, мост
+`@deepseek-ai/dsh-hooks-claude-code` должен уже стоять в профиле.
+
+`cordis.patch.yml` и `hooks.json` машинно-локальны: после переноса checkout бандл пересобирается.
+Хуки живут в профиле и срабатывают в любом проекте, поэтому каждая команда сначала проверяет
+`spec/config.yaml` в рабочем каталоге сессии и молча пропускает чужие репозитории. Мост читает один
+конфиг на процесс, у каждого экземпляра свой `configPath`: если в профиле уже есть мост проекта
+(как `.dsh/bundles/hooks-online` в online), бандл sayso добавляет второй экземпляр со своим конфигом.
+
+В DSH помощники — субагенты: скилл передаёт контракт из `references/`, именованных агентов
+`.codex/agents` DSH не читает. Подпись — на странице (`sayso rounds pending` → `sayso approve`)
+или в чате: вопросы `sayso chat questions` уходят в `ask_user_question`, ответ пишет хук
+`sayso hook chat --dsh`, он уже в бандле. Фонового ответчика для DSH нет: `sayso respond`
+продолжает сессии Claude Code или Codex.
+
 ## Конфиг проекта
 
 Всё, что зависит от проекта, лежит в `spec/config.yaml` проверяемого репозитория. Пример для
@@ -132,7 +201,8 @@ sayso --help
 
 ## Ответчик без терминала
 
-Запасной режим, когда сессию держать открытой не хочется: раунды разбирает ответчик. Он один на
+Запасной режим, когда сессию держать открытой не хочется: раунды разбирает ответчик.
+Ниже описан клиент Claude Code (`--backend claude`, исходный default); режим `--backend codex` — в «Подключение Codex». Он один на
 машину и обслуживает все пакеты из списка проверок, кроме тех, что ждёт сессия агента. Запусти его один раз вместе с сервером:
 
 ```bash
@@ -235,8 +305,8 @@ sayso serve --inputs <пакет> --watch --respond --allowed-tools "Bash(sayso 
 [Settings reference](https://code.claude.com/docs/en/settings-reference).
 
 Плагин лежит в `plugin/`, а корень репозитория служит локальным маркетплейсом `sayso`
-(`.claude-plugin/marketplace.json`). Плагин вынесен в подкаталог, потому что `CLAUDE.md` в корне плагина
-не загружается и вызывает предупреждение `claude plugin validate`.
+(`.claude-plugin/marketplace.json`). Инструкции разработчикам — в корневом `AGENTS.md`;
+они не входят в распространяемый плагин.
 
 Загрузить на одну сессию:
 
@@ -293,12 +363,34 @@ claude plugin install sayso@sayso
 называются `sayso:cartographer`, `sayso:assumption-auditor`, `sayso:analyst` — аналитик черновика спеки:
 без кода ищет противоречия, расплывчатое и непокрытые отказы внешних систем до `draft-pack`, и `sayso:judge` —
 судья `high`-теста без мутации: отвечает, упадёт ли тест при нарушении `then`, для `task-pack --judge`, и
-`sayso:weakening-judge` — судья открытых находок «Что ослабло» для `sayso weakening --judge`. Агенты находят свои контракты через
-`${CLAUDE_PLUGIN_ROOT}`.
+`sayso:weakening-judge` — судья открытых находок «Что ослабло» для `sayso weakening --judge`. Агенты находят свои контракты относительно каталога скилла `review-pack`.
 
 ## Разработка
 
+Правила, скилл с контрактами помощников, агенты и настройки хуков имеют единый источник в `.rulesync/`:
+
+- `.rulesync/rules/project.md` → `AGENTS.md`;
+- `.rulesync/skills/review-pack/` → `plugin/skills/review-pack/` вместе с `references/`;
+- `.rulesync/subagents/` → `plugin/agents/`;
+- `.rulesync/hooks.jsonc` → `plugin/hooks/hooks.json`;
+- те же skills, subagents и hooks для `codexcli` → `src/sayso/codex_assets/`, откуда CLI устанавливает их в Codex.
+
+Генерацию задаёт `rulesync.jsonc`: `agentsmd` для правил проекта и `claudecode-plugin` для компонентов
+плагина, `codexcli` для поставляемой с CLI конфигурации Codex. Формат описан в [документации Rulesync](https://rulesync.dyoshikawa.com/guide/plugin-packaging.html).
+Правь исходники в `.rulesync/`, затем запускай генерацию. Сгенерированные файлы хранятся в Git,
+чтобы плагин работал сразу после клонирования, без Node.js у пользователя. Их изменения коммить вместе
+с исходниками. `npm run rulesync:check` проверяет, что генерация не оставила расхождений.
+Общая логика хуков — `src/sayso/hooks/`; `plugin/hooks/*.py` вызывают её через `sayso hook`.
+Эти Python-файлы, манифесты плагина и маркетплейса и `plugin/evals/` редактируются напрямую: Rulesync их не генерирует. Относительные команды хуков при генерации получают
+`$CLAUDE_PLUGIN_ROOT`, чтобы обращаться к скриптам установленного плагина.
+
+Для разработки настроек нужен Node.js 22.22+; версия Rulesync закреплена в `package.json` и `package-lock.json`.
+
 ```bash
+npm ci
+npm run rulesync:generate
+npm run rulesync:check
+npm run rulesync:doctor
 uv run python -m unittest discover tests
 node --test tests/page  # состояние карточек консоли: src/sayso/templates/page_state.js
 claude plugin validate plugin

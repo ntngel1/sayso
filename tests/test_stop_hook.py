@@ -9,7 +9,7 @@ import unittest
 
 import yaml
 
-HOOK = Path(__file__).parent.parent / "plugin" / "hooks" / "stop_gate.py"
+HOOK = Path(__file__).parent.parent / "src" / "sayso" / "hooks" / "stop_gate.py"
 FAKE_SAYSO = """#!/bin/sh
 [ "$1 $2 $4" = "status --pack --json" ] && cat "$(dirname "$0")/status.json"
 [ "$1 $2 $3 $5" = "validate draft --spec --json" ] && cat "$(dirname "$0")/draft.json" 2>/dev/null
