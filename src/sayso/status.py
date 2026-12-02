@@ -87,6 +87,7 @@ def pack_facts(pack, saved, abandoned=False):
     repo = saved.get("repo") or ""
     worktree_head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     facts = {"path": str(pack), "repo": repo, "head": head, "worktree_head": worktree_head, "session": saved.get("session") or "",
+             "codex_session": saved.get("codex_session") or "",
              "behind": not abandoned and bool(head) and not worktree_head.startswith(head),
              "stale_items": [item["id"] for item in validate.stale_items(repo, pack, head)] if head and not abandoned else [],
              "open_rounds": [item["round"] for item in rounds.open_rounds(pack)], "rounds": len(rounds.load_rounds(pack)),

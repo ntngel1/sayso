@@ -150,7 +150,7 @@ def pid_alive(pid):
 
 def listen(inputs, by, started, now=None):
     now = time.time() if now is None else now
-    write_json(Path(inputs) / LISTENING, {"by": by, "pid": os.getpid(), "session": os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
+    write_json(Path(inputs) / LISTENING, {"by": by, "pid": os.getpid(), "session": os.environ.get("CODEX_THREAD_ID") or os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
                                           "since": started, "at": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"), "ts": now})
 
 

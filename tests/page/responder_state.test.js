@@ -34,7 +34,7 @@ const cases = [
     { state: 'busy', round: 4 }],
   ['nobody listens without a live lock or a waiting session and the chat phrase names the pack',
     respond({ running: false, claim: { round: 4, since: '2026-11-10T12:07:00Z' }, inputs: '/repo/local/sayso/KO-1' }),
-    { state: 'none', cls: 'c-wait idle', text: 'Агент не слушает: открой сессию Claude Code в репозитории и скажи «продолжай»',
+    { state: 'none', cls: 'c-wait idle', text: 'Агент не слушает: открой сессию Codex или Claude Code в репозитории и скажи «продолжай»',
       title: 'запасной вариант — фоновый ответчик: sayso serve --watch --respond',
       phrase: 'Пришла пачка по пакету /repo/local/sayso/KO-1 — разбери по скиллу review-pack' }],
   ['old failure without a running responder is not shown', respond({ running: false, failed: { round: 3, error: 'x' } }), { state: 'none' }],

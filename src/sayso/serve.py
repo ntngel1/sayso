@@ -120,8 +120,9 @@ def responder_summary(inputs, responding, packs=None):
     settings = respond.read_settings(inputs) if inputs.is_dir() else {}
     failure = rounds.read_complete_json(inputs / RESPOND_FAILURE)
     claim = responder_claim(inputs)
+    session_key = "codex_session" if settings.get("respond_backend") == "codex" else "session"
     return {"running": responding, "off": settings.get("respond") is False,
-            "session": (settings.get("session") or "")[:8],
+            "session": (settings.get(session_key) or "")[:8],
             "failed": {"round": failure.get("round"), "error": failure.get("error")} if failure else None,
             "claim": claim, "progress": claim_progress(inputs, claim), "last": last_log_line(inputs),
             "elsewhere": busy_elsewhere(packs, inputs) if responding and packs and not claim else None,

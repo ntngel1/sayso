@@ -939,7 +939,7 @@ function taskWaitText(sent) {
   const r = responderState(server.respond, server.rounds, new Date().toISOString());
   if (['busy', 'session', 'failed'].includes(r?.state) && r.round === sent) return r.text;
   if (r?.state === 'queued') return `в очереди — ${r.text[0].toLowerCase()}${r.text.slice(1)}`;
-  return r?.state === 'none' ? 'Ждёт агента — открой сессию Claude Code в репозитории и скажи «продолжай»' : 'отправлен, ждёт ответа…';
+  return r?.state === 'none' ? 'Ждёт агента — открой сессию Codex или Claude Code в репозитории и скажи «продолжай»' : 'отправлен, ждёт ответа…';
 }
 function taskWaitSteps(sent) {
   const r = sent && responderState(server.respond, server.rounds, new Date().toISOString());

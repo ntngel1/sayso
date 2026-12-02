@@ -617,7 +617,7 @@ def write_task_files(spec_dir, change, root, head, settings):
 def kept_responder(path):
     """Id сессии ответчика `sayso respond` и его выключатель `respond` переживают пересборку пакета."""
     saved = (yaml.safe_load(path.read_text()) if path.exists() else None) or {}
-    return {key: saved[key] for key in ("session", "respond") if saved.get(key) is not None}
+    return {key: saved[key] for key in ("session", "codex_session", "respond_backend", "respond") if saved.get(key) is not None}
 
 
 def main(argv=None, prog=None):
@@ -638,6 +638,7 @@ def main(argv=None, prog=None):
     parser.add_argument("--experiment", help="эксперимент читаемости slots:N — тесты по потокам, первые N high-тестов очереди — вариант B")
     parser.add_argument("--rework-done", default="", help="решения через запятую, переделку по которым ведущий принял: D-…,D-…")
     parser.add_argument("--session", help="id сессии Claude Code, которую продолжит ответчик sayso respond; пишется в pack.yaml, пока там нет session")
+    parser.add_argument("--codex-session", help="id сессии Codex для ответчика --backend codex; сохраняется отдельно от session")
     config.add_argument(parser)
     args = parser.parse_args(argv)
     root = config.repo_root(args.repo)
@@ -679,7 +680,8 @@ def main(argv=None, prog=None):
     rounds.write_json(out / approvals.PRODUCT_PACK, {"head": head, "items": products})
     rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve()),
                                                   "repo_extra": {prefix: extra_text(path, neighbours[prefix][1]) for prefix, path in extras.items()}, **lock})
-    (out / PACK_ARGS).write_text(yaml.safe_dump({**saved_args(args, head), **({"session": args.session} if args.session else {}), **kept_responder(out / PACK_ARGS)},
+    sessions = {key: value for key, value in (("session", args.session), ("codex_session", args.codex_session)) if value}
+    (out / PACK_ARGS).write_text(yaml.safe_dump({**saved_args(args, head), **sessions, **kept_responder(out / PACK_ARGS)},
                                                 allow_unicode=True, sort_keys=False, width=1000))
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     grouped = [item for item in items if item.get("group")]

@@ -43,8 +43,9 @@ class FakeProcess:
         self.claude, self.kwargs, self.left, self.returncode = claude, kwargs, claude.steps, None
         self.stream = list(claude.stream)
         self.pid = 1000 + len(claude.calls)
-        self.inputs = Path(command[2].split("пакета ")[1].split(":")[0])
-        self.number = int(command[2].split("раунд ")[1].split()[0])
+        prompt = command[-1] if command[0] == "codex" else command[2]
+        self.inputs = Path(prompt.split("пакета ")[1].split(":")[0])
+        self.number = int(prompt.split("раунд ")[1].split()[0])
         claude.running += 1
         claude.most = max(claude.most, claude.running)
 
@@ -505,11 +506,70 @@ class RespondTest(unittest.TestCase):
         self.main(claude, "--plugin-dir", "/plugins/sayso")
 
         saved = json.loads((self.registry.parent / "respond.json").read_text())
-        self.assertEqual(saved, {"permission_mode": "acceptEdits", "allowed_tools": "Bash(sayso *)", "plugin_dir": "/plugins/sayso", "timeout": 120,
+        self.assertEqual(saved, {"backend": "claude", "permission_mode": "acceptEdits", "allowed_tools": "Bash(sayso *)", "plugin_dir": "/plugins/sayso", "timeout": 120,
                                  "implement_timeout": 10800})
         command = claude.calls[0][0]
         self.assertEqual(command[-2:], ["--allowedTools", "Bash(sayso *)"])
         self.assertEqual(command[command.index("--plugin-dir") + 1], "/plugins/sayso")
+
+    def test_codex_creates_its_own_session_and_never_resumes_claude_session(self):
+        self.options.backend = "codex"
+        respond.save_session(self.inputs, "claude-old")
+        self.ask()
+        codex = FakeClaude(stream=[event("thread.started", thread_id="codex-new"),
+                                  event("item.completed", item={"type": "agent_message", "text": "Ответ Codex"}), event("turn.completed")])
+
+        self.once(codex)
+
+        command = codex.calls[0][0]
+        self.assertEqual(command[:2], ["codex", "exec"])
+        self.assertNotIn("resume", command)
+        self.assertNotIn("claude-old", command)
+        self.assertIn('sandbox_mode="workspace-write"', command)
+        self.assertFalse(any("bypass" in arg for arg in command))
+        self.assertEqual((self.saved()["session"], self.saved()["codex_session"]), ("claude-old", "codex-new"))
+        self.assertEqual(serve.responder_summary(self.inputs, False)["session"], "codex-ne")
+        self.assertIn("Ответ Codex", (self.inputs / respond.LOG).read_text())
+
+    def test_codex_resumes_only_its_saved_session(self):
+        self.options.backend = "codex"
+        respond.save_session(self.inputs, "codex-old", "codex")
+        self.ask()
+        codex = FakeClaude()
+
+        self.once(codex)
+
+        self.assertEqual(codex.calls[0][0][:4], ["codex", "exec", "resume", "codex-old"])
+
+    def test_codex_adds_writable_pack_and_neighbour_repos_without_claude_flags(self):
+        settings = self.saved()
+        settings["repo_extra"] = "other=/other/repo"
+        (self.inputs / "pack.yaml").write_text(yaml.safe_dump(settings))
+
+        command = respond.codex_command(self.inputs, 1, None, self.repo)
+
+        roots = next(arg for arg in command if arg.startswith("sandbox_workspace_write.writable_roots="))
+        self.assertEqual(json.loads(roots.split("=", 1)[1]), [str(self.inputs), "/other/repo"])
+        self.assertNotIn("--allowedTools", command)
+        self.assertNotIn("--plugin-dir", command)
+
+    def test_codex_failure_keeps_the_round_open_and_reports_error(self):
+        self.options.backend = "codex"
+        number = self.ask()
+        codex = FakeClaude(code=1, answer=False, stream=[event("turn.failed", error={"message": "Нет доступа"})])
+
+        self.once(codex)
+
+        failure = json.loads((self.inputs / serve.RESPOND_FAILURE).read_text())
+        self.assertEqual(failure["round"], number)
+        self.assertIn("codex завершился с кодом 1: Нет доступа", failure["error"])
+        self.assertIsNone(rounds.open_rounds(self.inputs)[0]["claim"])
+
+    def test_codex_stream_shows_commands_and_file_changes(self):
+        events = [json.loads(event("item.started", item={"type": "command_execution", "command": "sayso status"})),
+                  json.loads(event("item.completed", item={"type": "file_change", "changes": [{"path": "/repo/A.scala"}]}))]
+
+        self.assertEqual([action for item in events for action in respond.event_actions(item)], ["запускает sayso status", "правит A.scala"])
 
     def denied(self, *commands):
         stream = [event("result", subtype="success", result="ответил", is_error=False,

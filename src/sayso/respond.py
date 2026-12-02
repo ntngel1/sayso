@@ -28,7 +28,7 @@ SEGMENTS = re.compile(r"&&|\|\||;|\|")
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 RULE = re.compile(r"[^\s,()]+(?:\([^)]*\))?")
 RELOADED = ("allowed_tools", "timeout", "implement_timeout")
-DEFAULTS = {"permission_mode": "acceptEdits", "allowed_tools": "", "plugin_dir": "", "timeout": 3600, "implement_timeout": 10800}
+DEFAULTS = {"backend": "claude", "permission_mode": "acceptEdits", "allowed_tools": "", "plugin_dir": "", "timeout": 3600, "implement_timeout": 10800}
 # claude -p иногда не выходит после последнего сообщения и держит очередь раундов до предела
 LINGER, SILENCE = 60, 1200
 
@@ -58,9 +58,10 @@ def read_settings(inputs):
     return (yaml.safe_load(path.read_text()) if path.exists() else None) or {}
 
 
-def save_session(inputs, session):
+def save_session(inputs, session, backend="claude"):
     path = settings_path(inputs)
-    path.write_text(yaml.safe_dump({**read_settings(inputs), "session": session}, allow_unicode=True, sort_keys=False, width=1000))
+    key = "codex_session" if backend == "codex" else "session"
+    path.write_text(yaml.safe_dump({**read_settings(inputs), key: session, "respond_backend": backend}, allow_unicode=True, sort_keys=False, width=1000))
 
 
 def enabled(inputs):
@@ -107,6 +108,16 @@ def claude_command(inputs, number, options, session, fresh, repo, plugin_dir=Non
     return command
 
 
+def codex_command(inputs, number, session, repo):
+    command = ["codex", "exec", *(["resume", session] if session else []), "--json",
+               "-c", 'approval_policy="never"', "-c", 'sandbox_mode="workspace-write"']
+    writable = ([str(inputs)] if not inputs.is_relative_to(repo) else [])
+    writable += [path for path, _ in task_pack.repo_extras(read_settings(inputs).get("repo_extra")).values()]
+    if writable:
+        command += ["-c", f"sandbox_workspace_write.writable_roots={json.dumps(writable)}"]
+    return [*command, task_prompt(inputs, number)]
+
+
 def write_log(inputs, number, text):
     with (inputs / LOG).open("a") as log:
         log.write(f"[{now_text()}] раунд {number}: {text}\n")
@@ -135,6 +146,14 @@ def tool_action(name, data):
 
 def event_actions(event):
     """Действия из сообщения ассистента stream-json: вызовы инструментов, а текст — одним «пишет…», если вызовов нет."""
+    item = event.get("item") or {}
+    if event.get("type") == "item.started" and item.get("type") == "command_execution":
+        return [tool_action("Bash", item)]
+    if event.get("type") == "item.completed":
+        if item.get("type") == "file_change":
+            return [f"правит {Path(change.get('path', '')).name}" for change in item.get("changes") or []]
+        if item.get("type") == "agent_message":
+            return ["пишет…"]
     content = (event.get("message") or {}).get("content") if event.get("type") == "assistant" else None
     blocks = [block for block in content if isinstance(block, dict)] if isinstance(content, list) else []
     tools = [tool_action(block.get("name", ""), block.get("input")) for block in blocks if block.get("type") == "tool_use"]
@@ -173,6 +192,14 @@ def follow(job):
     for event in parse_events(data[:end].decode(errors="replace")):
         if event.get("type") == "result":
             job["result"] = event
+        if job.get("backend") == "codex":
+            if event.get("type") == "thread.started":
+                job["session"] = event.get("thread_id")
+            if event.get("type") == "item.completed" and (event.get("item") or {}).get("type") == "agent_message":
+                job["last_message"] = event["item"].get("text", "")
+            if event.get("type") in ("turn.completed", "turn.failed"):
+                failed = event["type"] == "turn.failed"
+                job["result"] = {"is_error": failed, "result": (event.get("error") or {}).get("message", "") if failed else job.get("last_message", "")}
         actions += event_actions(event)
     if actions:
         job["steps"] += len(actions)
@@ -246,6 +273,7 @@ def options_path(registry):
 
 def add_options(parser):
     saved = f"; запоминается в {OPTIONS_FILE} рядом со списком проверок"
+    parser.add_argument("--backend", choices=("claude", "codex"), help=f"клиент фонового ответчика, по умолчанию claude{saved}")
     parser.add_argument("--permission-mode", help=f"режим прав claude ответчика, по умолчанию {DEFAULTS['permission_mode']}: без человека у терминала — с разрешёнными правками{saved}")
     parser.add_argument("--allowed-tools", help=f"значение --allowedTools для claude ответчика, например \"Bash(sayso *) Bash(git *)\"{saved}")
     parser.add_argument("--plugin-dir", help=f"каталог плагина sayso, если он не установлен у пользователя{saved}")
@@ -258,7 +286,7 @@ def resolve_options(args, registry):
     """Флаги перекрывают сохранённое в respond.json рядом с реестром и сохраняются туда: следующий запуск без флагов работает так же."""
     path = options_path(registry)
     saved = rounds.read_complete_json(path) or {}
-    values = {key: saved.get(key, default) if getattr(args, key) is None else getattr(args, key) for key, default in DEFAULTS.items()}
+    values = {key: saved.get(key, default) if getattr(args, key, None) is None else getattr(args, key) for key, default in DEFAULTS.items()}
     rounds.write_json(path, values)
     return argparse.Namespace(**values, file=path)
 
@@ -291,14 +319,17 @@ def next_round(inputs):
 def start(name, inputs, number, options, popen):
     job = {"name": name, "inputs": inputs, "number": number, "process": None, "error": None}
     print(f"{name}: раунд {number}: отвечаю…", flush=True)
-    session = read_settings(inputs).get("session")
-    job.update(fresh=not session, session=session or str(uuid.uuid4()), started=time.monotonic(), read=0, steps=0, recent=[], result=None)
-    drop_progress(inputs)
     options = current_options(options)
+    backend = getattr(options, "backend", "claude")
+    session = read_settings(inputs).get("codex_session" if backend == "codex" else "session")
+    job.update(backend=backend, fresh=not session, session=session or (str(uuid.uuid4()) if backend == "claude" else None),
+               started=time.monotonic(), read=0, steps=0, recent=[], result=None)
+    drop_progress(inputs)
     job["timeout"] = round_timeout(inputs, number, options)
     try:
         repo = repo_of(inputs)
-        command = claude_command(inputs, number, options, job["session"], job["fresh"], repo)
+        command = (codex_command(inputs, number, job["session"], repo) if backend == "codex"
+                   else claude_command(inputs, number, options, job["session"], job["fresh"], repo))
         write_log(inputs, number, f"{'новая сессия' if job['fresh'] else 'продолжаю сессию'} {job['session']}")
         job["output"] = tempfile.TemporaryFile("w+")
         job["process"] = popen(command, cwd=repo, stdin=subprocess.DEVNULL, stdout=job["output"], stderr=subprocess.STDOUT, text=True,
@@ -307,7 +338,7 @@ def start(name, inputs, number, options, popen):
         fail(job, str(error))
     except OSError as error:
         job["output"].close()
-        fail(job, f"не запустился claude: {error}")
+        fail(job, f"не запустился {backend}: {error}")
     return job
 
 
@@ -333,6 +364,7 @@ def lingering(job):
 def finished(job, options):
     """Проверяет идущий раунд, не дожидаясь его: True, когда claude завершился или вышло время, и итог уже записан."""
     process, inputs, number = job["process"], job["inputs"], job["number"]
+    backend = job.get("backend", "claude")
     code = process.poll()
     follow(job)
     stuck = code is None and lingering(job)
@@ -343,7 +375,7 @@ def finished(job, options):
         kill_group(process)
         # ответ уже записан, claude оборвали на завершающих шагах: раунд отвечен, а не упал
         if response_path(inputs, number).exists():
-            write_log(inputs, number, "остановлен: ответ записан, а claude не завершился" if stuck
+            write_log(inputs, number, f"остановлен: ответ записан, а {backend} не завершился" if stuck
                       else f"остановлен по пределу {job['timeout']} с, ответ уже записан")
         else:
             error = f"нет ответа за {job['timeout']} с"
@@ -354,12 +386,13 @@ def finished(job, options):
         if code != 0:
             tail = text.strip().splitlines()[-1:] or [""]
             detail = result if (job["result"] or {}).get("is_error") and isinstance(result, str) else tail[0]
-            error = f"claude завершился с кодом {code}: {detail}"
+            error = f"{backend} завершился с кодом {code}: {detail}"
     job["output"].close()
     drop_progress(inputs)
-    record_denials(inputs, number, job["result"], current_options(options).allowed_tools)
-    if job["fresh"] and (code is None or code == 0 or response_path(inputs, number).exists()):
-        save_session(inputs, job["session"])
+    if backend == "claude":
+        record_denials(inputs, number, job["result"], current_options(options).allowed_tools)
+    if job["session"] and (code is None or code == 0 or response_path(inputs, number).exists()):
+        save_session(inputs, job["session"], backend)
     if error is None and not response_path(inputs, number).exists():
         error = f"ход завершён без rounds/{number}-response.json"
     if error:
@@ -476,7 +509,7 @@ def respond_once(packs, options, state, popen=subprocess.Popen):
 
 
 def main(argv=None, prog=None, popen=subprocess.Popen):
-    parser = argparse.ArgumentParser(prog=prog, description="Фоновый ответчик: на каждый раунд без ответа продолжает сохранённую сессию Claude Code пакета")
+    parser = argparse.ArgumentParser(prog=prog, description="Фоновый ответчик: на каждый раунд без ответа продолжает сессию Claude Code или Codex пакета")
     parser.add_argument("--inputs", help="каталог одного пакета с rounds/; без него — все пакеты из списка проверок sayso serve")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--watch", action="store_true", help="каждые 5 с проверять пакеты и брать по раунду без ответа, по одному на машину")

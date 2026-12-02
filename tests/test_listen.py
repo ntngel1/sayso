@@ -58,7 +58,7 @@ class ListenTest(unittest.TestCase):
                                                            "at": "2026-12-01T10:00:00+00:00", "ts": time.time() - age})
 
     def test_waiting_session_leaves_listening_mark_and_removes_it_when_a_question_arrives(self):
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s-1"}):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s-1", "CODEX_THREAD_ID": ""}):
             thread, result = self.wait_in_thread()
             listening = self.until(lambda: rounds.listener(self.inputs))
         rounds.create_round(self.inputs, [{"id": "C-1"}], "abc", kind="question")

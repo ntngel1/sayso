@@ -166,7 +166,7 @@ function responderState(respond, rounds, nowIso) {
       text: `Ответчик занят: ${pack}, раунд ${round} · ${sinceText(since, nowIso)}` };
   }
   if (!respond.running) return { state: 'none', cls: 'c-wait idle', phrase: chatPhrase(respond.inputs),
-    text: 'Агент не слушает: открой сессию Claude Code в репозитории и скажи «продолжай»',
+    text: 'Агент не слушает: открой сессию Codex или Claude Code в репозитории и скажи «продолжай»',
     title: 'запасной вариант — фоновый ответчик: sayso serve --watch --respond' };
   return { state: 'listening', cls: 'c-wait', text: `Ответчик слушает${respond.session ? ` · сессия ${respond.session}` : ''}`, title: respond.last || '' };
 }
