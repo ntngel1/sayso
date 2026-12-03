@@ -231,18 +231,29 @@ def questions_text(found):
     return "\n".join(lines)
 
 
+def client_questions(questions, client):
+    if client == "codex":
+        return [{key: value for key, value in question.items() if key != "multiSelect"} for question in questions]
+    if client == "codex-async":
+        return [{"title": "\n".join([question["question"], *[f"{option['label']}: {option['description']}" for option in question["options"]]]),
+                 "options": [option["label"] for option in question["options"]]} for question in questions]
+    return questions
+
+
 def main(argv=None, prog=None):
-    parser = argparse.ArgumentParser(prog=prog, description="Подпись владельца в чате Claude Code: вопросы для AskUserQuestion и запись ответов")
+    parser = argparse.ArgumentParser(prog=prog, description="Подпись владельца в чате: вопросы для клиента и запись ответов его хуком")
     commands = parser.add_subparsers(dest="command", required=True)
     ask = commands.add_parser("questions", help="открытые пункты пакета задачи как вопросы AskUserQuestion; код 1, если чат не разрешён")
     ask.add_argument("--pack", required=True, help="каталог пакета задачи")
     ask.add_argument("--json", action="store_true", help="JSON: allowed, reason, questions")
+    ask.add_argument("--client", choices=("claude", "codex", "codex-async"), default="claude", help="формат вопросов клиента")
     reply = commands.add_parser("answer", help="ответ AskUserQuestion из JSON PostToolUse-хука на stdin — в verdicts.json")
     reply.add_argument("--pack", help="каталог пакета; по умолчанию — пакеты задач под cwd из JSON")
     args = parser.parse_args(argv)
     if args.command == "questions":
         found = plan(args.pack)
         shown = {key: found[key] for key in ("allowed", "reason", "questions")}
+        shown["questions"] = client_questions(found["questions"], args.client)
         print(json.dumps(shown, ensure_ascii=False, indent=1) if args.json else questions_text(found))
         return 0 if found["allowed"] else 1
     try:

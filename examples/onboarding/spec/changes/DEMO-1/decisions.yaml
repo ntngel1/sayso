@@ -1,0 +1,28 @@
+- id: D-1-1
+  kind: rule
+  title: Скидка от порога включительно
+  question: Как определяется право на скидку?
+  options:
+    - id: a
+      text: При сумме от 100 скидка 10
+      consequence: Граница 100 тоже получает скидку
+    - id: b
+      text: Скидки нет
+      consequence: Все заказы без скидки
+  recommendation: a
+  blocking: true
+  scenarios: [S-1-1]
+- id: D-1-2
+  kind: fork
+  title: Кто оплачивает скидку
+  question: За чей счёт предоставляется скидка?
+  options:
+    - id: a
+      text: За счёт магазина
+      consequence: Доход магазина уменьшается на 10
+    - id: b
+      text: За счёт поставщика
+      consequence: Нужен отдельный расчёт с поставщиком
+  recommendation: a
+  blocking: true
+  scenarios: []

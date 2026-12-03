@@ -17,6 +17,7 @@ CLI `sayso` (Python-пакет `src/sayso`) и плагин Claude Code (`plugin
   Общая логика хуков — `src/sayso/hooks/`, в `plugin/hooks/` — обёртки CLI.
   Конфигурация Codex генерируется в `src/sayso/codex_assets/` и устанавливается `sayso setup-codex --repo <проект>`.
   Бандл DeepSeek Harness собирается `sayso setup-dsh --repo <проект>` в `.dsh/bundles/sayso-hooks` поверх моста Claude Code hooks.
+  Плагин OpenCode V2 — `src/sayso/opencode_assets/`, установка скилла и плагина — `sayso setup-opencode --repo <проект>`.
   Манифесты и eval-кейсы остаются в `plugin/`.
 - Плагин после правок: `claude plugin validate plugin` и `claude plugin validate .`.
 - CLI из репозитория: `uv run sayso <команда> …`.

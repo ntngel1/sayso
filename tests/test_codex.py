@@ -106,7 +106,7 @@ class CodexInstallTests(unittest.TestCase):
         (self.repo / ".git").mkdir(parents=True)
         (self.repo / ".codex").mkdir()
         self.hooks = self.repo / ".codex/hooks.json"
-        self.existing = {"hooks": {"PreToolUse": [{"matcher": "^apply_patch$", "hooks": [{"type": "command", "command": "project-guard"}]}]}}
+        self.existing = {"hooks": {"PreToolUse": [{"matcher": "^(apply_patch|Bash)$", "hooks": [{"type": "command", "command": "project-guard"}]}]}}
         self.hooks.write_text(json.dumps(self.existing))
 
     def test_install_preserves_project_hooks_and_repeated_install_is_idempotent(self):
@@ -131,6 +131,28 @@ class CodexInstallTests(unittest.TestCase):
         codex_setup.install(self.repo, self.home)
 
         self.assertEqual(json.loads(options.read_text()), {"timeout": 900, "allowed_tools": "Bash(git *)", "backend": "codex"})
+
+    def test_update_moves_owned_hooks_to_new_matcher_without_duplicates(self):
+        old = {"hooks": {"PreToolUse": [{"matcher": "^apply_patch$", "hooks": [
+            {"type": "command", "command": "project-guard"}, {"type": "command", "command": "sayso hook guard --codex"}]}]}}
+        self.hooks.write_text(json.dumps(old))
+
+        codex_setup.install(self.repo, self.home)
+
+        groups = json.loads(self.hooks.read_text())["hooks"]["PreToolUse"]
+        self.assertEqual(groups[0]["hooks"], [{"type": "command", "command": "project-guard"}])
+        owned = [group for group in groups if any(hook["command"] == "sayso hook guard --codex" for hook in group["hooks"])]
+        self.assertEqual([group["matcher"] for group in owned], ["^(apply_patch|Bash)$"])
+
+    def test_install_registers_native_question_and_prompt_events(self):
+        codex_setup.install(self.repo, self.home)
+
+        hooks = json.loads(self.hooks.read_text())["hooks"]
+
+        self.assertIn("UserPromptSubmit", hooks)
+        self.assertNotIn("userPromptSubmit", hooks)
+        self.assertTrue(any(group.get("matcher") == "^request_user_input(_async)?$" for group in hooks["PostToolUse"]))
+        self.assertEqual(hooks["Stop"][0]["hooks"][0]["command"], "sayso hook stop --codex")
 
     def test_install_refuses_to_overwrite_an_unrelated_existing_skill(self):
         skill = self.home / ".agents/skills/review-pack/SKILL.md"

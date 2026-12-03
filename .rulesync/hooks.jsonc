@@ -42,15 +42,28 @@
           "type": "command",
           "command": "sayso hook guard --codex",
           "timeout": 10,
-          "matcher": "^apply_patch$"
+          "matcher": "^(apply_patch|Bash)$"
         }
       ],
       "postToolUse": [
         {
           "type": "command",
           "command": "sayso hook draft --codex",
-          "timeout": 20,
-          "matcher": "^apply_patch$"
+          "timeout": 30,
+          "matcher": "^(apply_patch|Bash)$"
+        },
+        {
+          "type": "command",
+          "command": "sayso hook chat --codex",
+          "timeout": 30,
+          "matcher": "^request_user_input(_async)?$"
+        }
+      ],
+      "UserPromptSubmit": [
+        {
+          "type": "command",
+          "command": "sayso hook chat --codex",
+          "timeout": 30
         }
       ],
       "stop": [

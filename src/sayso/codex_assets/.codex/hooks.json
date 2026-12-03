@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^apply_patch$",
+        "matcher": "^(apply_patch|Bash)$",
         "hooks": [
           {
             "type": "command",
@@ -14,12 +14,33 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^apply_patch$",
+        "matcher": "^(apply_patch|Bash)$",
         "hooks": [
           {
             "type": "command",
             "command": "sayso hook draft --codex",
-            "timeout": 20
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "^request_user_input(_async)?$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sayso hook chat --codex",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sayso hook chat --codex",
+            "timeout": 30
           }
         ]
       }

@@ -1,0 +1,6 @@
+task: DEMO-1
+capability: discount
+goal: Согласовать порог скидки и заметить пробел в зелёном тесте
+non_goals:
+  - Подключение платёжной системы
+repos: [demo]

@@ -134,6 +134,12 @@ p.resign { color: var(--accent); font-weight: 600; }
 .retire-box.done { border-color: var(--line); background: var(--hover); }
 .retire-box.done h3 { color: var(--muted); }
 .resign-status { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; color: var(--accent); }
+.decision-review { padding: 12px 14px; border-left: 3px solid var(--accent); background: var(--hover); border-radius: 6px; }
+.decision-review h2 { margin: 0 0 10px; font-size: 16px; }
+.decision-review h3 { margin: 12px 0 4px; font-size: 14px; }
+.decision-review .para { margin: 6px 0; }
+.decision-review ul { padding-left: 18px; }
+.decision-review li { margin-block: 8px; }
 .c-dot.ans i { background: var(--accent); }
 .task-head { flex: 1 0 100%; display: flex; flex-direction: column; gap: 8px; white-space: normal; padding-bottom: 6px; }
 .task-title { display: flex; gap: 12px; flex-wrap: wrap; align-items: baseline; justify-content: space-between; }
@@ -1826,6 +1832,24 @@ function rewriteMark(d, id) {
   if (!options.length) return '';
   return options.length === d.options.length ? ' · перепишется при любом выборе' : ` · перепишется при выборе ${options.join(', ')}`;
 }
+function decisionReviewHtml(e) {
+  const d = e.decision, review = d?.decision_review;
+  if (!review || !(d.section === 'resign' || verdicts[e.id]?.reopened)) return '';
+  const previous = review.previous, proposed = review.options.find(o => o.id === review.recommendation);
+  const was = `${esc(previous.choice)}${previous.consequence ? ` — ${esc(previous.consequence)}` : ''}`;
+  const next = proposed ? `${esc(proposed.id)}: ${esc(proposed.title)} — ${esc(proposed.consequence)}` : 'Рекомендации нет — выбери вариант';
+  const row = s => {
+    const marks = [s.branch === 'selected' ? 'эта ветвь' : s.branch === 'other' ? 'другая ветвь, вне очереди' : 'зависимый сценарий', s.rewritten ? 'потребует переписывания' : ''].filter(Boolean);
+    return `<li>${entryById[s.id] ? idLink(s.id) : esc(s.id)} · ${esc(s.title)} <span class="hint">${esc(marks.join(' · '))}</span>${s.then ? `<div class="o-sub">Сейчас в спеке: Тогда ${esc(s.then)}</div>` : ''}</li>`;
+  };
+  const effects = review.options.map(o => `<div><h3>${esc(o.id)}: ${esc(o.title)}${o.id === review.recommendation ? ' · рекомендовано' : ''}${o.id === review.implemented ? ' · реализовано' : ''}</h3>
+    <p class="para">${esc(o.consequence || 'Последствие не описано')}</p>${o.scenarios.length ? `<ul>${o.scenarios.map(row).join('')}</ul>` : '<p class="hint">Зависимые сценарии не указаны</p>'}</div>`).join('');
+  return `<section class="decision-review" aria-label="Повторная проверка решения"><h2>Что меняется в моём решении</h2>
+    <p class="para"><span class="lbl">Было выбрано:</span> ${was} <span class="hint">${esc(previous.by || '')} ${esc(previous.at || '')}</span></p>
+    ${!previous.available ? '<p class="hint">Подписанный текст не найден в истории: прежнее описание и последствие неизвестны.</p>' : ''}
+    <p class="para"><span class="lbl">Предлагается сейчас:</span> ${next}</p><p class="hint">Рекомендация не заменяет твой выбор. Переподпись подтверждает обновлённый текст.</p>
+    ${signedTextHtml(e)}<h3>Последствия по вариантам</h3><p class="hint">Показаны связи и текущий текст спеки; выбор сам не подписывает сценарии. Другие ограничения ветвей сохраняются.</p>${effects}</section>`;
+}
 function causePaneHtml(d) {
   const scenarios = (d.claims || []).map(id => entryById[id]).filter(Boolean);
   return `<div class="c-body c-cause"><p class="para"><span class="lbl">Откуда развилка:</span> ${esc(d.cause)}</p>
@@ -1988,8 +2012,10 @@ function chatBadge(e) {
 }
 const retireBadge = e => !sourceOf(e).retired ? '' : sourceOf(e).section !== 'retired' ? '<span class="badge hot">снимается</span>' : '<span class="badge">снят</span>';
 function cardHtml(e, ex) {
+  const repeat = decisionReviewHtml(e);
   return `<div class="c-side-body">
       <div class="c-meta"><span class="mono">${esc(e.id)}</span><span class="badge ${kindHot(e) ? 'hot' : ''}">${esc(kindLabel(e))}</span>${retireBadge(e)}${chatBadge(e)}${!DATA.task && flowLabel(e) ? `<span>${esc(flowLabel(e).toLowerCase())}</span>` : ''}</div>
+      ${repeat}
       ${titleBlockHtml(e)}
       ${pinMode(e) ? evidenceHtml(e) : ''}
       ${pinMode(e) && sourceOf(e).scenario_signed_at ? `<p class="c-desc pin-of">Сценарий подписан ${esc(dayMonth(sourceOf(e).scenario_signed_at))}; это подпись теста к нему</p>` : ''}
@@ -1998,14 +2024,14 @@ function cardHtml(e, ex) {
       ${decisionFromHtml(e)}
       ${relatedHtml(e)}
       ${replacedHtml(e)}
-      ${smallEdit(e) ? `${paragraphHtml(paragraphs(e).filter(p => p.label === 'Подпись'))}${editHtml(e)}` : sourceOf(e).summary ? summaryBodyHtml(e) : fullTextHtml(e) + signedTextHtml(e)}
+      ${repeat ? `<details class="gwt-more"><summary>Полный текст (подписывается он)</summary>${fullTextHtml(e)}</details>` : smallEdit(e) ? `${paragraphHtml(paragraphs(e).filter(p => p.label === 'Подпись'))}${editHtml(e)}` : sourceOf(e).summary ? summaryBodyHtml(e) : fullTextHtml(e) + signedTextHtml(e)}
       ${threadHtml(e)}
       ${rechoiceHtml(e, 'c-desc')}
       ${resignHtml(e, 'c-desc')}
       <div class="c-options" role="group" aria-label="Ответ">${optionButtons(e, 'c-opt', (o, n) => `<span class="k">${n}</span>${optionLabel(o)}`)}</div>
       ${ruleHtml(e)}
       ${noteHtml(e)}
-      ${smallEdit(e) ? `<details class="gwt-more"><summary>полный текст</summary>${fullTextHtml(e, true)}</details>` : ''}
+      ${smallEdit(e) && !repeat ? `<details class="gwt-more"><summary>полный текст</summary>${fullTextHtml(e, true)}</details>` : ''}
       ${pinMoreHtml(e)}
       ${ex.length || e.decision?.cause ? `<button type="button" class="c-opt code-toggle" data-code-toggle aria-expanded="${codeShown}">${codeShown ? 'Скрыть код' : `Код${ex.length > 1 ? ` · ${ex.length}` : ''}`}</button>` : ''}
     </div>

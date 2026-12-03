@@ -90,6 +90,30 @@ def resign_edit(kind, old, current):
     return {**edit, "summary": {"signed": before, "ops": draft_pack.word_ops(before, after)}} if before != after else edit
 
 
+def decision_review(decision, source, scenarios, entry, old):
+    """Прежний выбор — только по подписанному тексту; последствия — по существующим связям и правилам rewrites."""
+    previous = {"choice": draft_pack.signature_text(entry), "by": entry.get("by"), "at": entry.get("at"), "available": old is not None}
+    if old is not None:
+        previous["choice"] = questions.chosen_text(old, entry)
+        option = next((option for option in old.get("options") or [] if option.get("id") == entry.get("chosen")), {})
+        previous["consequence"] = approvals.flat(option.get("consequence"))
+    effects = []
+    for option in decision.get("options") or []:
+        rewrites = approvals.rewritten_by(decision, option["id"])
+        dependent = []
+        for scenario in scenarios:
+            requires = scenario.get("requires") or {}
+            branch = requires.get("decision") == decision["id"]
+            if not (branch or scenario["id"] in rewrites or scenario["id"] in (source.get("scenarios") or [])
+                    or decision["id"] in (scenario.get("decisions") or []) or scenario.get("rule") == decision["id"]):
+                continue
+            dependent.append({"id": scenario["id"], "title": approvals.flat(scenario.get("title")), "then": approvals.flat(scenario.get("then")),
+                              "rewritten": scenario["id"] in rewrites,
+                              **({"branch": "selected" if requires.get("option") == option["id"] else "other"} if branch else {})})
+        effects.append({**option, "scenarios": dependent})
+    return {"previous": previous, "recommendation": source.get("recommendation"), "implemented": source.get("implemented"), "options": effects}
+
+
 def amendment_after(item, changes, known):
     """Поправка рамок, после которой пункт переписан: поле `amendments` пункта главнее AM-id в темах коммитов правки."""
     mentioned = [*(item.get("amendments") or []), *(found for subject in changes for found in AMENDMENT_ID.findall(subject))]
@@ -515,6 +539,10 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
     versions = history(resign) if history and resign else {}
     for name, kind in zip(("claims.json", "decisions.json", "assumptions.json"), DRAFT_KINDS):
         for item in files[name]["items"]:
+            if kind == "decision" and item["id"] in signed:
+                version = versions.get(item["id"])
+                old = raw[item["id"]] if item.get("readonly") else version["item"] if version else None
+                item["decision_review"] = decision_review(item, raw[item["id"]], spec["scenario"], signed[item["id"]], old)
             if kind == "scenario" and item["section"] == "forks" and (item.get("risk") in ("medium", "low") or raw[item["id"]].get("kind") == "guard"):
                 item["group"] = True
             if item["section"] not in ("resign", "retire"):

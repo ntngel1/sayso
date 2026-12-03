@@ -2,7 +2,8 @@ import importlib
 import sys
 
 COMMANDS = {
-    "hook": ("sayso.hooks.cli", "хуки sayso для Claude Code, Codex и DeepSeek Harness"),
+    "setup-opencode": ("sayso.opencode_setup", "подключить скилл и плагин sayso к OpenCode V2"),
+    "hook": ("sayso.hooks.cli", "хуки sayso для Claude Code, Codex, DeepSeek Harness и OpenCode"),
     "setup-codex": ("sayso.codex_setup", "подключить скилл, агентов и хуки sayso к Codex"),
     "setup-dsh": ("sayso.dsh_setup", "собрать бандл DeepSeek Harness с хуками sayso"),
     "tests-index": ("sayso.tests_index", "индекс тестов изменённых спеков"),
@@ -30,7 +31,7 @@ COMMANDS = {
     "gate": ("sayso.gate", "долг решений изменения и вердикт pass | concerns | fail с кодом завершения"),
     "files": ("sayso.files", "файлы capability: что задел diff вне touches и какие правила действуют на файл"),
     "status": ("sayso.status", "состояние задачи: фаза, открытые развилки и переделки, пакет, долг и следующий шаг"),
-    "chat": ("sayso.chat", "подпись мелкой задачи в чате: вопросы для AskUserQuestion и запись ответов владельца хуком"),
+    "chat": ("sayso.chat", "подпись мелкой задачи в чате: вопросы для клиента и запись ответов владельца хуком"),
 }
 
 

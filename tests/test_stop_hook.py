@@ -51,11 +51,12 @@ class StopHookTests(unittest.TestCase):
     def run_hook(self, active=False, with_sayso=True):
         return self.run_hook_with_errors(active, with_sayso)[:2]
 
-    def run_hook_with_errors(self, active=False, with_sayso=True):
+    def run_hook_with_errors(self, active=False, with_sayso=True, codex=False):
         event = {"hook_event_name": "Stop", "cwd": str(self.repo), "stop_hook_active": active, "session_id": "s-1"}
         path = os.pathsep.join([*([str(self.bin)] if with_sayso else []), "/usr/bin", "/bin"])
         env = {"PATH": path, "HOME": str(self.home), "REVIEW_PACK_HOME": str(self.home)}
-        result = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(event), capture_output=True, text=True, env=env)
+        command = [sys.executable, "-m", "sayso.cli", "hook", "stop", "--codex"] if codex else [sys.executable, str(HOOK)]
+        result = subprocess.run(command, input=json.dumps(event), capture_output=True, text=True, env=env)
         return result.returncode, json.loads(result.stdout) if result.stdout.strip() else None, result.stderr
 
     def pack_behind(self):
@@ -82,6 +83,22 @@ class StopHookTests(unittest.TestCase):
         self.assertIn(f"{self.pack}: собран не на голове worktree ({self.head[:9]}, а HEAD fffffffff), пересобери: `sayso rebuild {self.pack}`",
                       output["reason"])
         self.assertIn("долг: 3 (fail)", output["reason"])
+
+    def test_codex_stop_requests_continuation_for_stale_pack(self):
+        self.pack_behind()
+
+        code, output, error = self.run_hook_with_errors(codex=True)
+
+        self.assertEqual(code, 0, error)
+        self.assertEqual(output["decision"], "block")
+        self.assertIn("sayso rebuild", output["reason"])
+
+    def test_codex_continuation_does_not_loop_stop_hook(self):
+        self.pack_behind()
+
+        code, output, error = self.run_hook_with_errors(active=True, codex=True)
+
+        self.assertEqual((code, output), (0, None), error)
 
     def test_failed_check_of_the_last_answer_blocks_with_its_problems(self):
         self.status(last_answer={"round": 7, "problems": ["мутации не прогонялись (2): S-1-1, S-1-2 — `sayso mutations`"]})

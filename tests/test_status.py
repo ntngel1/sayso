@@ -10,7 +10,7 @@ from unittest import mock
 
 import yaml
 
-from sayso import approvals, respond, rounds, serve, status, validate
+from sayso import approvals, gate, respond, rounds, serve, status, validate
 
 SCENARIOS = [{"id": "S-1-1", "title": "Админ возвращает продажу", "given": "продажа оплачена", "when": "админ вызывает возврат",
               "then": "ответ 200", "kind": "new", "risk": "high"},
@@ -132,6 +132,38 @@ class StatusTests(unittest.TestCase):
 
         self.assertEqual((facts["phase"], facts["gate"]["verdict"]), ("ready", "pass"))
         self.assertEqual(facts["next"], "готово к мержу")
+
+    def test_status_preserves_gate_scope_and_legacy_waiver_reason(self):
+        self.sign()
+        self.write("waivers.yaml", [{"id": "S-1-1", "reason": "принимали без теста"}])
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertEqual(facts["gate"], gate.assess(self.spec))
+        self.assertEqual(facts["gate"]["scope"]["compare"]["status"], "not_provided")
+        self.assertEqual(facts["gate"]["scope"]["verify"]["status"], "not_requested")
+        self.assertEqual(facts["gate"]["scope"]["spec"]["sources"]["assumptions.yaml"]["status"], "absent")
+        self.assertEqual(facts["gate"]["inactive_waivers"][0]["reason"], "принимали без теста")
+        self.assertIn("прежняя причина: принимали без теста", status.report(facts))
+        self.assertIn("compare (hidden): не передано — не проверялось", status.report(facts))
+
+    def test_status_uses_category_bound_waiver_for_its_verdict(self):
+        self.sign()
+        target = gate.assess(self.spec)["debt"]["unpinned_high"][0]
+        self.write("waivers.yaml", [{"id": target["id"], "category": "unpinned_high", "fingerprint": target["fingerprint"], "reason": "тест позже"}])
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertEqual((facts["gate"]["verdict"], facts["gate"]["waived"][0]["category"]), ("concerns", "unpinned_high"))
+
+    def test_abandoned_status_preserves_skipped_gate_scope(self):
+        self.write("change.yaml", {"task": "KO-1", "abandoned": {"reason": "не нужна"}})
+
+        facts = self.status("--spec", str(self.spec))
+
+        self.assertTrue(facts["gate"]["abandoned"])
+        self.assertTrue(all(check["status"] == "skipped_abandoned" for check in facts["gate"]["scope"].values()))
+        self.assertIn("verify: пропущено: задача брошена", status.report(facts))
 
     def test_merged_task_without_capability_is_named_with_its_fallback(self):
         merged = self.root / "spec/changes/KO-9"

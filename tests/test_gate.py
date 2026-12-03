@@ -54,6 +54,17 @@ class GateTests(unittest.TestCase):
     def ids(self, result, category):
         return [item["id"] for item in result["debt"][category]]
 
+    def points(self, result, category):
+        return [{key: value for key, value in item.items() if key != "fingerprint"} for item in result["debt"][category]]
+
+    def waive(self, category="unpinned_high", reason="тест в следующей задаче", **fields):
+        _, result = self.run_gate()
+        item = result["debt"][category][0]
+        waiver = {"id": item["id"], "category": category, "fingerprint": item["fingerprint"],
+                  "by": "anna", "at": "2026-11-02", "reason": reason, **fields}
+        self.write("waivers.yaml", [waiver])
+        return waiver
+
     def test_change_without_debt_passes_with_zero_exit(self):
         code, result = self.run_gate()
 
@@ -68,7 +79,8 @@ class GateTests(unittest.TestCase):
             gate.main(["--spec", str(self.spec)])
 
         self.assertEqual((code, result["verdict"], result["total"], result["abandoned"]), (0, "pass", 0, True))
-        self.assertTrue(out.getvalue().startswith("Брошено 2026-11-06, kirill: закрыта продуктом — долга нет\n"))
+        self.assertTrue(out.getvalue().startswith("Брошено 2026-11-06, kirill: закрыта продуктом — проверки долга пропущены\n"))
+        self.assertTrue(all(check["status"] == "skipped_abandoned" for check in result["scope"].values()))
 
     def test_decision_signed_for_previous_text_is_an_open_fork(self):
         self.signed["D-1-1"]["hash"] = approvals.item_hash("decision", DECISIONS[0])
@@ -77,7 +89,7 @@ class GateTests(unittest.TestCase):
         code, result = self.run_gate()
 
         self.assertEqual((code, result["verdict"]), (1, "fail"))
-        self.assertEqual(result["debt"]["forks"], [{"id": "D-1-1", "title": "Ответ при недоступном Redis"}])
+        self.assertEqual(self.points(result, "forks"), [{"id": "D-1-1", "title": "Ответ при недоступном Redis"}])
 
     def test_unsigned_scenario_is_debt_but_unsigned_guard_is_not(self):
         del self.signed["S-1-1"]
@@ -99,7 +111,7 @@ class GateTests(unittest.TestCase):
 
         _, result = self.run_gate()
 
-        self.assertEqual(result["debt"]["provisional"], [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "Нужен ли 409?"}])
+        self.assertEqual(self.points(result, "provisional"), [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "Нужен ли 409?"}])
 
     def test_hidden_claims_and_new_decisions_from_compare_are_debt(self):
         compare = self.spec.parent / "compare.yaml"
@@ -159,16 +171,17 @@ class GateTests(unittest.TestCase):
 
     def test_debt_fully_under_waiver_gives_concerns_and_stays_in_output(self):
         self.pins = []
-        self.write("waivers.yaml", [{"id": "S-1-1", "by": "anna", "at": "2026-11-02", "reason": "тест в следующей задаче"}])
+        waiver = self.waive()
 
         code, result = self.run_gate()
 
         self.assertEqual((code, result["verdict"], result["total"]), (0, "concerns", 1))
-        self.assertEqual(result["waived"], [{"id": "S-1-1", "reason": "тест в следующей задаче"}])
+        self.assertEqual(result["waived"], [{key: waiver[key] for key in ("id", "category", "fingerprint", "reason")}])
+        self.assertEqual(result["inactive_waivers"], [])
 
     def test_fail_on_concerns_exits_with_one_on_waived_debt(self):
         self.pins = []
-        self.write("waivers.yaml", [{"id": "S-1-1", "by": "anna", "at": "2026-11-02", "reason": "тест в следующей задаче"}])
+        self.waive()
 
         code, result = self.run_gate("--fail-on", "concerns")
 
@@ -191,14 +204,17 @@ class GateTests(unittest.TestCase):
 
     def test_text_report_lists_only_non_empty_categories_with_waiver_reason(self):
         self.pins = []
-        self.write("waivers.yaml", [{"id": "S-1-1", "by": "anna", "at": "2026-11-02", "reason": "тест позже"}])
+        waiver = self.waive(reason="тест позже")
         self.run_gate()
 
         with contextlib.redirect_stdout(io.StringIO()) as out:
             gate.main(["--spec", str(self.spec)])
 
-        self.assertEqual(out.getvalue().splitlines(), ["Вердикт: concerns, долг 1, под waiver 1", "Тесты high-сценариев без подписи (1):",
-                                                       "  S-1-1  Админ возвращает продажу — waiver: тест позже"])
+        self.assertEqual(out.getvalue().splitlines()[0], "Вердикт: concerns, долг 1, под waiver 1")
+        self.assertIn("Область проверок:\n", out.getvalue())
+        self.assertIn("Тесты high-сценариев без подписи (1):\n", out.getvalue())
+        self.assertIn(f"  S-1-1  Админ возвращает продажу — waiver: тест позже [category=unpinned_high, fingerprint={waiver['fingerprint']}]", out.getvalue())
+        self.assertNotIn("Развилки без действующей подписи (0)", out.getvalue())
 
 
     def add_low_assumption(self, **fields):
@@ -221,7 +237,7 @@ class GateTests(unittest.TestCase):
             gate.main(["--spec", str(self.spec), "--verify"])
 
         self.assertEqual((code, result["verdict"]), (1, "fail"))
-        self.assertEqual(result["debt"]["assumptions_high"],
+        self.assertEqual(self.points(result, "assumptions_high"),
                          [{"id": "A-1-1", "title": "Касса меняет Status", "status": "confirmed", "verify": "failed"}])
         self.assertIn("  A-1-1  не прошла: 5", out.getvalue())
 
@@ -253,6 +269,263 @@ class GateTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("verified", result)
         self.assertFalse(marker.exists())
+
+    def test_scope_distinguishes_omitted_sources_from_empty_checks(self):
+        _, omitted = self.run_gate()
+        compare = self.spec / "compare.yaml"
+        compare.write_text("claims: []\ndecisions: []\n")
+        mutations = self.spec / "mutations.json"
+        mutations.write_text('{"items": []}')
+
+        _, empty = self.run_gate("--compare", str(compare), "--mutations", str(mutations), "--verify")
+
+        for key in ("compare", "mutations"):
+            self.assertEqual((omitted["scope"][key]["status"], omitted["scope"][key]["items"]), ("not_provided", None))
+            self.assertEqual((empty["scope"][key]["status"], empty["scope"][key]["items"]), ("empty", 0))
+        self.assertEqual(omitted["scope"]["verify"]["status"], "not_requested")
+        self.assertEqual(empty["scope"]["verify"]["status"], "empty")
+        self.assertEqual(empty["verified"], [])
+        self.assertIn("compare (hidden): не передано — не проверялось", gate.report(omitted))
+        self.assertIn("compare (hidden): проверено, пусто; записей 0", gate.report(empty))
+        self.assertIn("verify: проверено, пусто; записей 0", gate.report(empty))
+
+    def test_scope_counts_checked_sources_not_only_debt(self):
+        compare = self.spec / "compare.yaml"
+        compare.write_text("claims: [{id: c1, status: ordered}]\n")
+        mutations = self.spec / "mutations.json"
+        mutations.write_text('{"items": [{"id": "m1", "status": "killed"}]}')
+
+        code, result = self.run_gate("--compare", str(compare), "--mutations", str(mutations))
+
+        self.assertEqual((code, result["total"]), (0, 0))
+        for key in ("compare", "mutations"):
+            self.assertEqual((result["scope"][key]["status"], result["scope"][key]["items"]), ("checked", 1))
+        self.assertEqual(result["scope"]["spec"]["categories"], gate.SPEC_CATEGORIES)
+
+    def test_scope_distinguishes_absent_spec_files_from_explicit_empty_lists(self):
+        self.write("scenarios.yaml", [])
+
+        absent = gate.assess(self.spec)
+        self.write("decisions.yaml", [])
+        present = gate.assess(self.spec)
+
+        self.assertEqual(absent["scope"]["spec"]["sources"]["decisions.yaml"], {"status": "absent", "items": 0})
+        self.assertEqual(present["scope"]["spec"]["sources"]["decisions.yaml"], {"status": "empty", "items": 0})
+        self.assertIn("decisions.yaml: отсутствует", gate.report(absent))
+        self.assertIn("decisions.yaml: 0", gate.report(present))
+        self.assertEqual((absent["verdict"], present["verdict"]), ("pass", "pass"))
+
+    def test_abandoned_skips_optional_inputs_waivers_and_verify(self):
+        self.write("change.yaml", {"abandoned": {"reason": "не нужна"}})
+        self.write("waivers.yaml", [{"id": "legacy-without-reason"}])
+        marker = self.spec / "ran"
+        self.draft["assumption"][0]["verify"] = {"command": f"touch {marker}"}
+        missing = self.spec / "missing"
+
+        code, result = self.run_gate("--compare", str(missing), "--mutations", str(missing), "--verify")
+
+        self.assertEqual((code, result["verdict"]), (0, "pass"))
+        self.assertTrue(all(check["status"] == "skipped_abandoned" for check in result["scope"].values()))
+        self.assertNotIn("verified", result)
+        self.assertNotIn("sources", result["scope"]["spec"])
+        self.assertFalse(marker.exists())
+        self.assertEqual(gate.report(result).count("пропущено: задача брошена"), 4)
+
+    def test_missing_explicit_optional_input_is_an_error_not_an_empty_check(self):
+        for flag in ("--compare", "--mutations"):
+            with self.subTest(flag=flag), contextlib.redirect_stderr(io.StringIO()):
+                code, _ = self.run_gate(flag, str(self.spec / "missing"))
+            self.assertEqual(code, 2)
+
+    def test_legacy_waiver_never_covers_debt_and_keeps_reason_with_migration(self):
+        self.pins = []
+        self.write("waivers.yaml", [{"id": "S-1-1", "by": "anna", "at": "2026-11-02", "reason": "тест позже"}])
+
+        code, result = self.run_gate()
+
+        self.assertEqual((code, result["verdict"], result["waived"]), (1, "fail", []))
+        old = result["inactive_waivers"][0]
+        self.assertEqual((old["status"], old["reason"]), ("legacy", "тест позже"))
+        current = old["current"][0]
+        self.assertEqual(current, {"id": "S-1-1", "category": "unpinned_high", "fingerprint": result["debt"]["unpinned_high"][0]["fingerprint"]})
+        text = gate.report(result)
+        self.assertIn("legacy: нет category или fingerprint", text)
+        self.assertIn("прежняя причина: тест позже", text)
+        self.assertIn(f"category=unpinned_high, fingerprint={current['fingerprint']}; заново укажите by, at, reason", text)
+        self.assertIn("Владелец: перепроверьте пункт", text)
+
+    def test_legacy_waiver_with_unquoted_yaml_date_stays_json_serializable(self):
+        self.pins = []
+        (self.spec / "waivers.yaml").write_text("- id: S-1-1\n  by: anna\n  at: 2026-11-02\n  reason: later\n")
+
+        code, result = self.run_gate()
+
+        self.assertEqual((code, result["inactive_waivers"][0]["at"]), (1, "2026-11-02"))
+
+    def test_semantic_change_beyond_title_invalidates_waiver(self):
+        self.pins = []
+        old = self.waive()
+        self.draft["scenario"][0]["then"] = "ответ 202"
+
+        code, result = self.run_gate()
+
+        self.assertEqual((code, result["verdict"], result["waived"]), (1, "fail", []))
+        self.assertEqual(result["debt"]["unpinned_high"][0]["title"], SCENARIOS[0]["title"])
+        self.assertNotEqual(result["debt"]["unpinned_high"][0]["fingerprint"], old["fingerprint"])
+        self.assertEqual((result["inactive_waivers"][0]["status"], result["inactive_waivers"][0]["reason"]), ("stale", old["reason"]))
+
+    def test_waiver_cannot_move_to_another_category_for_same_id(self):
+        self.pins = []
+        self.waive()
+        del self.signed["S-1-1"]
+
+        code, result = self.run_gate()
+
+        self.assertEqual((code, result["verdict"], result["waived"]), (1, "fail", []))
+        self.assertEqual(result["inactive_waivers"][0]["current"][0]["category"], "unsigned")
+
+    def test_waiver_covers_only_one_of_multiple_categories_for_same_id(self):
+        self.signed["D-1-1"] = {"provisional": True, "question": "что выбрать?"}
+        self.waive("forks")
+
+        code, result = self.run_gate()
+
+        self.assertEqual((code, result["verdict"], result["total"]), (1, "fail", 2))
+        self.assertEqual([item["category"] for item in result["waived"]], ["forks"])
+        provisional_line = next(line for line in gate.report(result).splitlines() if "category=provisional" in line)
+        self.assertNotIn("— waiver:", provisional_line)
+
+    def test_owner_can_replace_stale_waiver_after_review(self):
+        self.pins = []
+        old = self.waive()
+        self.draft["scenario"][0]["then"] = "ответ 202"
+        self.waive(reason="новый ответ принимаю до KO-2")
+
+        code, result = self.run_gate()
+
+        self.assertEqual((code, result["verdict"], result["inactive_waivers"]), (0, "concerns", []))
+        self.assertNotEqual(result["waived"][0]["fingerprint"], old["fingerprint"])
+
+    def test_yaml_key_order_does_not_invalidate_waiver(self):
+        self.pins = []
+        self.waive()
+        self.draft["scenario"][0] = dict(reversed(list(self.draft["scenario"][0].items())))
+
+        code, result = self.run_gate()
+
+        self.assertEqual((code, result["verdict"], result["inactive_waivers"]), (0, "concerns", []))
+
+    def test_compare_and_mutation_waivers_are_bound_through_cli(self):
+        compare = self.spec / "compare.yaml"
+        compare.write_text("claims: [{id: c1, status: hidden, note: cache}]\n")
+        mutations = self.spec / "mutations.json"
+        mutations.write_text('{"items": [{"id": "m1", "file": "A.py", "old": "a", "new": "b", "claim": "S-1-1", "status": "survived"}]}')
+        flags = ("--compare", str(compare), "--mutations", str(mutations))
+        _, original = self.run_gate(*flags)
+        self.write("waivers.yaml", [{"id": item["id"], "category": category, "fingerprint": item["fingerprint"], "reason": "принимаю до KO-2"}
+                                    for category, items in original["debt"].items() for item in items])
+
+        code, accepted = self.run_gate(*flags)
+        compare.write_text("claims: [{id: c1, status: hidden, note: retry}]\n")
+        changed_code, changed = self.run_gate(*flags)
+
+        self.assertEqual((code, accepted["verdict"], len(accepted["waived"])), (0, "concerns", 2))
+        self.assertEqual((changed_code, changed["verdict"]), (1, "fail"))
+        self.assertEqual([item["category"] for item in changed["waived"]], ["survived"])
+        self.assertEqual(changed["inactive_waivers"][0]["status"], "stale")
+
+    def test_assumption_verify_command_change_invalidates_waiver(self):
+        self.draft["assumption"][0]["status"] = "unverified"
+        self.waive("assumptions_high")
+        self.draft["assumption"][0]["verify"] = {"command": "exit 2"}
+
+        code, result = self.run_gate()
+
+        self.assertEqual((code, result["inactive_waivers"][0]["status"]), (1, "stale"))
+
+    def test_pin_body_change_invalidates_waiver_without_scenario_change(self):
+        self.pins[0]["stale"] = True
+        self.waive()
+        self.pins[0]["body_hash"] = "changed"
+
+        code, result = self.run_gate()
+
+        self.assertEqual((code, result["inactive_waivers"][0]["status"]), (1, "stale"))
+
+    def test_provisional_question_change_invalidates_waiver(self):
+        self.signed["D-1-1"].update(provisional=True, question="409?")
+        self.waive("provisional")
+        self.signed["D-1-1"]["question"] = "503?"
+
+        code, result = self.run_gate()
+
+        self.assertEqual((code, result["inactive_waivers"][0]["status"]), (1, "stale"))
+
+    def test_provisional_choice_change_invalidates_waiver(self):
+        self.signed["D-1-1"].update(provisional=True, question="какой ответ?")
+        self.waive("provisional")
+        self.signed["D-1-1"]["chosen"] = "b"
+
+        code, result = self.run_gate()
+
+        self.assertEqual((code, result["inactive_waivers"][0]["status"]), (1, "stale"))
+
+    def test_partial_legacy_waiver_does_not_cover_debt(self):
+        self.pins = []
+        waiver = self.waive()
+        for missing in ("category", "fingerprint"):
+            with self.subTest(missing=missing):
+                self.write("waivers.yaml", [{key: value for key, value in waiver.items() if key != missing}])
+
+                code, result = self.run_gate()
+
+                self.assertEqual((code, result["inactive_waivers"][0]["status"]), (1, "legacy"))
+
+    def test_compare_underlying_fields_not_only_note_bind_waiver(self):
+        item = {"id": "c1", "status": "hidden", "note": "кэш на минуту", "scenario": "S-1-1"}
+        first = gate.hidden([("claims", item)])[0]
+        second = gate.hidden([("claims", {**item, "scenario": "S-1-2"})])[0]
+        result = gate.verdict({"hidden": [second]}, [{"id": "c1", "category": "hidden", "fingerprint": first["fingerprint"], "reason": "позже"}])
+
+        self.assertEqual((result["verdict"], result["inactive_waivers"][0]["status"]), ("fail", "stale"))
+        self.assertEqual(first["title"], second["title"])
+
+    def test_mutation_patch_change_invalidates_waiver_with_same_id_and_claim(self):
+        item = {"id": "m1", "claim": "S-1-1", "file": "A.py", "old": "a", "new": "b", "status": "survived"}
+        first = gate.survived([item])[0]
+        second = gate.survived([{**item, "new": "c"}])[0]
+        result = gate.verdict({"survived": [second]}, [{"id": "m1", "category": "survived", "fingerprint": first["fingerprint"], "reason": "позже"}])
+
+        self.assertEqual((result["verdict"], result["inactive_waivers"][0]["status"]), ("fail", "stale"))
+        self.assertEqual(first["title"], second["title"])
+
+    def test_mutation_run_counters_do_not_invalidate_waiver(self):
+        item = {"id": "m1", "claim": "S-1-1", "file": "A.py", "old": "a", "new": "b", "status": "survived", "passed": 10}
+
+        first = gate.survived([item])[0]
+        second = gate.survived([{**item, "passed": 11, "failed": 0, "killers": []}])[0]
+
+        self.assertEqual(first["fingerprint"], second["fingerprint"])
+
+    def test_unmatched_waiver_keeps_previous_reason_without_claiming_it_is_current(self):
+        self.pins = []
+        self.waive()
+        self.pins = [dict(PIN)]
+
+        code, result = self.run_gate()
+
+        self.assertEqual((code, result["verdict"], result["waived"]), (0, "pass", []))
+        self.assertEqual(result["inactive_waivers"][0]["status"], "unmatched")
+        self.assertIn("прежняя причина: тест в следующей задаче", gate.report(result))
+
+    def test_invalid_waiver_category_or_fingerprint_has_actionable_error(self):
+        for fields, message in (({"category": "other"}, "category должна быть"),
+                                 ({"fingerprint": "abc"}, "скопируйте fingerprint")):
+            with self.subTest(fields=fields), contextlib.redirect_stderr(io.StringIO()) as out:
+                self.write("waivers.yaml", [{"id": "S-1-1", "reason": "позже", **fields}])
+                code, _ = self.run_gate()
+            self.assertEqual(code, 2)
+            self.assertIn(message, out.getvalue())
 
     def test_verify_does_not_change_signature_hash(self):
         assumption = dict(ASSUMPTIONS[0])

@@ -227,15 +227,14 @@ def status(spec_dir, pack=None, saved=None):
     rework_done = {item.strip() for item in (saved.get("rework_done") or "").split(",") if item.strip()}
     lock = task_pack.test_lock(draft, signed, rework_done)
     mark = approvals.abandoned(draft["change"])
-    result = gate.ABANDONED if mark else gate.verdict(gate.debt(spec_dir, mutations=saved.get("mutations") or None),
-                                                      gate.load_waivers(spec_dir / gate.WAIVERS_FILE))
+    result = gate.assess(spec_dir, mutations=saved.get("mutations") or None)
     facts = {"spec": str(spec_dir), "task": draft["change"].get("task") or spec_dir.name, "mode": draft["change"].get("mode") or "full",
              **({"abandoned": mark} if mark else {}),
              "counts": spec_facts(draft, signed, states), "forks": open_forks(draft, signed),
              "reworks": lock["open_reworks"], "tests_locked": lock["tests_locked"],
              "provisional": provisional(draft, signed, spec_dir), "pins": pin_facts(draft, signed, states, pinned),
              **({"pack": pack_facts(pack, saved, bool(mark))} if pack else {}),
-             "gate": {"verdict": result["verdict"], "total": result["total"], "debt": result["debt"]}}
+             "gate": result}
     facts.update(outside_touches(draft["change"], saved, spec_dir.resolve().name))
     facts.update(merged_facts(spec_dir))
     facts.update(base_facts(draft["change"], saved, bool(mark)))
@@ -312,6 +311,7 @@ def report(facts):
     if facts.get("base_error"):
         lines.append(f"Отставание от основной ветки не посчитано: {facts['base_error']}")
     lines.append(f"Долг: {facts['gate']['total']} ({facts['gate']['verdict']})")
+    lines += gate.scope_report(facts["gate"]["scope"]) + gate.waiver_report(facts["gate"]["inactive_waivers"])
     lines.append(f"Дальше: {facts['next']}")
     return "\n".join(lines)
 

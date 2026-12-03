@@ -1,0 +1,10 @@
+- id: S-1-1
+  title: Скидка на границе порога
+  given: сумма заказа равна 100
+  when: покупатель рассчитывает скидку
+  then: скидка равна 10
+  kind: guard
+  risk: medium
+  source: agent-proposal
+  rule: D-1-1
+  decisions: [D-1-2]

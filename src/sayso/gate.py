@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -12,7 +13,6 @@ from sayso.mutations import stop_process
 
 WAIVERS_FILE = "waivers.yaml"
 VERIFY_TIMEOUT = 60
-ABANDONED = {"verdict": "pass", "total": 0, "debt": {}, "waived": [], "abandoned": True}
 CATEGORIES = {
     "forks": "Развилки без действующей подписи",
     "unsigned": "Сценарии без действующей подписи",
@@ -22,6 +22,7 @@ CATEGORIES = {
     "assumptions_high": "Непроверенные допущения high",
     "unpinned_high": "Тесты high-сценариев без подписи",
 }
+SPEC_CATEGORIES = [key for key in CATEGORIES if key not in ("hidden", "survived")]
 
 
 def entries(data, source):
@@ -133,13 +134,26 @@ def unpinned_high(draft, signed, states, pinned):
             and (approvals.current_signature(signed, "scenario", scenario) or {}).get("verdict") == "approved"]
 
 
-def hidden(path):
+def compare_items(path):
     data = yaml.safe_load(Path(path).read_text()) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{path}: ожидается compare.yaml со списками claims и decisions")
-    return [{"id": item.get("id"), "title": approvals.flat(item.get("note")), "status": status}
-            for key, status in (("claims", "hidden"), ("decisions", "new"))
-            for item in entries(data.get(key), f"{path}: {key}") if item.get("status") == status]
+    return [(key, item) for key in ("claims", "decisions") for item in entries(data.get(key), f"{path}: {key}")]
+
+
+def fingerprint(category, source, item):
+    text = json.dumps({"category": category, "source": source, "debt": item}, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def bound(category, source, item):
+    return {**item, "fingerprint": fingerprint(category, source, item)}
+
+
+def hidden(items):
+    return [bound("hidden", {"kind": key, "item": item},
+                  {"id": item.get("id"), "title": approvals.flat(item.get("note")), "status": item.get("status")})
+            for key, item in items if item.get("status") == ("hidden" if key == "claims" else "new")]
 
 
 def mutation_point(item):
@@ -147,13 +161,14 @@ def mutation_point(item):
             **{key: item[key] for key in ("class", "why") if item.get(key)}}
 
 
-def survived(paths):
+def survived(items):
     """Выжившая с классом equivalent, diagnostic или runner разобрана и долгом не считается."""
-    return [mutation_point(item) for item in task_pack.mutation_items(paths).values() if triage.is_debt(item)]
+    return [bound("survived", {key: value for key, value in item.items() if key not in ("passed", "failed", "killers")}, mutation_point(item))
+            for item in items if triage.is_debt(item)]
 
 
-def triaged(paths):
-    return [mutation_point(item) for item in task_pack.mutation_items(paths).values()
+def triaged(items):
+    return [mutation_point(item) for item in items
             if item.get("status") != "killed" and not triage.is_debt(item)]
 
 
@@ -162,38 +177,115 @@ def load_waivers(path):
     for waiver in waivers:
         if not waiver.get("id") or not approvals.flat(waiver.get("reason")):
             raise ValueError(f"{path}: waiver {waiver.get('id', '?')} без id или reason")
-    return {waiver["id"]: approvals.flat(waiver["reason"]) for waiver in waivers}
+        if waiver.get("category") is not None and (not isinstance(waiver["category"], str) or waiver["category"] not in CATEGORIES):
+            raise ValueError(f"{path}: waiver {waiver['id']}: category должна быть одной из {', '.join(CATEGORIES)}")
+        value = waiver.get("fingerprint")
+        if value is not None and (not isinstance(value, str) or len(value) != 64 or any(char not in "0123456789abcdef" for char in value)):
+            raise ValueError(f"{path}: waiver {waiver['id']}: скопируйте fingerprint из текущего `sayso gate --json`")
+        waiver["reason"] = approvals.flat(waiver["reason"])
+        if waiver.get("at") is not None:
+            waiver["at"] = str(waiver["at"])
+    return waivers
 
 
-def debt(spec_dir, compare=None, mutations=None, failed=()):
-    draft = load_spec(spec_dir)
-    signed = {entry.get("id"): entry for entry in read_list(spec_dir / "approvals.yaml")}
+def debt(draft, signed, pinned, compared=(), mutated=(), failed=()):
     states = approvals.branch_states(draft, signed, approvals.exclusive_pairs(draft["scenario"]))
-    return {"forks": forks(draft, signed), "unsigned": unsigned(draft, signed, states), "provisional": provisional(draft, signed),
-            "hidden": hidden(compare) if compare else [], "survived": survived(mutations) if mutations else [],
-            "assumptions_high": assumptions_high(draft, signed, failed),
-            "unpinned_high": unpinned_high(draft, signed, states, read_list(spec_dir / pins.PINS_FILE))}
+    found = {"forks": forks(draft, signed), "unsigned": unsigned(draft, signed, states), "provisional": provisional(draft, signed),
+             "hidden": hidden(compared), "survived": survived(mutated),
+             "assumptions_high": assumptions_high(draft, signed, failed),
+             "unpinned_high": unpinned_high(draft, signed, states, pinned)}
+    sources = {item.get("id"): {"kind": kind, "item": item} for kind in approvals.DRAFT_FILES for item in draft[kind]}
+    for category in SPEC_CATEGORIES:
+        for index, item in enumerate(found[category]):
+            source = sources[item["id"]]
+            if category == "provisional":
+                source = {**source, "signature": {key: value for key, value in signed[item["id"]].items() if key not in ("by", "at", "hash")}}
+            if category == "unpinned_high":
+                source = {**source, "pins": [{key: entry.get(key) for key in ("test", "body_hash", "verdict", "stale")}
+                                             for entry in pinned if entry.get("scenario") == item["id"]]}
+            found[category][index] = bound(category, source, item)
+    return found
 
 
 def verdict(found, waivers):
     """Waiver не снимает долг, а смягчает вердикт: пункт остаётся в выводе."""
-    ids = [item["id"] for items in found.values() for item in items]
-    waived = [{"id": item_id, "reason": waivers[item_id]} for item_id in dict.fromkeys(ids) if item_id in waivers]
-    result = "pass" if not ids else "concerns" if all(item_id in waivers for item_id in ids) else "fail"
-    return {"verdict": result, "total": len(ids), "debt": found, "waived": waived}
+    current = [{"id": item["id"], "category": category, "fingerprint": item["fingerprint"]}
+               for category, items in found.items() for item in items]
+    waived, inactive = [], []
+    for waiver in waivers:
+        target = {key: waiver.get(key) for key in ("id", "category", "fingerprint")}
+        if target in current:
+            waived.append({**target, "reason": waiver["reason"]})
+        else:
+            matches = [item for item in current if item["id"] == waiver["id"]]
+            state = "legacy" if not waiver.get("category") or not waiver.get("fingerprint") else "stale" if matches else "unmatched"
+            inactive.append({**waiver, "status": state, "current": matches})
+    covered = [{key: item[key] for key in ("id", "category", "fingerprint")} for item in waived]
+    result = "pass" if not current else "concerns" if all(item in covered for item in current) else "fail"
+    return {"verdict": result, "total": len(current), "debt": found, "waived": waived, "inactive_waivers": inactive}
+
+
+def source_scope(path, items):
+    return {"status": "absent" if not path.exists() else "checked" if items else "empty", "items": items}
+
+
+def scope(spec_dir, compare, mutations, run_verify, abandoned=False):
+    result = {"spec": {"source": str(spec_dir), "categories": SPEC_CATEGORIES},
+              "compare": {"source": str(compare) if compare else None, "categories": ["hidden"]},
+              "mutations": {"source": str(mutations) if mutations else None, "categories": ["survived"]}, "verify": {"requested": run_verify}}
+    if abandoned:
+        return {key: {**value, "status": "skipped_abandoned"} for key, value in result.items()}
+    result["spec"]["status"] = "checked"
+    for key in ("compare", "mutations", "verify"):
+        result[key].update(status="not_requested" if key == "verify" else "not_provided", items=None)
+    return result
+
+
+def scope_report(scope):
+    lines = ["Область проверок:"]
+    for key, label in (("spec", "спека"), ("compare", "compare (hidden)"), ("mutations", "мутации (survived)"), ("verify", "verify")):
+        check = scope[key]
+        status = {"checked": "проверено", "empty": "проверено, пусто", "not_provided": "не передано — не проверялось",
+                  "not_requested": "не запрошено — команды не выполнялись", "skipped_abandoned": "пропущено: задача брошена"}[check["status"]]
+        detail = ""
+        if key == "spec" and check.get("sources"):
+            detail = "; " + ", ".join(f"{name}: {'отсутствует' if source['status'] == 'absent' else source['items']}"
+                                      for name, source in check["sources"].items())
+        elif check.get("items") is not None:
+            detail = f"; записей {check['items']}"
+        if check.get("source"):
+            detail += f"; источник {check['source']}"
+        lines.append(f"  {label}: {status}{detail}")
+    return lines
+
+
+def waiver_report(waivers):
+    lines = []
+    for waiver in waivers:
+        state = {"legacy": "legacy: нет category или fingerprint", "stale": "устарел: категория или содержание изменились",
+                 "unmatched": "нет совпадающего долга в этом запуске"}[waiver["status"]]
+        lines.append(f"Waiver {waiver['id']} не действует ({state}); прежняя причина: {waiver['reason']}")
+        for item in waiver["current"]:
+            lines.append(f"  Владелец: перепроверьте пункт и, только если принимаете текущий долг, обновите waivers.yaml: "
+                         f"id={item['id']}, category={item['category']}, fingerprint={item['fingerprint']}; заново укажите by, at, reason")
+        if not waiver["current"]:
+            lines.append("  Владелец: запустите gate с нужными --compare/--mutations/--verify и проверьте долг; не продлевайте waiver автоматически")
+    return lines
 
 
 def report(result):
-    reasons = {waiver["id"]: waiver["reason"] for waiver in result["waived"]}
-    lines = [f"Вердикт: {result['verdict']}, долг {result['total']}, под waiver {len(reasons)}"]
+    reasons = {(waiver["category"], waiver["id"], waiver["fingerprint"]): waiver["reason"] for waiver in result["waived"]}
+    lines = [f"Вердикт: {result['verdict']}, долг {result['total']}, под waiver {len(reasons)}", *scope_report(result["scope"])]
     for category, items in result["debt"].items():
         if items:
             lines.append(f"{CATEGORIES[category]} ({len(items)}):")
             for item in items:
                 text = ", ".join(part for part in (item.get("status") if category == "survived" else "", triage.class_text(item),
                                                    "проверка не прошла" if item.get("verify") == "failed" else "", item["title"]) if part)
-                waiver = f" — waiver: {reasons[item['id']]}" if item["id"] in reasons else ""
-                lines.append(f"  {item['id']}  {text}{waiver}")
+                reason = reasons.get((category, item["id"], item["fingerprint"]))
+                waiver = f" — waiver: {reason}" if reason else ""
+                lines.append(f"  {item['id']}  {text}{waiver} [category={category}, fingerprint={item['fingerprint']}]")
+    lines += waiver_report(result["inactive_waivers"])
     if result.get("triaged"):
         lines.append(f"Выжившие мутации с классом, не долг ({len(result['triaged'])}):")
         lines += [f"  {item['id']}  {item['status']}, {triage.class_text(item)}, {item['title']}" for item in result["triaged"]]
@@ -203,14 +295,31 @@ def report(result):
     return "\n".join(lines)
 
 
-def assess(spec_dir, args):
-    checks = verify(load_spec(spec_dir), verify_dir(spec_dir)) if args.verify else None
+def assess(spec_dir, compare=None, mutations=None, run_verify=False):
+    draft = load_spec(spec_dir)
+    if approvals.abandoned(draft["change"]):
+        return {"verdict": "pass", "total": 0, "debt": {}, "waived": [], "inactive_waivers": [], "abandoned": True,
+                "scope": scope(spec_dir, compare, mutations, run_verify, abandoned=True)}
+    records = read_list(spec_dir / "approvals.yaml")
+    signed = {entry.get("id"): entry for entry in records}
+    pinned = read_list(spec_dir / pins.PINS_FILE)
+    waivers = load_waivers(spec_dir / WAIVERS_FILE)
+    compared = compare_items(compare) if compare else []
+    mutated = list(task_pack.mutation_items(mutations).values()) if mutations else []
+    checks = verify(draft, verify_dir(spec_dir)) if run_verify else None
     failed = {check["id"] for check in checks or [] if not check["ok"]}
-    result = verdict(debt(spec_dir, args.compare, args.mutations, failed), load_waivers(spec_dir / WAIVERS_FILE))
+    result = verdict(debt(draft, signed, pinned, compared, mutated, failed), waivers)
+    result["scope"] = scope(spec_dir, compare, mutations, run_verify)
+    counts = {name: len(draft[kind]) for kind, name in approvals.DRAFT_FILES.items()}
+    counts.update({"approvals.yaml": len(records), pins.PINS_FILE: len(pinned), WAIVERS_FILE: len(waivers)})
+    result["scope"]["spec"]["sources"] = {name: source_scope(spec_dir / name, count) for name, count in counts.items()}
+    for key, provided, items in (("compare", compare, compared), ("mutations", mutations, mutated), ("verify", run_verify, checks)):
+        if provided:
+            result["scope"][key].update(status="checked" if items else "empty", items=len(items))
     if checks is not None:
         result["verified"] = checks
-    if args.mutations:
-        result["triaged"] = triaged(args.mutations)
+    if mutations:
+        result["triaged"] = triaged(mutated)
     return result
 
 
@@ -227,7 +336,7 @@ def main(argv=None, prog=None):
     spec_dir = Path(args.spec)
     try:
         mark = approvals.abandoned(load_spec(spec_dir)["change"])
-        result = dict(ABANDONED) if mark else assess(spec_dir, args)
+        result = assess(spec_dir, args.compare, args.mutations, args.verify)
     except (OSError, ValueError, yaml.YAMLError) as error:
         print(f"gate: {error}", file=sys.stderr)
         return 2
@@ -235,7 +344,7 @@ def main(argv=None, prog=None):
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out).write_text(text + "\n")
-    print(text if args.json else f"{approvals.abandoned_text(mark)} — долга нет\n{report(result)}" if mark else report(result))
+    print(text if args.json else f"{approvals.abandoned_text(mark)} — проверки долга пропущены\n{report(result)}" if mark else report(result))
     failing = ("fail", "concerns") if args.fail_on == "concerns" else ("fail",)
     return 1 if result["verdict"] in failing else 0
 

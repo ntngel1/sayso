@@ -19,8 +19,13 @@ def digest(data):
 
 
 def merge_hooks(existing, generated):
+    commands = {handler["command"] for groups in generated["hooks"].values() for group in groups for handler in group["hooks"]}
     result = {**existing, "hooks": {event: [dict(group, hooks=list(group.get("hooks", []))) for group in groups]
                                      for event, groups in existing.get("hooks", {}).items()}}
+    for event, groups in result["hooks"].items():
+        for group in groups:
+            group["hooks"] = [handler for handler in group["hooks"] if handler.get("command") not in commands]
+        result["hooks"][event] = [group for group in groups if group["hooks"]]
     for event, groups in generated["hooks"].items():
         destination = result["hooks"].setdefault(event, [])
         for group in groups:
