@@ -37,7 +37,8 @@ def pinned_test(test, source):
         return {**test_key(test), "found": False}
     first, last = source["line"], source["line"] + len(source["lines"]) - 1
     return {**test_key(test), "found": True, "file": source["file"], "line": first, "end": last,
-            "truncated": source["truncated"], "body_hash": body_hash(source["lines"]),
+            "truncated": source["truncated"],
+            **({} if source["truncated"] else {"body_hash": body_hash(source["lines"])}),
             "excerpt": {"ref": f"{source['file']}:{first}-{last}", "path": source["file"], "focus": [first, first],
                         "lines": [[first + n, text, False] for n, text in enumerate(source["lines"])], "kinds": line_kinds(source["lines"])}}
 

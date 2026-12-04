@@ -7,7 +7,7 @@ import time
 
 import yaml
 
-from sayso import approvals, chat, effective, files, gate, pins, rebuild, respond, rounds, serve, task_pack, validate, weakening
+from sayso import approvals, chat, effective, files, freshness, gate, pin_pack, pins, rebuild, respond, rounds, serve, task_pack, validate, weakening
 
 MAX_IDS = 8
 
@@ -17,7 +17,7 @@ def ids_text(ids):
     return ", ".join(ids[:MAX_IDS]) + more
 
 
-def spec_facts(draft, signed, states):
+def spec_facts(draft, signed, states, failed=()):
     scenarios, decisions = draft["scenario"], draft["decision"]
     return {
         "scenarios": {"total": len(scenarios),
@@ -27,7 +27,7 @@ def spec_facts(draft, signed, states):
         "decisions": {"total": len(decisions),
                       "signed": sum(1 for item in decisions if approvals.current_signature(signed, "decision", item)),
                       "open": len(gate.forks(draft, signed))},
-        "assumptions": {"total": len(draft["assumption"]), "high_unconfirmed": len(gate.assumptions_high(draft, signed))},
+        "assumptions": {"total": len(draft["assumption"]), "high_unconfirmed": len(gate.assumptions_high(draft, signed, failed))},
     }
 
 
@@ -36,11 +36,6 @@ def open_forks(draft, signed):
     return [{"id": item["id"], "title": approvals.flat(item.get("title")), "raised": item.get("raised"),
              "blocking": bool(item.get("blocking")), "implemented": item.get("implemented")}
             for item in draft["decision"] if item.get("id") in found]
-
-
-def provisional(draft, signed, spec_dir):
-    records = {record.get("id"): record for record in gate.read_list(spec_dir / approvals.PRODUCT_FILE)}
-    return [{**item, "status": records.get(item["id"], {}).get("status", "open")} for item in gate.provisional(draft, signed)]
 
 
 def pin_facts(draft, signed, states, pinned):
@@ -80,6 +75,17 @@ def responder_on(pack):
     return bool(respond.lock_holder(serve.DEFAULT_REGISTRY)) and respond.enabled(pack)
 
 
+def pin_cards(pack):
+    items = (rounds.read_complete_json(pack / "claims.json") or {}).get("items", [])
+    cards = [item for item in items if "pin" in item]
+    unidentified = [{"scenario": item["scenario"], "test": pin_pack.test_key(test),
+                     "reason": "incomplete" if test.get("found") else "missing"}
+                    for item in cards for test in item["pin"].get("tests", []) if not test.get("found") or test.get("truncated")]
+    return {"total": len(cards), "signed": sum(bool(item.get("readonly")) for item in cards),
+            "queued": sum(item.get("section") == "tests" and not item.get("readonly") for item in cards),
+            "unidentified_bodies": unidentified}
+
+
 def pack_facts(pack, saved, abandoned=False):
     """У брошенного изменения «отстал» и устаревшие пункты не считаются: Stop-хук не должен требовать пересборки."""
     meta = rounds.read_complete_json(pack / "pack.json") or {}
@@ -89,6 +95,8 @@ def pack_facts(pack, saved, abandoned=False):
     facts = {"path": str(pack), "repo": repo, "head": head, "worktree_head": worktree_head, "session": saved.get("session") or "",
              "codex_session": saved.get("codex_session") or "",
              "behind": not abandoned and bool(head) and not worktree_head.startswith(head),
+             "changed_inputs": freshness.differences(pack, saved) if not abandoned else {},
+             "built_inputs": rounds.read_complete_json(pack / freshness.MANIFEST), "pin_cards": pin_cards(pack),
              "stale_items": [item["id"] for item in validate.stale_items(repo, pack, head)] if head and not abandoned else [],
              "open_rounds": [item["round"] for item in rounds.open_rounds(pack)], "rounds": len(rounds.load_rounds(pack)),
              "unclaimed_rounds": unclaimed(pack), "listening": bool(rounds.listener(pack)), "responder": responder_on(pack),
@@ -172,7 +180,11 @@ def phase(facts, signed, implementing):
         return "implement"
     if facts["pins"]["stale"] or facts["pins"]["missing"]:
         return "pin"
-    return "ready" if facts["gate"]["verdict"] == "pass" else "verify"
+    return "ready" if facts["gate"]["verdict"] == "pass" and not pack_stale(facts.get("pack") or {}) else "verify"
+
+
+def pack_stale(pack):
+    return any(pack.get(key) for key in ("behind", "changed_inputs", "stale_items"))
 
 
 def chat_hint(pack):
@@ -188,7 +200,7 @@ def next_step(facts):
     unpinned = facts["pins"]["missing_ids"] + facts["pins"]["stale_ids"]
     if facts.get("abandoned"):
         return "удали папку изменения или сними abandoned"
-    if pack.get("behind"):
+    if pack.get("behind") or pack.get("changed_inputs"):
         return f"пересобери: `sayso rebuild {pack['path']}`"
     if pack.get("stale_items"):
         return f"перепроверь пункты {ids_text(pack['stale_items'])} и пересобери: `sayso rebuild {pack['path']}`"
@@ -218,7 +230,7 @@ def next_step(facts):
     return "готово к мержу"
 
 
-def status(spec_dir, pack=None, saved=None):
+def status(spec_dir, pack=None, saved=None, run_verify=False):
     saved = saved or {}
     draft = gate.load_spec(spec_dir)
     signed = {entry.get("id"): entry for entry in gate.read_list(spec_dir / "approvals.yaml")}
@@ -227,12 +239,18 @@ def status(spec_dir, pack=None, saved=None):
     rework_done = {item.strip() for item in (saved.get("rework_done") or "").split(",") if item.strip()}
     lock = task_pack.test_lock(draft, signed, rework_done)
     mark = approvals.abandoned(draft["change"])
-    result = gate.assess(spec_dir, mutations=saved.get("mutations") or None)
+    compare = Path(saved["verify"]) / "compare.yaml" if saved.get("verify") else None
+    result = gate.assess(spec_dir, compare=compare if compare and compare.exists() else None,
+                         mutations=saved.get("mutations") or None, run_verify=run_verify, repo=saved.get("repo"))
+    failed = {check["id"] for check in result.get("verified", []) if not check["ok"]}
+    records = {record["id"]: record for record in gate.read_list(spec_dir / approvals.PRODUCT_FILE)}
+    products = task_pack.product_items(draft, signed, records)
     facts = {"spec": str(spec_dir), "task": draft["change"].get("task") or spec_dir.name, "mode": draft["change"].get("mode") or "full",
              **({"abandoned": mark} if mark else {}),
-             "counts": spec_facts(draft, signed, states), "forks": open_forks(draft, signed),
+             "counts": spec_facts(draft, signed, states, failed), "forks": open_forks(draft, signed),
              "reworks": lock["open_reworks"], "tests_locked": lock["tests_locked"],
-             "provisional": provisional(draft, signed, spec_dir), "pins": pin_facts(draft, signed, states, pinned),
+             "product_questions": products, "provisional": [item for item in products if item["status"] != "closed"],
+             "pins": pin_facts(draft, signed, states, pinned),
              **({"pack": pack_facts(pack, saved, bool(mark))} if pack else {}),
              "gate": result}
     facts.update(outside_touches(draft["change"], saved, spec_dir.resolve().name))
@@ -278,6 +296,8 @@ def report(facts):
                      f"{' — отстал' if pack['behind'] else ''}")
         if pack["stale_items"]:
             lines.append(f"Устарели пункты: {ids_text(pack['stale_items'])}")
+        if pack.get("changed_inputs"):
+            lines.append(f"Входы пакета изменились: {', '.join(pack['changed_inputs'])}")
         if pack["unproven"]["mutations"] or pack["unproven"]["judge"]:
             lines.append(f"Тесты high в очереди без доказательства: мутации не прогонялись — {len(pack['unproven']['mutations'])}, "
                          f"нет ни мутации, ни судьи — {len(pack['unproven']['judge'])}")
@@ -311,6 +331,9 @@ def report(facts):
     if facts.get("base_error"):
         lines.append(f"Отставание от основной ветки не посчитано: {facts['base_error']}")
     lines.append(f"Долг: {facts['gate']['total']} ({facts['gate']['verdict']})")
+    for check in facts["gate"].get("verified", []):
+        if not check["ok"]:
+            lines.append(f"Проверка {check['id']} не прошла — {check['tail']}")
     lines += gate.scope_report(facts["gate"]["scope"]) + gate.waiver_report(facts["gate"]["inactive_waivers"])
     lines.append(f"Дальше: {facts['next']}")
     return "\n".join(lines)
@@ -321,21 +344,28 @@ def main(argv=None, prog=None):
     parser.add_argument("--spec", help="каталог спеки изменения spec/changes/KO-<n>; по умолчанию — из pack.yaml пакета")
     parser.add_argument("--pack", help="каталог пакета задачи с pack.yaml")
     parser.add_argument("--json", action="store_true", help="факты JSON в stdout вместо текста")
+    parser.add_argument("--verify", action="store_true", help="выполнить verify.command допущений и включить результаты в сводку")
+    parser.add_argument("--check-fresh", action="store_true", help="код 1, если пакет собран на устаревших входах или коммитах")
     args = parser.parse_args(argv)
     if not args.spec and not args.pack:
         parser.error("нужен --spec или --pack")
+    if args.check_fresh and not args.pack:
+        parser.error("--check-fresh требует --pack")
     try:
         pack = Path(args.pack).resolve() if args.pack else None
         saved = rebuild.load(pack) if pack else {}
         spec = args.spec or saved.get("spec")
         if not spec:
             raise ValueError(f"{pack / task_pack.PACK_ARGS}: нет spec")
-        facts = status(Path(spec), pack, saved)
+        if args.check_fresh and Path(spec).resolve() != Path(saved["spec"]).resolve():
+            raise ValueError("--check-fresh требует спеку, указанную в pack.yaml")
+        facts = status(Path(spec), pack, saved, run_verify=args.verify)
     except (OSError, ValueError, KeyError, yaml.YAMLError, subprocess.CalledProcessError) as error:
         print(f"status: {error}", file=sys.stderr)
         return 2
     print(json.dumps(facts, ensure_ascii=False, indent=1) if args.json else report(facts))
-    return 0
+    state = facts.get("pack") or {}
+    return int(args.check_fresh and pack_stale(state))
 
 
 if __name__ == "__main__":

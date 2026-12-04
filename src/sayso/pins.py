@@ -53,6 +53,9 @@ def build(pack, spec, journal, by, previous=(), now=None, prefix=""):
         if not all(test["found"] for test in tests):
             skipped.append(f"{scenario_id}: тело теста не найдено в worktree, подписывать нечего")
             continue
+        if any(test.get("truncated") or not test.get("body_hash") for test in tests):
+            skipped.append(f"{scenario_id}: полное тело теста не определено, подпись недоступна")
+            continue
         for test in tests:
             key = pin_pack.test_key(test)
             entry = {"scenario": scenario_id, "test": key, **({"repo": test["repo"]} if test.get("repo") else {}), "body_hash": test["body_hash"], "by": by, "at": at,
@@ -121,8 +124,8 @@ def current_bodies(pack, prefix):
     for item in (rounds.read_complete_json(Path(pack) / "claims.json") or {}).get("items", []):
         if item["id"].startswith(prefix) and "pin" in item:
             for test in item["pin"]["tests"]:
-                if test.get("body_hash"):
-                    bodies[(item["scenario"], *pin_pack.test_key(test).values())] = test["body_hash"]
+                if test.get("found"):
+                    bodies[(item["scenario"], *pin_pack.test_key(test).values())] = None if test.get("truncated") else test.get("body_hash")
     return bodies
 
 
@@ -144,12 +147,12 @@ def mark_stale(entries, bodies):
     Тест, которого нет в пакете, не трогаем: сверить не с чем."""
     marked = []
     for entry in entries:
-        body = bodies.get((entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values()))
-        if body is None:
+        key = (entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values())
+        if key not in bodies:
             marked.append(entry)
             continue
         rest = {key: value for key, value in entry.items() if key != "stale"}
-        marked.append({**rest, "stale": True} if body != entry.get("body_hash") else rest)
+        marked.append({**rest, "stale": True} if bodies[key] != entry.get("body_hash") else rest)
     return marked
 
 
@@ -227,7 +230,7 @@ def check(report, claims, pins_path):
                 if claim.get("risk") == "high":
                     report.warn(where, f"нет подписи «тест про это» в {PINS_FILE} для {named}")
             elif not test.get("body_hash"):
-                report.warn(where, f"тело {named} не найдено в worktree, подпись не сверить")
+                report.warn(where, f"полное тело {named} не определено, подпись не сверить")
             elif entry.get("body_hash") != test["body_hash"] and entry.get("stale"):
                 report.warn(where, f"тело {named} изменилось после подписи, подпись устарела")
             elif entry.get("body_hash") != test["body_hash"]:

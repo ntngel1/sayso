@@ -10,7 +10,7 @@ from unittest import mock
 
 import yaml
 
-from sayso import approvals, gate, respond, rounds, serve, status, validate
+from sayso import approvals, freshness, gate, respond, rounds, serve, status, validate
 
 SCENARIOS = [{"id": "S-1-1", "title": "Админ возвращает продажу", "given": "продажа оплачена", "when": "админ вызывает возврат",
               "then": "ответ 200", "kind": "new", "risk": "high"},
@@ -63,9 +63,18 @@ class StatusTests(unittest.TestCase):
         pack = self.root / "local/review-pack/ko-1"
         pack.mkdir(parents=True)
         (pack / "pack.json").write_text(json.dumps({"title": "KO-1", "head": self.git("rev-parse", "HEAD").strip(), "task": True}))
-        (pack / "pack.yaml").write_text(yaml.safe_dump({"spec": str(self.spec), "journal": str(self.root / "journal.yaml"),
-                                                        "repo": str(self.root), "mutations": "", "rework_done": ""}))
+        saved = {"spec": str(self.spec), "journal": str(self.root / "journal.yaml"),
+                 "repo": str(self.root), "mutations": "", "rework_done": ""}
+        (pack / "pack.yaml").write_text(yaml.safe_dump(saved))
+        self.capture_pack(pack, saved)
         return pack
+
+    def capture_pack(self, pack, saved):
+        captured = freshness.capture(saved)
+        rounds.write_json(pack / freshness.MANIFEST, captured)
+        (pack / "page.html").write_text("<main>KO-1</main>")
+        rounds.write_json(pack / "data.json", {"title": "KO-1"})
+        freshness.publish_page(pack, captured, pack / "page.html")
 
     def status(self, *flags):
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -78,6 +87,101 @@ class StatusTests(unittest.TestCase):
 
         self.assertEqual((facts["task"], facts["phase"]), ("KO-1", "intake"))
         self.assertEqual(facts["counts"]["scenarios"], {"total": 2, "signed": 0, "unsigned": 1, "guard": 1})
+
+    def test_check_fresh_rejects_changed_evidence_without_head_change(self):
+        pack = self.make_pack()
+        (self.root / "journal.yaml").write_text("[]\n")
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = status.main(["--pack", str(pack), "--check-fresh", "--json"])
+
+        state = json.loads(out.getvalue())["pack"]
+        self.assertEqual(code, 1)
+        self.assertFalse(state["behind"])
+        self.assertEqual(state["changed_inputs"], {"files": [str(self.root / "journal.yaml")]})
+
+    def test_check_fresh_rejects_page_left_from_an_earlier_build(self):
+        self.sign()
+        self.write("pins.yaml", [PIN])
+        pack = self.make_pack()
+        saved = yaml.safe_load((pack / "pack.yaml").read_text())
+        rounds.write_json(pack / freshness.MANIFEST, freshness.capture(saved))
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = status.main(["--pack", str(pack), "--check-fresh", "--json"])
+
+        self.assertEqual(code, 1)
+        facts = json.loads(out.getvalue())
+        self.assertEqual(facts["phase"], "verify")
+        self.assertEqual(facts["pack"]["changed_inputs"], {"page": "нет готовой страницы для этих входов"})
+
+    def test_pack_status_verifies_assumptions_in_its_own_repository(self):
+        self.write("assumptions.yaml", [{"id": "A-1-1", "title": "Файл в корне", "severity": "high",
+                                          "verify": {"command": "test -f a.txt"}}])
+        pack = self.make_pack()
+
+        facts = self.status("--pack", str(pack), "--verify")
+
+        self.assertTrue(facts["gate"]["verified"][0]["ok"])
+
+    def test_pack_detects_extra_worktree_head_change_even_when_reference_is_pinned(self):
+        extra = self.root.parent / f"{self.root.name}-extra"
+        self.git("worktree", "add", "-qd", str(extra), "HEAD")
+        self.addCleanup(self.git, "worktree", "remove", str(extra))
+        pinned = self.git("rev-parse", "HEAD").strip()
+        pack = self.make_pack()
+        saved = yaml.safe_load((pack / "pack.yaml").read_text())
+        saved["repo_extra"] = f"extra={extra}@{pinned}"
+        (pack / "pack.yaml").write_text(yaml.safe_dump(saved))
+        self.capture_pack(pack, saved)
+        self.git("-C", str(extra), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty", "-qm", "next")
+
+        state = self.status("--pack", str(pack))["pack"]
+
+        self.assertFalse(state["behind"])
+        self.assertEqual(state["changed_inputs"], {"repositories": ["extra"]})
+        self.assertEqual(state["built_inputs"]["repositories"]["extra"]["revision"], pinned)
+
+    def test_pack_detects_untracked_test_source_change(self):
+        (self.root / "spec/config.yaml").write_text("test_index: scalatest\n")
+        source = self.root / "RefundSpec.scala"
+        source.write_text('class RefundSpec { "refund" in { assert(true) } }\n')
+        pack = self.make_pack()
+        source.write_text(source.read_text().replace("assert(true)", "assert(false)"))
+
+        state = self.status("--pack", str(pack))["pack"]
+
+        self.assertEqual(state["changed_inputs"], {"repositories": ["primary"]})
+
+    def test_confirmed_product_answer_removes_debt_without_rewriting_signature(self):
+        question = "нужен ли 409?"
+        self.signed["D-1-1"].update(provisional=True, question=question)
+        self.sign()
+        original = (self.spec / "approvals.yaml").read_bytes()
+        signature = {"hash": approvals.item_hash("decision", DECISIONS[0]), "chosen": "a"}
+        self.write(approvals.PRODUCT_FILE, [{"id": "D-1-1", "status": "closed", "resolution": "confirmed",
+                                             "question": question, "signature": signature}])
+        pack = self.make_pack()
+
+        facts = self.status("--pack", str(pack))
+
+        self.assertEqual(facts["gate"]["debt"]["provisional"], [])
+        self.assertEqual(facts["product_questions"][0]["status"], "closed")
+        self.assertEqual((self.spec / "approvals.yaml").read_bytes(), original)
+
+    def test_prior_answer_does_not_close_the_same_question_about_another_choice(self):
+        question = "нужен ли такой ответ?"
+        self.signed["D-1-1"].update(chosen="b", provisional=True, question=question)
+        self.sign()
+        records = [{"id": "D-1-1", "status": "closed", "resolution": "confirmed", "question": question,
+                    "signature": {"hash": approvals.item_hash("decision", DECISIONS[0]), "chosen": "a"}}]
+        self.write(approvals.PRODUCT_FILE, records)
+        pack = self.make_pack()
+
+        facts = self.status("--pack", str(pack))
+
+        self.assertEqual(facts["product_questions"][0]["status"], "open")
+        self.assertEqual([item["id"] for item in facts["gate"]["debt"]["provisional"]], ["D-1-1"])
 
     def test_open_blocking_fork_waits_for_owner(self):
         del self.signed["D-1-2"]

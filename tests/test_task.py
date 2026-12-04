@@ -856,7 +856,8 @@ class ProductQuestionTests(TaskFixture):
         products = self.products()
 
         self.assertEqual(products["D-1-1"], {"id": "D-1-1", "title": "Ответ при недоступном Redis", "summary": "", "chosen": "b: 503",
-                                             "question": "нужно ли письмо?", "status": "open"})
+                                             "question": "нужно ли письмо?", "status": "open",
+                                             "signature": {"hash": self.d1["hash"], "chosen": "b"}})
         self.assertEqual((products["D-1-2"]["status"], products["D-1-2"]["asked_at"]), ("asked", "2026-11-05"))
         self.assertNotIn("product:D-1-1", self.build_task())
 
@@ -875,7 +876,8 @@ class ProductQuestionTests(TaskFixture):
         self.assertEqual(signed["D-1-1"], {key: value for key, value in self.d1.items() if key not in ("provisional", "question")})
         self.assertEqual((signed["D-1-2"]["chosen"], "provisional" in signed["D-1-2"]), ("b", False))
         self.assertEqual(records["D-1-1"], {"id": "D-1-1", "status": "closed", "closed_at": "2026-11-06", "resolution": "confirmed",
-                                            "note": "да, всегда", "question": "нужно ли письмо?"})
+                                            "note": "да, всегда", "question": "нужно ли письмо?",
+                                            "signature": {"hash": self.d1["hash"], "chosen": "b"}})
         self.assertEqual((records["D-1-2"]["resolution"], records["D-1-2"]["question"]), ("rechosen", "устроит ли?"))
 
     def test_approve_takes_new_choice_of_signed_decision_reopened_by_owner(self):
@@ -1038,12 +1040,23 @@ console.log(JSON.stringify([drafts, payload, productDrafts().map(e => e.id), ver
 
     def test_questions_prints_only_open_and_asked_ones(self):
         draft = approvals.load_draft(self.spec)
+        closed = {"status": "closed", "question": self.d1["question"], "resolution": "confirmed",
+                  "signature": approvals.product_signature(self.d1)}
 
-        text = questions.render(draft, [self.d1, self.d2, {**self.d1, "id": "D-1-9"}], {"D-1-2": "asked", "D-1-9": "closed"})
+        text = questions.render(draft, [self.d1, self.d2, {**self.d1, "id": "D-1-9"}], {"D-1-2": {"status": "asked"}, "D-1-9": closed})
 
         self.assertIn("**D-1-1 Ответ при недоступном Redis** — выбрано: b: 503", text)
         self.assertIn("**D-1-2 Блокирующая развилка** (задан)", text)
         self.assertNotIn("D-1-9", text)
+
+    def test_questions_prints_new_question_after_prior_confirmation(self):
+        draft = approvals.load_draft(self.spec)
+        previous = {"status": "closed", "resolution": "confirmed", "question": self.d1["question"],
+                    "signature": approvals.product_signature(self.d1)}
+
+        text = questions.render(draft, [{**self.d1, "question": "какое письмо отправлять?"}], {"D-1-1": previous})
+
+        self.assertIn("какое письмо отправлять?", text)
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
     def test_product_list_shows_buttons_for_open_questions_and_copies_only_open_ones(self):

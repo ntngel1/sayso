@@ -459,25 +459,47 @@ def product_records(pack, spec_dir, signed):
     сохраняется в записи, чтобы закрытый остался читаемым, когда с подписи снимут `provisional`."""
     path = Path(spec_dir) / PRODUCT_FILE
     records = {record["id"]: record for record in (yaml.safe_load(path.read_text()) or [] if path.exists() else [])}
-    questions = {entry.get("id"): entry.get("question") for entry in signed if entry.get("question")}
+    pending = {entry.get("id"): entry for entry in signed if entry.get("provisional")}
     verdicts = rounds.read_complete_json(Path(pack) / "verdicts.json") or {}
     for key, verdict in verdicts.items():
         if not key.startswith(PRODUCT_PREFIX) or not isinstance(verdict, dict) or verdict.get("status") not in ("open", "asked", "closed"):
             continue
         item_id = key[len(PRODUCT_PREFIX):]
+        previous = records.get(item_id, {})
+        entry = pending.get(item_id, {})
+        question = verdict.get("question") or previous.get("question") or entry.get("question")
+        identity = verdict.get("signature") or previous.get("signature") or product_signature(entry)
         record = {"id": item_id, "status": verdict["status"],
                   **{field: verdict[field] for field in ("asked_at", "closed_at", "resolution") if verdict.get(field)},
                   **({"note": verdict["note"].strip()} if (verdict.get("note") or "").strip() else {}),
-                  **({"question": questions.get(item_id) or records.get(item_id, {}).get("question")} if questions.get(item_id) or records.get(item_id, {}).get("question") else {})}
+                  **({"question": question} if question else {}),
+                  **({"signature": identity} if identity else {})}
         records[item_id] = record
     return list(records.values())
 
 
 def clear_answered(entries, records):
     """Подтверждённый или снятый вопрос снимает `provisional` и `question` с подписи; хэш не меняется."""
-    answered = {record["id"] for record in records if record.get("status") == "closed" and record.get("resolution") in ("confirmed", "withdrawn")}
-    return [{key: value for key, value in entry.items() if key not in ("provisional", "question")} if entry.get("id") in answered else entry
+    by_id = {record["id"]: record for record in records}
+    return [{key: value for key, value in entry.items() if key not in ("provisional", "question")}
+            if entry.get("provisional") and product_record(entry, by_id.get(entry.get("id"), {})).get("status") == "closed" else entry
             for entry in entries]
+
+
+def product_signature(entry):
+    return {key: entry[key] for key in ("hash", "chosen", "own", "verdict") if key in entry}
+
+
+def product_record(entry, record):
+    if not record or not entry.get("provisional"):
+        return record
+    same_question = flat(entry.get("question")) == flat(record.get("question"))
+    identity = product_signature(entry)
+    same_signature = identity and identity == record.get("signature")
+    if (record.get("question") and not same_question) or (record.get("signature") and not same_signature):
+        return {}
+    confirmed = same_question and same_signature and record.get("resolution") in ("confirmed", "withdrawn")
+    return {} if record.get("status") == "closed" and not confirmed else record
 
 
 def main(argv=None, prog=None):

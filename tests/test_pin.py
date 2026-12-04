@@ -141,8 +141,44 @@ class TestSourceTests(unittest.TestCase):
 
         self.assertEqual((len(body), truncated), (scalatest.BODY_LIMIT, True))
 
+    def test_body_with_fixture_on_next_line_includes_its_assertions(self):
+        lines = ['"проверка" in', "  withFixture(Table(1, 2)) { value =>", "    value mustBe 1", "  }"]
+
+        self.assertEqual(scalatest.source_body(lines, 1), (lines, False))
+
+    def test_body_with_unsupported_continuation_or_interpolation_is_incomplete(self):
+        for lines in (['"проверка" in { Future.successful(1) }.map { n => assert(n == 1) }'],
+                      ['"проверка" in { Future.successful(1) }', "  .map { n => assert(n == 1) }"],
+                      ['"проверка" in {', '  val value = s"${"}"}"', "  assert(value.nonEmpty)", "}"]):
+            with self.subTest(lines=lines):
+                self.assertTrue(scalatest.source_body(lines, 1)[1])
+
 
 class PinPackTests(PinFixture):
+
+    def test_full_test_body_includes_assertion_after_sixty_lines(self):
+        lines = SCALA.splitlines()
+        index = next(i for i, line in enumerate(lines) if '"S-1-1 админ возвращает продажу" in {' in line)
+        lines[index + 1:index + 1] = ["      setup()"] * 65 + ["      // }"]
+        self.write(SPEC_FILE, "\n".join(lines))
+
+        test = self.build_pack()["S-1-1"]["pin"]["tests"][0]
+
+        self.assertFalse(test["truncated"])
+        self.assertEqual(test["excerpt"]["lines"][-2][1].strip(), "response.status mustBe 200")
+
+    def test_pin_rejects_an_incomplete_test_body(self):
+        self.write(SPEC_FILE, SCALA.replace(
+            '"S-1-1 админ возвращает продажу" in {',
+            '"S-1-1 админ возвращает продажу" in checkRefund /* fixture */ {'))
+        claim = self.build_pack()["S-1-1"]
+
+        self.assertTrue(claim["pin"]["tests"][0]["truncated"])
+        self.assertNotIn("body_hash", claim["pin"]["tests"][0])
+        entries, output = self.approve({"S-1-1": {"v": "ok"}})
+
+        self.assertEqual(entries, [])
+        self.assertIn("полное тело теста не определено", output)
 
     def test_card_carries_scenario_and_body_of_its_test_from_worktree(self):
         claim = self.build_pack()["S-1-1"]

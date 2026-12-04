@@ -1,4 +1,5 @@
 import argparse
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -62,9 +63,10 @@ def unsigned(draft, signed, states):
             and states.get(scenario["id"], ("",))[0] != "dropped" and not approvals.current_signature(signed, "scenario", scenario)]
 
 
-def provisional(draft, signed):
-    return [point(item, question=approvals.flat(entry.get("question"))) for kind in approvals.DRAFT_FILES for item in draft[kind]
-            for entry in [approvals.current_signature(signed, kind, item)] if entry and entry.get("provisional")]
+def provisional(draft, signed, records=()):
+    return [point(item, question=item["question"])
+            for item in task_pack.product_items(draft, signed, {record["id"]: record for record in records})
+            if item["status"] != "closed"]
 
 
 def assumptions_high(draft, signed, failed=()):
@@ -188,9 +190,9 @@ def load_waivers(path):
     return waivers
 
 
-def debt(draft, signed, pinned, compared=(), mutated=(), failed=()):
+def debt(draft, signed, pinned, compared=(), mutated=(), failed=(), products=()):
     states = approvals.branch_states(draft, signed, approvals.exclusive_pairs(draft["scenario"]))
-    found = {"forks": forks(draft, signed), "unsigned": unsigned(draft, signed, states), "provisional": provisional(draft, signed),
+    found = {"forks": forks(draft, signed), "unsigned": unsigned(draft, signed, states), "provisional": provisional(draft, signed, products),
              "hidden": hidden(compared), "survived": survived(mutated),
              "assumptions_high": assumptions_high(draft, signed, failed),
              "unpinned_high": unpinned_high(draft, signed, states, pinned)}
@@ -199,7 +201,7 @@ def debt(draft, signed, pinned, compared=(), mutated=(), failed=()):
         for index, item in enumerate(found[category]):
             source = sources[item["id"]]
             if category == "provisional":
-                source = {**source, "signature": {key: value for key, value in signed[item["id"]].items() if key not in ("by", "at", "hash")}}
+                source = {**source, "signature": {key: value for key, value in signed.get(item["id"], {}).items() if key not in ("by", "at", "hash")}}
             if category == "unpinned_high":
                 source = {**source, "pins": [{key: entry.get(key) for key in ("test", "body_hash", "verdict", "stale")}
                                              for entry in pinned if entry.get("scenario") == item["id"]]}
@@ -295,23 +297,24 @@ def report(result):
     return "\n".join(lines)
 
 
-def assess(spec_dir, compare=None, mutations=None, run_verify=False):
+def assess(spec_dir, compare=None, mutations=None, run_verify=False, repo=None):
     draft = load_spec(spec_dir)
     if approvals.abandoned(draft["change"]):
         return {"verdict": "pass", "total": 0, "debt": {}, "waived": [], "inactive_waivers": [], "abandoned": True,
                 "scope": scope(spec_dir, compare, mutations, run_verify, abandoned=True)}
     records = read_list(spec_dir / "approvals.yaml")
+    products = read_list(spec_dir / approvals.PRODUCT_FILE)
     signed = {entry.get("id"): entry for entry in records}
     pinned = read_list(spec_dir / pins.PINS_FILE)
     waivers = load_waivers(spec_dir / WAIVERS_FILE)
     compared = compare_items(compare) if compare else []
     mutated = list(task_pack.mutation_items(mutations).values()) if mutations else []
-    checks = verify(draft, verify_dir(spec_dir)) if run_verify else None
+    checks = verify(draft, repo or verify_dir(spec_dir)) if run_verify else None
     failed = {check["id"] for check in checks or [] if not check["ok"]}
-    result = verdict(debt(draft, signed, pinned, compared, mutated, failed), waivers)
+    result = verdict(debt(draft, signed, pinned, compared, mutated, failed, products), waivers)
     result["scope"] = scope(spec_dir, compare, mutations, run_verify)
     counts = {name: len(draft[kind]) for kind, name in approvals.DRAFT_FILES.items()}
-    counts.update({"approvals.yaml": len(records), pins.PINS_FILE: len(pinned), WAIVERS_FILE: len(waivers)})
+    counts.update({"approvals.yaml": len(records), pins.PINS_FILE: len(pinned), WAIVERS_FILE: len(waivers), approvals.PRODUCT_FILE: len(products)})
     result["scope"]["spec"]["sources"] = {name: source_scope(spec_dir / name, count) for name, count in counts.items()}
     for key, provided, items in (("compare", compare, compared), ("mutations", mutations, mutated), ("verify", run_verify, checks)):
         if provided:
@@ -320,6 +323,7 @@ def assess(spec_dir, compare=None, mutations=None, run_verify=False):
         result["verified"] = checks
     if mutations:
         result["triaged"] = triaged(mutated)
+        result["mutation_counts"] = dict(Counter(item.get("status") or "unknown" for item in mutated))
     return result
 
 

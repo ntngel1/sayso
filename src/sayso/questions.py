@@ -16,20 +16,21 @@ def chosen_text(item, entry):
     return f"{entry.get('chosen')}: {approvals.flat(option.get('text'))}" if option else str(entry.get("chosen"))
 
 
-def render(draft, signed, statuses=None):
-    """`statuses` — статусы из product-questions.yaml: закрытые вопросы не печатаются, заданные помечены."""
-    statuses = statuses or {}
+def render(draft, signed, records=None):
+    """Закрытые вопросы не печатаются, заданные помечены."""
+    records = records or {}
     items = {item.get("id"): item for kind in approvals.DRAFT_FILES for item in draft[kind]}
-    provisional = [entry for entry in signed if entry.get("provisional") and statuses.get(entry.get("id"), "open") != "closed"]
+    provisional = [(entry, approvals.product_record(entry, records.get(entry.get("id"), {}))) for entry in signed if entry.get("provisional")]
+    provisional = [(entry, record) for entry, record in provisional if record.get("status") != "closed"]
     if not provisional:
         return None
     change = draft["change"]
     head = f"# Вопросы продукту: {change.get('task', '')} — {approvals.flat(change.get('goal'))}".rstrip(" —")
     lines = [head, ""]
-    for entry in provisional:
+    for entry, record in provisional:
         item = items.get(entry.get("id"), {})
         title = approvals.flat(item.get("title")) or "пункта нет в черновике"
-        status = " (задан)" if statuses.get(entry.get("id")) == "asked" else ""
+        status = " (задан)" if record.get("status") == "asked" else ""
         lines.append(f"- **{entry.get('id')} {title}**{status} — выбрано: {chosen_text(item, entry)}; вопрос: {approvals.flat(entry.get('question'))}")
     return "\n".join(lines) + "\n"
 
@@ -42,8 +43,8 @@ def main(argv=None, prog=None):
     path = Path(args.draft) / "approvals.yaml"
     signed = (yaml.safe_load(path.read_text()) or []) if path.exists() else []
     records = Path(args.draft) / approvals.PRODUCT_FILE
-    statuses = {record["id"]: record.get("status", "open") for record in (yaml.safe_load(records.read_text()) or [] if records.exists() else [])}
-    text = render(approvals.load_draft(args.draft), signed, statuses)
+    by_id = {record["id"]: record for record in (yaml.safe_load(records.read_text()) or [] if records.exists() else [])}
+    text = render(approvals.load_draft(args.draft), signed, by_id)
     if text is None:
         print("Предварительных подписей нет")
         return 0

@@ -117,6 +117,8 @@ def check(pack, facts, errors=(), session=""):
     if state["behind"]:
         found.append(f"{pack}: собран не на голове worktree ({state['head'][:9]}, а HEAD {state['worktree_head'][:9]}), "
                      f"пересобери: `sayso rebuild {pack}`")
+    if state.get("changed_inputs"):
+        found.append(f"{pack}: входы сборки пакета изменились ({', '.join(state['changed_inputs'])}), пересобери: `sayso rebuild {pack}`")
     ids = state["stale_items"]
     if ids:
         more = f" и ещё {len(ids) - MAX_IDS}" if len(ids) > MAX_IDS else ""

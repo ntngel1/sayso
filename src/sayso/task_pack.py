@@ -7,7 +7,8 @@ import sys
 
 import yaml
 
-from sayso import adapters, approvals, archive, config, draft_pack, effective, files, mutations_plan, pin_pack, pins, questions, rounds, weakening
+from sayso import adapters, approvals, archive, config, draft_pack, effective, files, freshness, mutations_plan, pin_pack, pins, questions, rounds, weakening
+from sayso.freshness import repo_extras
 
 SECTIONS = ("forks", "tests", "resign", "retire", "verify", "optional", "signed", "retired")
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
@@ -234,7 +235,7 @@ def pin_status(claim, pinned):
     """Тесты сценария подписаны, если на каждый есть подпись с хэшем текущего тела."""
     tests = claim["pin"]["tests"]
     entries = [pinned.get((claim["scenario"], *pin_pack.test_key(test).values())) for test in tests]
-    if tests and all(entry and entry.get("body_hash") == test.get("body_hash") for entry, test in zip(entries, tests)):
+    if tests and all(entry and test.get("body_hash") and entry.get("body_hash") == test["body_hash"] for entry, test in zip(entries, tests)):
         rejected = [entry for entry in entries if entry.get("verdict") == "rejected"]
         first = (rejected or entries)[0]
         text = f"{PIN_VERDICTS['rejected']}: {first.get('note', '')}" if rejected else PIN_VERDICTS["approved"]
@@ -255,11 +256,8 @@ def pin_status(claim, pinned):
 
 def mutation_items(paths):
     """Результаты мутаций из mutations.json (файлы или каталоги с ними, через запятую); по одной правке берётся самый свежий файл."""
-    files = []
-    for path in (Path(part.strip()) for part in paths.split(",") if part.strip()):
-        files += sorted(path.rglob("mutations.json")) if path.is_dir() else [path]
     results = {}
-    for path in sorted(files, key=lambda path: path.stat().st_mtime):
+    for path in freshness.mutation_paths(paths):
         data = json.loads(path.read_text())
         for item in data.get("items", []) if isinstance(data, dict) else data:
             results[(item.get("file"), item.get("old"), item.get("new"))] = item
@@ -288,6 +286,8 @@ def judge_verdict(scenario_id, tests, judged):
     for test, entry in zip(tests, entries):
         if entry is None:
             verdicts.append(("unsure", f"судья не оценил {test['name']}"))
+        elif not test.get("body_hash"):
+            verdicts.append(("unsure", f"полное тело не определено: {test['name']}"))
         elif entry.get("body_hash") != test.get("body_hash"):
             verdicts.append(("stale", ""))
         else:
@@ -309,9 +309,11 @@ def pin_evidence(record, risk, results, tests, judged=None):
     mutation = "survived" if "survived" in statuses else "killed" if "killed" in statuses else "pending" if statuses else "none"
     red = any(red.get("how") for red in record["reds"])
     found = bool(tests) and all(test["found"] for test in tests)
+    incomplete = [test["name"] for test in tests if test.get("truncated")]
     judge = judge_verdict(record["scenario"], tests, judged or {}) if risk == "high" and not record["mutations"] else None
     proven = mutation == "killed" or risk != "high" or (judge or {}).get("judge") == "protects"
-    return {"red": red, "mutation": mutation, "found": found, "enough": found and red and proven, **(judge or {})}
+    return {"red": red, "mutation": mutation, "found": found, "enough": found and not incomplete and red and proven,
+            **({"incomplete": incomplete} if incomplete else {}), **(judge or {})}
 
 
 def documented_only(record):
@@ -515,11 +517,15 @@ def product_items(spec, signed, records):
     ids = draft_pack.unique([*[item_id for item_id, entry in signed.items() if entry.get("provisional") and entry.get("question")], *records])
     items = []
     for item_id in ids:
-        item, entry, record = by_id.get(item_id, {}), signed.get(item_id, {}), records.get(item_id, {})
+        if item_id not in by_id:
+            continue
+        item, entry = by_id[item_id], signed.get(item_id, {})
+        record = approvals.product_record(entry, records.get(item_id, {}))
         chosen = questions.chosen_text(item, entry) if entry else ""
         items.append({"id": item_id, "title": approvals.flat(item.get("title")), "summary": approvals.flat(item.get("summary")),
                       "chosen": {"approved": "Верно", "rejected": "Ошибка"}.get(chosen, chosen),
                       "question": approvals.flat(entry.get("question") or record.get("question")), "status": record.get("status", "open"),
+                      **({"signature": approvals.product_signature(entry)} if entry else {}),
                       **{key: record[key] for key in ("asked_at", "closed_at", "resolution", "note") if record.get(key)}})
     return items
 
@@ -595,20 +601,6 @@ def locate_test(adapter, root, extras, test):
     return adapter.test_source(root, module, suite, name)
 
 
-EXTRA_SHA = re.compile(r"^(.*)@([0-9a-fA-F]{7,40})$")
-
-
-def repo_extras(value):
-    """`префикс=путь[@sha]` через запятую → {префикс: (путь, sha или None)}; sha — коммит, по которому спека
-    описывает соседа (база до изменения), без него ссылки проверяются по HEAD его worktree."""
-    extras = {}
-    for part in (part.strip() for part in (value or "").split(",") if part.strip()):
-        prefix, _, rest = part.partition("=")
-        pinned = EXTRA_SHA.match(rest)
-        extras[prefix] = (pinned.group(1), pinned.group(2)) if pinned else (rest, None)
-    return extras
-
-
 def extra_text(path, sha):
     return f"{path}@{sha}" if sha else str(path)
 
@@ -624,6 +616,7 @@ def saved_args(args, head):
             "repo_extra": ",".join(f"{prefix}={extra_text(Path(path).resolve(), sha)}" for prefix, (path, sha) in repo_extras(args.repo_extra).items()),
             "mutations": resolved_list(args.mutations), "weakening": str(Path(args.weakening).resolve()) if args.weakening else "",
             "judge": str(Path(args.judge).resolve()) if args.judge else "",
+            "slots": str(Path(args.slots).resolve()) if args.slots else "", "experiment": args.experiment or "",
             "verify": str(Path(args.verify).resolve()) if args.verify else "", "rework_done": args.rework_done,
             "title": args.title, "subtitle": args.subtitle, "out": str(Path(args.out).resolve()),
             "config": str(Path(args.config).resolve()) if args.config else "", "head": head}
@@ -677,11 +670,15 @@ def main(argv=None, prog=None):
         return 1
     head = subprocess.run(["git", "rev-parse", args.head], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
     spec_dir = Path(args.spec)
+    print(write_task_files(spec_dir, read_yaml(spec_dir / "change.yaml") or {}, root, head, config.load(args.config, root)))
+    saved = saved_args(args, head)
+    inputs = freshness.capture(saved)
     spec = approvals.load_draft(spec_dir)
     spec["groups"] = draft_pack.section_groups(spec_dir / "scenarios.yaml")
     spec["capability_scenarios"] = (effective.items_by_id(spec_dir) or {}).get("scenario")
-    print(write_task_files(spec_dir, spec["change"], root, head, config.load(args.config, root)))
-    signed = {entry.get("id"): entry for entry in read_yaml(spec_dir / "approvals.yaml")}
+    approval_entries = read_yaml(spec_dir / "approvals.yaml")
+    records = read_yaml(spec_dir / approvals.PRODUCT_FILE)
+    signed = {entry["id"]: entry for entry in approvals.clear_answered(approval_entries, records)}
     pinned = {(entry.get("scenario"), *pin_pack.test_key(entry.get("test") or {}).values()): entry for entry in read_yaml(spec_dir / pins.PINS_FILE)}
     lock = test_lock(spec, signed, {item.strip() for item in args.rework_done.split(",") if item.strip()})
     neighbours = repo_extras(args.repo_extra)
@@ -704,18 +701,19 @@ def main(argv=None, prog=None):
     for name, data in files.items():
         rounds.write_json(out / name, data)
     rounds.write_json(out / rounds.SCOPE_FILE, draft_pack.scope_of(spec["change"], head))
-    products = product_items(spec, signed, {record["id"]: record for record in read_yaml(spec_dir / approvals.PRODUCT_FILE)})
+    products = product_items(spec, signed, {record["id"]: record for record in records})
     rounds.write_json(out / approvals.PRODUCT_PACK, {"head": head, "items": products})
     rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve()),
                                                   "repo_extra": {prefix: extra_text(path, neighbours[prefix][1]) for prefix, path in extras.items()}, **lock})
     sessions = {key: value for key, value in (("session", args.session), ("codex_session", args.codex_session)) if value}
-    (out / PACK_ARGS).write_text(yaml.safe_dump({**saved_args(args, head), **sessions, **kept_responder(out / PACK_ARGS)},
+    (out / PACK_ARGS).write_text(yaml.safe_dump({**saved, **sessions, **kept_responder(out / PACK_ARGS)},
                                                 allow_unicode=True, sort_keys=False, width=1000))
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     grouped = [item for item in items if item.get("group")]
     queued = [item for item in items if item.get("queue") and not item.get("group")] + grouped[:1]
     summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": "", "total": len(queued), "draft": False, "pin": False, "task": True}
     (out / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
+    rounds.write_json(out / freshness.MANIFEST, inputs)
     for scenario_id in unknown:
         print(f"Пропущено: {scenario_id}: такого сценария в спеке нет")
     missing = [f"{item['scenario']}: {test['suite']} «{test['name']}»" for item in items if "pin" in item for test in item["pin"]["tests"] if not test["found"]]

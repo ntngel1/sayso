@@ -16,6 +16,10 @@ PASSED_TEST = re.compile(r"^\[info\] - (?!.*(?:\*\*\* FAILED \*\*\*|\(pending\)|
 DISCONNECTED = "sbt server disconnected"
 COMPILE_ERROR = re.compile(r"Compilation failed|^\[error\] .+\.scala:\d+:\d+", re.M)
 STRING = re.compile(r'""".*?"""|"(?:[^"\\]|\\.)*"')
+BODY_TOKEN = re.compile(r'""".*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)\'|//[^\n]*|/\*|\*/|[{}]', re.S)
+BODY_START = re.compile(r'(?:(?:[\w$]+\.)*[\w$]+(?:\([^{}\n]*\))?\s*)?\{')
+BODY_CONTINUATION = re.compile(r'^(?:[.(\[]|[!#%&*+\-/:<=>?@\\^|~]+|(?:catch|else|finally|match|yield)\b)')
+OPEN_INTERPOLATION = re.compile(r'(?<!\$)\$\{[^}]*$')
 BODY_LIMIT = 60
 
 
@@ -67,7 +71,7 @@ def disabled_tests(text):
     lines = text.split("\n")
     found = []
     for test in declared_tests(text):
-        body = test_body(lines, test["line"])
+        body = test_body(lines, test["line"], None)
         if test["keyword"] == "ignore" or any(DISABLED_BODY.search(STRING.sub('""', line)) for line in body):
             found.append({"name": full_name(test), "line": test["line"]})
     return found
@@ -147,17 +151,39 @@ def killers(log_text):
 
 def body_from(lines, start, limit=BODY_LIMIT):
     """Тело до закрывающей скобки уровня строки `"<имя>" in {`; скобки внутри строк не считаются; limit None — без обрезки."""
-    depth, opened, body = 0, False, []
-    for line in lines[start - 1:start - 1 + limit if limit else None]:
-        body.append(line)
-        for char in STRING.sub('""', line):
-            if char == "{":
-                depth, opened = depth + 1, True
-            elif char == "}":
-                depth -= 1
-        if opened and depth <= 0:
-            return body, False
+    body = lines[start - 1:start - 1 + limit if limit else None]
+    text = "\n".join(body)
+    depth, comments = 0, 0
+    for match in BODY_TOKEN.finditer(text):
+        token = match.group()
+        if token == "/*":
+            comments += 1
+        elif token == "*/" and comments:
+            comments -= 1
+        elif comments:
+            continue
+        elif token.startswith('"') and match.start() and text[match.start() - 1].isalnum() and OPEN_INTERPOLATION.search(token):
+            return body[:text.count("\n", 0, match.start()) + 1], True
+        elif token == "{":
+            depth += 1
+        elif token == "}":
+            depth -= 1
+            if depth <= 0:
+                last = text.count("\n", 0, match.start())
+                tail = text[match.end():].split("\n", 1)[0].strip()
+                following = next((line.strip() for line in body[last + 1:] if line.strip() and not line.lstrip().startswith("//")), "")
+                continued = bool(tail and not tail.startswith("//")) or bool(BODY_CONTINUATION.match(following))
+                return body[:last + 1], depth != 0 or continued
     return body, True
+
+
+def source_body(lines, start):
+    declaration = TEST_LINE.match(lines[start - 1])
+    rest = lines[start - 1][declaration.end():].strip()
+    next_line = next((line.lstrip() for line in lines[start:] if line.strip()), "")
+    if not BODY_START.match(rest or next_line):
+        return [lines[start - 1]], True
+    return body_from(lines, start, None)
 
 
 def test_source(root, module, suite, name):
@@ -175,6 +201,6 @@ def test_source(root, module, suite, name):
         for test in index_spec(text, set()):
             full = f"{test['group']} {test['name']}".strip()
             if name in (test["name"], full) or full.endswith(f" {name}"):
-                lines, truncated = body_from(text.split("\n"), test["line"])
+                lines, truncated = source_body(text.split("\n"), test["line"])
                 return {"file": path, "line": test["line"], "lines": lines, "truncated": truncated}
     return None

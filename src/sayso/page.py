@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-from sayso import approvals, config, rounds, validate, weakening
+from sayso import approvals, config, freshness, rounds, validate, weakening
 
 HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 CODE_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
@@ -213,6 +213,7 @@ def main(argv=None, prog=None):
     pin = validate.pin_meta(inputs) is not None
     task_meta = approvals.task_meta(inputs)
     task = task_meta is not None
+    manifest = rounds.read_complete_json(inputs / freshness.MANIFEST) if task else None
     head = git(root, "rev-parse", args.head).strip()
     hunks = {} if args.draft or pin or task else parse_hunks(git(root, "diff", git(root, "merge-base", args.base, head).strip(), head))
     added = added_lines(hunks)
@@ -284,6 +285,9 @@ def main(argv=None, prog=None):
     summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": branch, "total": reviewable, "draft": args.draft, "pin": pin,
                **({"task": True} if task else {})}
     (Path(args.out).parent / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
+    built_revision = (manifest or {}).get("repositories", {}).get("primary", {}).get("revision")
+    if not report.errors and built_revision == head:
+        freshness.publish_page(inputs, manifest, Path(args.out))
     print(f"Страница: {args.out} ({(Path(args.out).parent / 'data.json').stat().st_size // 1024} КБ данных, коммит {head[:9]})")
     return 0
 

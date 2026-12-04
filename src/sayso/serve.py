@@ -14,7 +14,7 @@ import urllib.request
 
 import yaml
 
-from sayso import approvals, rebuild, respond, rounds
+from sayso import approvals, freshness, rebuild, respond, rounds
 
 MARKER_HEADER = "X-Review-Pack"
 MAX_BODY = 2 * 1024 * 1024
@@ -415,14 +415,17 @@ def build_status(inputs):
     saved_path = inputs / "pack.yaml"
     if not saved_path.exists():
         return None
-    repo = (yaml.safe_load(saved_path.read_text()) or {}).get("repo")
+    saved = yaml.safe_load(saved_path.read_text()) or {}
+    repo = saved.get("repo")
     built = (rounds.read_complete_json(inputs / "pack.json") or {}).get("head", "")
     head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() if repo else ""
     failure = rounds.read_complete_json(inputs / rebuild.REBUILD_FAILURE) or {}
     if built and head.startswith(built) and failure.get("head") != head:
         failure = {}
+    changed = freshness.differences(inputs, saved) if (inputs / freshness.MANIFEST).exists() else {}
     return {"built": built, "head": head, "behind": bool(built and head and not head.startswith(built)), "error": failure.get("error"),
-            "errors": failure.get("errors") or [], "draft": draft_status(inputs)}
+            "errors": failure.get("errors") or [], "draft": draft_status(inputs),
+            **({"changed_inputs": list(changed)} if changed else {})}
 
 
 def draft_status(inputs):
@@ -433,14 +436,15 @@ def draft_status(inputs):
     return {"errors": errors, "total": len(errors), "warnings": checked.get("warnings") or 0}
 
 
-def watched_state(saved):
+def watched_state(saved, inputs):
     """Что пересобирает пакет: время изменения файлов спеки, журнала, результатов мутаций, ослаблений, вердиктов судьи и HEAD репозитория."""
     paths = [path for path in Path(saved["spec"]).glob("*") if path.is_file()] + [Path(saved["journal"])]
     paths += [Path(saved[key]) for key in ("weakening", "judge") if saved.get(key)]
     for part in (Path(part) for part in (saved.get("mutations") or "").split(",") if part):
         paths += sorted(part.rglob("mutations.json")) if part.is_dir() else [part]
     head = subprocess.run(["git", "-C", saved["repo"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    return sorted((str(path), path.stat().st_mtime) for path in paths if path.exists()), head
+    manifest = freshness.capture(saved) if (inputs / freshness.MANIFEST).exists() else None
+    return sorted((str(path), path.stat().st_mtime) for path in paths if path.exists()), head, manifest
 
 
 def failure_lines(output, limit=8):
@@ -468,7 +472,8 @@ def watch_once(registry, seen, run=subprocess.run):
         if not saved_path.exists():
             continue
         saved = yaml.safe_load(saved_path.read_text()) or {}
-        state = watched_state(saved)
+        inputs = Path(pack["inputs"])
+        state = watched_state(saved, inputs)
         if name in seen and seen[name] != state:
             working = claimed_round(pack["inputs"])
             if working is not None:
@@ -486,7 +491,7 @@ def watch_once(registry, seen, run=subprocess.run):
             else:
                 output = "\n".join(part for part in (result.stdout, result.stderr) if part)
                 rounds.write_json(failure, {"head": state[1], "error": tail[0], "errors": failure_lines(output)})
-            state = watched_state(saved)
+            state = watched_state(rebuild.load(inputs), inputs)
         seen[name] = state
 
 
@@ -496,7 +501,7 @@ def watch_step(registry, seen, responder=None, run=subprocess.run, popen=subproc
     if rebuilds:
         try:
             watch_once(registry, seen, run)
-        except (OSError, ValueError, yaml.YAMLError) as error:
+        except (OSError, ValueError, yaml.YAMLError, subprocess.CalledProcessError) as error:
             print(f"Наблюдение за пакетами: {error}", flush=True)
     try:
         chain_all(registry)

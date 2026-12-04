@@ -1009,8 +1009,15 @@ function taskView() {
 }
 const PRODUCT = DATA.product || [];
 const productKey = id => 'product:' + id;
+function currentProductVerdict(q) {
+  const verdict = verdicts[productKey(q.id)] || {};
+  if (!verdict.status) return verdict;
+  const signature = q.signature || {}, saved = verdict.signature || {};
+  return q.question === verdict.question && Object.keys(signature).length === Object.keys(saved).length &&
+    Object.keys(signature).every(key => signature[key] === saved[key]) ? verdict : {};
+}
 const productState = q => ({ status: q.status, ...(q.asked_at ? { asked_at: q.asked_at } : {}), ...(q.closed_at ? { closed_at: q.closed_at } : {}),
-  ...(q.resolution ? { resolution: q.resolution } : {}), ...(q.note ? { note: q.note } : {}), ...(verdicts[productKey(q.id)] || {}) });
+  ...(q.resolution ? { resolution: q.resolution } : {}), ...(q.note ? { note: q.note } : {}), ...currentProductVerdict(q) });
 const productOpen = () => PRODUCT.filter(q => productState(q).status !== 'closed');
 // открытая заново развилка редактируется, пока новый выбор не стал подписью: после approve и пересборки она снова только для чтения
 function reopened(id) {
@@ -1023,7 +1030,7 @@ function rechoosing(id) {
 const today = () => new Date().toISOString().slice(0, 10);
 function setProduct(id, patch) {
   const q = PRODUCT.find(x => x.id === id);
-  verdicts[productKey(id)] = { ...productState(q), ...patch };
+  verdicts[productKey(id)] = { ...productState(q), ...patch, question: q.question, signature: q.signature };
   saveVerdicts();
 }
 const RESOLUTION = { confirmed: 'выбор подтверждён', rechosen: 'выбрано заново', withdrawn: 'снят' };
@@ -1306,7 +1313,7 @@ function alertBar(text) {
 }
 
 const buildKey = () => JSON.stringify(server.build && [server.build.behind, server.build.error, server.build.errors?.length, server.build.errors?.[0], server.build.head,
-  server.build.draft?.total, server.build.draft?.errors?.[0]]);
+  server.build.changed_inputs, server.build.draft?.total, server.build.draft?.errors?.[0]]);
 const respondKey = () => JSON.stringify([responderState(server.respond, server.rounds, new Date().toISOString()), server.respond?.denied]);
 function respondHtml() {
   const r = responderState(server.respond, server.rounds, new Date().toISOString());
@@ -1341,10 +1348,10 @@ function buildHtml() {
   const b = server.build;
   const draft = draftBanner(b?.draft);
   const banner = draft ? `<button type="button" class="send-error draft-errors" data-draft-errors title="${esc(draft.title)}">${esc(draft.text)}</button>` : '';
-  if (!b || (!b.behind && !b.error)) return banner;
+  if (!b || (!b.behind && !b.error && !b.changed_inputs?.length)) return banner;
   const where = `пакет собран на ${esc(b.built.slice(0, 9))}, в ветке ${esc(b.head.slice(0, 9))}`;
   const reason = b.errors?.length ? b.errors[0] : b.error;
-  const text = b.error ? `Пересборка упала: ${esc(reason)}` : `Пакет отстал от ветки: ${where}`;
+  const text = b.error ? `Пересборка упала: ${esc(reason)}` : b.behind ? `Пакет отстал от ветки: ${where}` : 'Изменились входы пакета';
   const title = b.error ? (b.errors?.length ? b.errors.join('\n') : where) : 'sayso rebuild или serve --watch';
   return `<span class="send-error build-stale" title="${esc(title)}">${text}</span>${banner}`;
 }
@@ -1589,7 +1596,7 @@ function shortDiff(a, b) {
 }
 const RED = { compile: 'не компилировался', assert: 'упал на ассерте' };
 function pinParagraphs(pin, risk) {
-  const out = pin.tests.map(t => ({ label: 'Тест', text: `${t.module} · ${t.suite} · ${t.name}${!t.found ? ' — в worktree не найден' : t.truncated ? ' — тело обрезано' : ''}`, alarm: !t.found }));
+  const out = pin.tests.map(t => ({ label: 'Тест', text: `${t.module} · ${t.suite} · ${t.name}${!t.found ? ' — в worktree не найден' : t.truncated ? ' — полное тело не определено, подпись недоступна' : ''}`, alarm: !t.found || t.truncated }));
   if (!pin.tests.length) out.push({ label: 'Тест', text: 'В журнале нет теста.', alarm: true });
   const reds = pin.reds || [pin.red || {}];
   if (!reds.length) reds.push({});

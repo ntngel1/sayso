@@ -10,7 +10,8 @@ import yaml
 from sayso import page, pins, rounds, task_pack, validate
 
 OPTIONAL = (("repo_extra", "--repo-extra"), ("mutations", "--mutations"), ("weakening", "--weakening"), ("judge", "--judge"),
-            ("verify", "--verify"), ("rework_done", "--rework-done"), ("config", "--config"))
+            ("verify", "--verify"), ("rework_done", "--rework-done"), ("config", "--config"),
+            ("slots", "--slots"), ("experiment", "--experiment"))
 DRAFT_CHECK = "draft-check.json"
 REBUILD_FAILURE = "rebuild-failure.json"
 
@@ -65,9 +66,15 @@ def main(argv=None, prog=None):
     code = task_pack.main(task_args(saved, head), prog="sayso task-pack")
     if code:
         return code
+    pins_path = Path(saved["spec"]) / pins.PINS_FILE
+    before = pins_path.read_bytes() if pins_path.exists() else None
     marked = pins.mark_stale_file(pack, saved["spec"])
-    if marked:
-        print(f"Подписи тестов устарели, тело изменилось: помечено stale в {pins.PINS_FILE} — {marked}")
+    if before is not None and before != pins_path.read_bytes():
+        if marked > 0:
+            print(f"Подписи тестов устарели, тело изменилось: помечено stale в {pins.PINS_FILE} — {marked}")
+        code = task_pack.main(task_args(saved, head), prog="sayso task-pack")
+        if code:
+            return code
     checked = draft_check(pack, saved, head)
     print(f"Черновик: ошибок {len(checked['errors'])}, предупреждений {checked['warnings']}")
     # page берёт репозиторий из текущего каталога
