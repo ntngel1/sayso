@@ -10,12 +10,13 @@ import yaml
 from sayso import adapters, approvals, archive, config, draft_pack, effective, files, freshness, mutations_plan, pin_pack, pins, questions, rounds, weakening
 from sayso.freshness import repo_extras
 
-SECTIONS = ("forks", "tests", "resign", "retire", "verify", "optional", "signed", "retired")
+SECTIONS = ("forks", "tests", "resign", "retire", "unverified", "verify", "optional", "signed", "retired")
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
 PIN_VERDICTS = {"approved": "тест про это", "rejected": "не про это"}
 DRAFT_KINDS = ("scenario", "decision", "assumption")
 VERIFY_FLOW = {"id": "verify", "title": "Проверка: остаток сверки", "files": []}
 WEAKENING_FLOW = {"id": "weakening", "title": "Что ослабло", "files": []}
+UNVERIFIED_FLOW = {"id": "unverified", "title": "Подписано, не проверено", "files": []}
 SCENARIO_GAPS = {"contradicted": "код делает не то, что заказано", "partial": "сделано частично", "not_built": "не сделано"}
 VERIFY_KINDS = {
     "scenario": ("сверка · сценарий", [("ok", "Принять, как сделано"), ("bad", "Не так — переделать по спеке"), ("ask", "Вопрос")]),
@@ -207,6 +208,16 @@ def mark_spec(item, entry):
     return {**item, "phase": "spec", "section": "signed", "queue": False, "mode": "draft", "readonly": True, "signed": signed_text(entry)}
 
 
+def mark_unverified(item, assumption, entry):
+    """Подписанное допущение, которое gate считает долгом, — в очередь: подпись формулировки его не проверяет.
+    Закрыть его может только агент проверкой или владелец, приняв риск."""
+    if item["section"] != "signed" or not approvals.assumption_debt(assumption, entry):
+        return item
+    verify = assumption.get("verify_by")
+    return {**{key: value for key, value in item.items() if key != "readonly"}, "section": "unverified", "queue": True,
+            "unverified": draft_pack.VERIFY_WORDS.get(verify, verify) if verify else "способ не указан"}
+
+
 def mark_branches(spec, signed, claims, decisions):
     """Поля ветвей и правил для страницы. Выпавший сценарий остаётся `readonly`, если был подписан: валидатор это ловит."""
     exclusive = approvals.exclusive_pairs(spec["scenario"])
@@ -350,7 +361,8 @@ def pin_items(spec, journal, locate, flow_by_scenario, pinned, signed=None, resu
 def queue_order(items, spec_order, flow_rank=None):
     """Сначала блокирующие развилки, правила и допущения, затем остальное. Очередь по потокам в порядке tour, внутри
     потока — по сценариям спеки: сценарий, его развилки, допущения и тест. Решение — в потоке первого из своих сценариев, допущение — первого сценария, который на него ссылается; без
-    сценария — «общее» в конце. Пункт получает `queue_flow`; пустой — «общее»."""
+    сценария — «общее» в конце; подписанные, но непроверенные допущения — своей группой после всего. Пункт получает
+    `queue_flow`; пустой — «общее»."""
     scenarios = {item["id"]: item for item in items if "claim" in item and "pin" not in item and "verify" not in item}
     by_assumption = {}
     for scenario_id in sorted(scenarios, key=lambda scenario_id: spec_order.get(scenario_id, len(spec_order))):
@@ -372,6 +384,9 @@ def queue_order(items, spec_order, flow_rank=None):
 
     for item in items:
         scenario_id = anchor(item)
+        if item["section"] == "unverified":
+            item["queue_flow"] = UNVERIFIED_FLOW["id"]
+            continue
         item["queue_flow"] = item.get("flow", "") if "claim" in item or "verify" in item else scenarios[scenario_id]["flow"] if scenario_id else ""
 
     def first(item):
@@ -382,7 +397,7 @@ def queue_order(items, spec_order, flow_rank=None):
     def key(item):
         scenario_id = anchor(item)
         flow = rank.get(item["queue_flow"], len(rank)) if item["queue_flow"] else len(rank) + 1
-        return (0 if first(item) else 1, flow,spec_order.get(scenario_id, len(spec_order)) if scenario_id else 0, kind(item),
+        return (2 if item["section"] == "unverified" else 0 if first(item) else 1, flow,spec_order.get(scenario_id, len(spec_order)) if scenario_id else 0, kind(item),
                 RISK_ORDER.get(item.get("risk"), 3) if item["section"] == "optional" else 0,
                 spec_order.get(item.get("scenario", item["id"]), len(spec_order)))
     for number, item in enumerate(sorted(items, key=key)):
@@ -534,6 +549,7 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
     known = {amendment.get("id") for amendment in spec["change"].get("amendments") or [] if isinstance(amendment, dict)}
     for name in ("claims.json", "decisions.json", "assumptions.json"):
         files[name]["items"] = [mark_spec(item, signed.get(item["id"])) for item in files[name]["items"]]
+    files["assumptions.json"]["items"] = [mark_unverified(item, raw[item["id"]], signed.get(item["id"])) for item in files["assumptions.json"]["items"]]
     resign = {item["id"]: (kind, signed[item["id"]]["hash"]) for name, kind in zip(("claims.json", "decisions.json", "assumptions.json"), DRAFT_KINDS)
               for item in files[name]["items"] if item["section"] in ("resign", "retire") and item["id"] in signed}
     versions = history(resign) if history and resign else {}
@@ -568,11 +584,13 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
     if weakened:
         files["claims.json"]["items"] += weakened
         files["tour.json"]["flows"].append(dict(WEAKENING_FLOW))
+    if any(item["section"] == "unverified" for item in files["assumptions.json"]["items"]):
+        files["tour.json"]["flows"].append(dict(UNVERIFIED_FLOW))
     mark_branches(spec, signed, files["claims.json"]["items"], files["decisions.json"]["items"])
     items = [item for name in ("claims.json", "decisions.json", "assumptions.json") for item in files[name]["items"]]
     queue_order(items, spec_order, {flow["id"]: number for number, flow in enumerate(files["tour.json"]["flows"])})
     related = related_ids(spec, files["claims.json"]["items"])
-    readonly = {item["id"] for item in items if item.get("readonly") and item["id"] in related}
+    readonly = {item["id"] for item in items if (item.get("readonly") or item["section"] == "unverified") and item["id"] in related}
     for item in items:
         own = related.get(item.get("scenario", item["id"]) if "pin" in item else item["id"])
         if own is not None and "verify" not in item:
@@ -718,7 +736,7 @@ def main(argv=None, prog=None):
     spec_items = [item for item in items if item["phase"] == "spec"]
     tests = [item for item in items if "pin" in item]
     print(f"Пакет {out}: к подписи {len(queued)} — развилки {sections['forks']}, тесты {sections['tests']}, переподписи {sections['resign']}, "
-          f"снятия {sections['retire']}, проверка {sections['verify']}")
+          f"снятия {sections['retire']}, проверка {sections['verify']}, не проверено {sections['unverified']}")
     print(f"Спека: подписано {sum(1 for item in spec_items if item.get('readonly'))} из {len(spec_items)}; "
           f"тесты: сценариев {len(tests)}, подписано {sum(1 for item in tests if item.get('readonly'))}, не high без подписи {sections['optional']}, "
           f"тестов не найдено {len(missing)}")
@@ -752,6 +770,10 @@ def main(argv=None, prog=None):
     retire = [item["id"] for item in items if item["section"] == "retire"]
     if retire:
         print(f"Снятие ({len(retire)}): {', '.join(retire)}")
+    unverified = [item["id"] for item in items if item["section"] == "unverified"]
+    if unverified:
+        print(f"Допущения high без проверки ({len(unverified)}): {', '.join(unverified)} — проверь и поставь status: confirmed, "
+              "либо владелец примет риск на странице")
     return 0
 
 

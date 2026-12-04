@@ -74,10 +74,13 @@ def plan(spec_dir, capability, amendments):
             debt.append(f"{decision['id']}: открытая развилка")
     for assumption in draft["assumption"]:
         entry = approvals.current_signature(signed, "assumption", assumption)
-        if entry:
-            add(assumption, "assumption", {**assumption, "since": since, "signed": {**stamp(entry), "verdict": entry.get("verdict")}})
-        else:
+        if entry is None:
             debt.append(f"{assumption['id']}: допущение без действующей подписи")
+        elif approvals.assumption_debt(assumption, entry):
+            debt.append(f"{assumption['id']}: допущение high не проверено, риск не принят")
+        else:
+            risk = {"accept_risk": True, "note": entry.get("note")} if entry.get("accept_risk") else {}
+            add(assumption, "assumption", {**assumption, "since": since, "signed": {**stamp(entry), "verdict": entry.get("verdict"), **risk}})
     return targets, dropped, debt
 
 

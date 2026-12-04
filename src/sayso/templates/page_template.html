@@ -486,18 +486,19 @@ const store = {
   set(k, v) { try { localStorage.setItem(DATA.storageKey + ':' + k, JSON.stringify(v)); } catch (e) {} }
 };
 const verdicts = {};
+const formulation = {};
 const chatSeen = new Set();
 const server = { rounds: [], saveTimer: null, pack: null, others: 0, build: null, respond: null, buildKey: null, respondKey: null, allowed: null };
 const api = (method, path, body) => fetch(path, { method, headers: { 'X-Review-Pack': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
 /* хук чата пишет оценки мимо страницы, а страница шлёт весь словарь: перед записью подхватываем их с сервера */
 function adoptChat(remote) {
-  const ids = chatAdopted(verdicts, remote, chatSeen);
-  ids.forEach(id => { verdicts[id] = remote[id]; });
+  const ids = chatAdopted({ ...formulation, ...verdicts }, remote, chatSeen);
+  ids.forEach(id => { if (formulationSign(sourceOf(entryById[id] || {}), remote[id])) formulation[id] = remote[id]; else verdicts[id] = remote[id]; });
   Object.entries(remote || {}).forEach(([id, v]) => { if (v?.chat) chatSeen.add(`${id}@${v.at}`); });
   return ids.length;
 }
 const pushVerdicts = () => api('GET', 'api/state').then(response => response.json()).then(state => { if (adoptChat(state?.verdicts)) refreshQueue(); }, () => null)
-  .then(() => api('PUT', 'api/verdicts', verdicts)).then(response => response.json()).then(async data => {
+  .then(() => api('PUT', 'api/verdicts', { ...formulation, ...verdicts })).then(response => response.json()).then(async data => {
   const sent = Object.entries(data?.questions || {});
   if (!sent.length) return;
   sent.forEach(([id, round]) => { if (!verdicts[id]) return; delete verdicts[id].ask_now; if (id.startsWith('product:')) markProductSent(id, round); else verdicts[id].sent = round; });
@@ -512,12 +513,13 @@ const TASK_GROUPS = [
   { name: 'Тесты', why: 'high или изменились после подписи: тест про сценарий?' },
   { name: 'Переподписи', why: 'текст изменился после подписи' },
   { name: 'Снятие', why: 'сценарий снимается, остаток перенесён' },
+  { name: 'Подписано, не проверено', why: 'допущение high: проверь или прими риск' },
   { name: 'Проверка', why: 'остаток сверки заказанного и сделанного' },
   { name: 'Тесты не high', why: 'подпись не обязательна' },
   { name: 'Подписано', why: 'только для чтения' },
   { name: 'Снято', why: 'снятие подписано' }
 ];
-const TASK_SECTIONS = ['forks', 'tests', 'resign', 'retire', 'verify', 'optional', 'signed', 'retired'];
+const TASK_SECTIONS = ['forks', 'tests', 'resign', 'retire', 'unverified', 'verify', 'optional', 'signed', 'retired'];
 const GROUPS = DATA.task ? TASK_GROUPS : [
   { name: 'Ответы', why: 'агент ответил на пачку' },
   { name: 'Решения', why: 'поведение выбрал не ты' },
@@ -652,7 +654,7 @@ const markOf = id => {
   if (reply) return reply.v === 'accept' ? 'ok' : 'bad';
   return vOf(id);
 };
-const canClarify = id => draftMode(entryById[id]) && !answerOf(id) && !awaitsSign(id) && ['ok', 'bad'].includes(vOf(id)) && verdicts[id].choice !== 'own';
+const canClarify = id => draftMode(entryById[id]) && !answerOf(id) && !awaitsSign(id) && ['ok', 'bad'].includes(vOf(id)) && !['own', RISK_CHOICE].includes(verdicts[id].choice);
 const provisional = id => canClarify(id) && !!verdicts[id].clarify;
 const regroup = () => entries.forEach(e => { e.group = stateOf(e).status === 'answered' ? 0 : e.base + 1; });
 regroup();
@@ -729,7 +731,9 @@ function guardTableHtml() {
 }
 
 const RETIRE_CHOICES = [{ key: 'retire', v: 'ok', title: 'Подтверждаю снятие', choiceText: 'снятие подтверждено' }, { key: 'bad', v: 'bad', title: 'Ошибка' }, { key: 'ask', v: 'ask', title: 'Вопрос' }];
-const verdictChoices = e => sourceOf(e).verify?.choices ? sourceOf(e).verify.choices.map(c => ({ key: c.v, v: c.v, title: c.title })) : sourceOf(e).retired ? RETIRE_CHOICES : [
+const UNVERIFIED_CHOICES = [{ key: RISK_CHOICE, v: 'ok', title: 'Принять риск', choiceText: 'риск принят' }, { key: 'ask', v: 'ask', title: 'Вопрос' }];
+const verdictChoices = e => sourceOf(e).verify?.choices ? sourceOf(e).verify.choices.map(c => ({ key: c.v, v: c.v, title: c.title })) : sourceOf(e).retired ? RETIRE_CHOICES
+  : sourceOf(e).section === 'unverified' ? UNVERIFIED_CHOICES : [
   { key: 'ok', v: 'ok', title: pinMode(e) ? 'Тест про это' : smallEdit(e) ? 'Подтверждаю правку' : 'Верно' },
   { key: 'bad', v: 'bad', title: pinMode(e) ? 'Не про это — опишу' : 'Ошибка' },
   { key: 'ask', v: 'ask', title: 'Вопрос' }
@@ -1252,8 +1256,8 @@ function heldWarnings() {
   }).filter(Boolean);
 }
 
-function dispatchImplementHtml(left) {
-  dispatchPlan.implement ??= left === 0;
+function dispatchImplementHtml() {
+  dispatchPlan.implement ??= true;
   const note = `<label for="dispatch-note">Что важно учесть</label><textarea id="dispatch-note" rows="3" placeholder="Необязательно">${esc(dispatchPlan.note)}</textarea>`;
   return `<div class="note-box"><label class="clarify"><input type="checkbox" id="dispatch-implement"${dispatchPlan.implement ? ' checked' : ''}>После ответа начать работу по подписанному</label>
     ${dispatchPlan.implement ? note : ''}</div>`;
@@ -1276,7 +1280,7 @@ function renderDispatch() {
       ${heldWarnings().map(w => `<p class="send-error">${esc(w)}</p>`).join('')}
       ${dispatchListenerHtml()}
       <span class="dlg-left">Не разобрано ${left} — ${plural(left, 'останется', 'останутся', 'останутся')} в очереди.</span>
-      ${DATA.task ? dispatchImplementHtml(left) : ''}
+      ${DATA.task ? dispatchImplementHtml() : ''}
     </div>
     <footer class="dlg-foot"><span class="keys"><span class="k">Enter</span> отправить${DATA.task ? ' · в поле <span class="k">⌘↵</span>' : ''} · <span class="k">Esc</span> вернуться</span>
       <button type="button" class="dlg-btn" data-dclose>Вернуться к проверке</button>
@@ -1299,7 +1303,8 @@ async function sendBatch() {
     const base = { id: e.id, kind: e.kind, title: titleOf(e), text: e.text, code: e.code };
     return reply ? { ...base, followup_of: reply.round, note: reply.note || '' } : { ...base, verdict: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '', ...followupOf(e, v) };
   });
-  const confirmedPayload = confirmed.map(e => ({ id: e.id, kind: e.kind, title: titleOf(e), choice: verdicts[e.id].choice, choiceText: verdicts[e.id].choiceText, ...(verdicts[e.id].via ? { via: verdicts[e.id].via } : {}) }));
+  const confirmedPayload = confirmed.map(e => ({ id: e.id, kind: e.kind, title: titleOf(e), choice: verdicts[e.id].choice, choiceText: verdicts[e.id].choiceText, ...(verdicts[e.id].via ? { via: verdicts[e.id].via } : {}),
+    ...(verdicts[e.id].choice === RISK_CHOICE ? { note: verdicts[e.id].note.trim() } : {}) }));
   const chain = DATA.task && dispatchPlan.implement ? { then_implement: true, note: dispatchPlan.note.trim() } : {};
   let response;
   try { response = await api('POST', 'api/rounds', { head: DATA.head, items: payload, confirmed: confirmedPayload, ...chain }); } catch (err) { response = null; }
@@ -1420,7 +1425,7 @@ async function connect() {
     state = response.ok ? await response.json() : null;
   } catch (err) { if (reportBug(err, 'подключение к серверу')) return; }
   if (!state?.reviewPack) { showNoServer(); return; }
-  Object.assign(verdicts, state.verdicts || {});
+  Object.entries(state.verdicts || {}).forEach(([id, v]) => { if (formulationSign(sourceOf(entryById[id] || {}), v)) formulation[id] = v; else verdicts[id] = v; });
   adoptChat(state.verdicts);
   server.rounds = state.rounds || [];
   if (demoteStale()) saveVerdicts();
@@ -1768,13 +1773,14 @@ function noteHtml(e) {
   if (draftMode(e) ? !v.v : v.v !== 'bad' && v.v !== 'ask') return '';
   if (v.v === 'ask') return `<div class="note-box"><label for="note">Вопрос агенту — уйдёт сразу, без пачки</label><textarea id="note" class="ask" data-note="${esc(e.id)}" placeholder="Что непонятно">${esc(v.note || '')}</textarea>
     <span><button type="button" class="c-send" data-ask-send="${esc(e.id)}">Спросить агента</button> <span class="hint"><span class="k">⌘↵</span></span></span></div>`;
+  if (v.choice === RISK_CHOICE) return `<div class="note-box"><label for="note">Почему риск принимаешь — обязательно</label><textarea id="note" class="ok" data-note="${esc(e.id)}" placeholder="Без причины риск не принимается; уйдёт в approvals.yaml вместе с подписью">${esc(v.note || '')}</textarea></div>`;
   const label = v.choice === 'own' ? 'Как должно быть' : v.v === 'ask' ? 'Вопрос агенту' : !draftMode(e) ? (e.kind === 'decision' ? 'Уточнение' : pinMode(e) ? 'Чем тест не про это' : 'Что не так')
     : provisional(e.id) ? 'Вопрос продукту' : 'Комментарий к подписи (необязательно)';
   const placeholder = v.v === 'ok' ? 'Уйдёт в approvals.yaml вместе с подписью; исполнитель обязан его учесть' : 'Попадёт в замечания агенту';
   const clarify = canClarify(e.id) ? `<label class="clarify"><input type="checkbox" data-clarify="${esc(e.id)}"${v.clarify ? ' checked' : ''}>Уточнить у продукта — текст выше станет вопросом в пачке</label>` : '';
   return `<div class="note-box"><label for="note">${label}</label><textarea id="note" class="${v.v}" data-note="${esc(e.id)}" placeholder="${placeholder}">${esc(v.note || '')}</textarea>${clarify}</div>`;
 }
-const needsNote = e => replyable(e) ? replyOf(e.id)?.v === 'reject' : !answeredItem(e.id) && ['bad', 'ask'].includes(vOf(e.id));
+const needsNote = e => replyable(e) ? replyOf(e.id)?.v === 'reject' : !answeredItem(e.id) && (['bad', 'ask'].includes(vOf(e.id)) || verdicts[e.id]?.choice === RISK_CHOICE);
 
 /* B: код в центре — по макету «Код в центре» */
 function codeBar(visible) {
@@ -1990,6 +1996,12 @@ function retireHtml(e) {
   const hint = done ? '' : '<p class="para">Подтверди снятие кнопкой «Подтверждаю снятие» ниже или отметь ошибку</p>';
   return `<div class="retire-box${done ? ' done' : ''}"><h3>${head}</h3>${why}<p class="para"><span class="lbl">Причина:</span> ${reason}</p>${rest}${hint}</div>`;
 }
+function unverifiedHtml(e) {
+  const c = sourceOf(e);
+  if (c.section !== 'unverified') return '';
+  return `<div class="retire-box"><h3>Подписано, не проверено</h3><p class="para"><span class="lbl">Как проверить:</span> ${esc(c.unverified)}</p>
+    <p class="para">Формулировку ты подписал, но допущение никто не проверил. Попроси агента проверить — или прими риск с причиной.</p></div>`;
+}
 function codeBody(x) {
   if (x.missing) return `<div class="c-empty">Файла нет в коммите ${esc(x.path)}</div>`;
   if (!x.lines?.length) return '<div class="c-empty">Нет строк для показа</div>';
@@ -2036,6 +2048,7 @@ function cardHtml(e, ex) {
       ${pinMode(e) ? evidenceHtml(e) : ''}
       ${pinMode(e) && sourceOf(e).scenario_signed_at ? `<p class="c-desc pin-of">Сценарий подписан ${esc(dayMonth(sourceOf(e).scenario_signed_at))}; это подпись теста к нему</p>` : ''}
       ${retireHtml(e)}
+      ${unverifiedHtml(e)}
       ${branchHtml(e)}
       ${decisionFromHtml(e)}
       ${relatedHtml(e)}
@@ -2103,7 +2116,7 @@ function choose(key) {
     ...(v?.reopened ? { reopened: true } : {}) };
   saveVerdicts();
   if (verdicts[productKey(e.id)]?.status === 'rechoosing' && verdicts[e.id]?.v) setProduct(e.id, { status: 'closed', resolution: 'rechosen', closed_at: today() });
-  if (draftMode(e)) { refreshQueue(); return; }
+  if (draftMode(e)) { refreshQueue(); if (verdicts[e.id]?.choice === RISK_CHOICE) $('note')?.focus(); return; }
   if (verdicts[e.id]?.v === 'ok' && !DATA.task) { nextUnreviewed(); return; }
   refreshQueue();
   if (verdicts[e.id]) $('note')?.focus();
@@ -2319,8 +2332,14 @@ listen('input', e => {
   if (productNote) { setProduct(productNote, { note: e.target.value }); if (DATA.task) taskBar(); return; }
   const id = e.target.dataset?.note;
   if (!id || !verdicts[id]) return;
+  const reasonless = riskWithoutReason(verdicts[id]);
   verdicts[id].note = e.target.value;
   saveVerdicts();
+  if (reasonless === riskWithoutReason(verdicts[id])) return;
+  const caret = e.target.selectionStart;
+  refreshQueue();
+  $('note')?.focus();
+  $('note')?.setSelectionRange(caret, caret);
 });
 listen('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.code === 'KeyK') { e.preventDefault(); $('palette').hidden ? openPalette() : closePalette(); return; }

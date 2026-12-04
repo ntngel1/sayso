@@ -13,7 +13,8 @@ KIND_WORDS = {"new": "новое поведение", "changed": "меняет �
 SOURCE_WORDS = {"jira": "из задачи", "owner": "от владельца", "agent-proposal": "предложение агента", "rebase": "из проверки ребейза"}
 PROPOSAL_WORDS = {"keep": "оставить", "change": "изменить формулировку", "split": "разбить"}
 ORIGIN_WORDS = {"both": "нашли оба черновика", "a": "нашёл один черновик из двух", "b": "нашёл один черновик из двух"}
-VERIFY_WORDS = {"probe-stage": "проба на стенде", "ask-vendor": "вопрос вендору", "docs": "по документации", "accept-risk": "принять риск"}
+VERIFY_WORDS = {"probe-stage": "проба на стенде", "ask-vendor": "вопрос вендору", "docs": "по документации", "deploy": "при выкладке",
+                "code": "по коду", "accept-risk": "принять риск"}
 GROUP_COMMENT = re.compile(r"^#\s*-*\s*(.*?)\s*-*\s*$")
 ITEM_ID = re.compile(r"^-\s+id:\s*(\S+)")
 TITLE_LIMIT = 60
@@ -188,6 +189,8 @@ def signature_text(entry):
         return f"свой вариант: {approvals.flat(entry.get('own'))}" if entry["chosen"] == "own" else f"вариант {entry['chosen']}"
     if entry.get("chosen_via") == "group":
         return "текущее поведение сохраняется"
+    if entry.get("accept_risk"):
+        return "риск принят"
     return VERDICT_WORDS.get(entry.get("verdict"), entry.get("verdict") or "")
 
 

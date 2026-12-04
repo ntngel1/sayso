@@ -184,7 +184,8 @@ def with_rewrites(inputs, body):
 
 def only_confirmations(inputs, body):
     """Пачка без замечаний: каждое подтверждение — «верно» без заметки, без выбора не того, что сделано или рекомендовано,
-    и без сценариев, которые этот выбор переписывает. Такую пачку агенту разбирать нечего."""
+    и без сценариев, которые этот выбор переписывает. Такую пачку агенту разбирать нечего. Заметка принятого риска —
+    его причина для approvals.yaml, а не поручение агенту."""
     confirmed = body.get("confirmed") or []
     if body.get("items") or not confirmed:
         return False
@@ -192,7 +193,8 @@ def only_confirmations(inputs, body):
     packed = approvals.packed_items(inputs)
     for entry in confirmed:
         verdict = {"v": "ok", **verdicts.get(entry.get("id"), {}), **({"choice": entry["choice"]} if entry.get("choice") else {})}
-        if verdict["v"] != "ok" or (verdict.get("note") or "").strip() or verdict.get("choice") == "own" or entry.get("rewrites"):
+        noted = (verdict.get("note") or "").strip() and verdict.get("choice") != approvals.RISK_CHOICE
+        if verdict["v"] != "ok" or noted or verdict.get("choice") == "own" or entry.get("rewrites"):
             return False
         if not kept_choice(packed.get(entry.get("id"), {}), verdict):
             return False

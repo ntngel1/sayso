@@ -106,6 +106,22 @@ class ArchiveTests(ArchiveFixture):
             self.assertIn(f"Не архивируется: {line}", self.output)
         self.assertFalse(self.spec.exists())
 
+    def test_unverified_high_assumption_blocks_archive_until_risk_is_accepted_and_the_mark_is_folded(self):
+        (self.spec / "assumptions.yaml").write_text(yaml.safe_dump([{**ASSUMPTION[0], "status": "unverified", "verify_by": "probe-stage"}], allow_unicode=True))
+        self.sign_all()
+        blocked = self.run_archive("--dry-run")
+        blocked_output = self.output
+        self.sign([*[entry for entry in yaml.safe_load((self.spec / "approvals.yaml").read_text()) if entry["id"] != "A-1-1"],
+                   self.signature("A-1-1", verdict="approved", accept_risk=True, note="стенда нет")])
+
+        code = self.run_archive()
+
+        self.assertEqual(blocked, 1)
+        self.assertIn("A-1-1: допущение high не проверено, риск не принят", blocked_output)
+        self.assertEqual(code, 0)
+        signed = self.read("refunds", "assumptions.yaml")[0]["signed"]
+        self.assertEqual((signed["verdict"], signed["accept_risk"], signed["note"]), ("approved", True, "стенда нет"))
+
     def test_abandoned_change_is_not_archived_even_dry_run(self):
         self.sign_all()
         change = self.spec / "change.yaml"

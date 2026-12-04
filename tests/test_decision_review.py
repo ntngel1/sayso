@@ -123,7 +123,7 @@ const idLink = id => `<button data-ref="${{esc(id)}}">${{esc(id)}}</button>`;
 const dayMonth = d => d, DATA = {{ task: true }}, SCOPE = {{}};
 const kindHot = () => false, kindLabel = () => 'развилка', retireBadge = chatBadge = () => '';
 const titleBlockHtml = () => '<h1>Полный заголовок</h1>', pinMode = () => false;
-const retireHtml = branchHtml = decisionFromHtml = relatedHtml = replacedHtml = threadHtml = rechoiceHtml = resignHtml = ruleHtml = noteHtml = pinMoreHtml = () => '';
+const unverifiedHtml = retireHtml = branchHtml = decisionFromHtml = relatedHtml = replacedHtml = threadHtml = rechoiceHtml = resignHtml = ruleHtml = noteHtml = pinMoreHtml = () => '';
 const fullTextHtml = () => 'Полный подписываемый текст', optionButtons = () => 'Кнопки ответа';
 const smallEdit = () => false, filter = {{}}, optionsOf = () => [], canClarify = () => false, codeShown = false;
 {diff}

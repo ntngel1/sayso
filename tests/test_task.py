@@ -11,7 +11,7 @@ from unittest import mock
 
 import yaml
 
-from sayso import approvals, draft_pack, page, pin_pack, pins, questions, rebuild, rounds, task_pack, timing, validate
+from sayso import approvals, draft_pack, gate, page, pin_pack, pins, questions, rebuild, rounds, task_pack, timing, validate
 from test_pin import JOURNAL, SPEC_FILE, PinFixture
 
 DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "что отвечать",
@@ -310,8 +310,9 @@ console.log(JSON.stringify([verdicts, saved]));"""
         templates = Path(page.__file__).parent / "templates"
         template = (templates / "page_template.html").read_text()
         cut = lambda start: template[template.index(start):template.index("\n}\n", template.index(start)) + 3]
-        script = f"""const {{ chatAdopted }} = require({json.dumps(str(templates / "page_state.js"))});
+        script = f"""const {{ chatAdopted, formulationSign }} = require({json.dumps(str(templates / "page_state.js"))});
 const verdicts = {{ "S-1": {{ v: "ok", choice: "ok" }} }}, chatSeen = new Set();
+const formulation = {{}}, entryById = {{}}, sourceOf = e => e.claim;
 const remote = {{ "S-1": {{ v: "ok", choice: "ok" }}, "S-2": {{ v: "ok", choice: "ok", choiceText: "Верно", chat: true, at: "2026-11-20T10:00:00" }} }};
 {cut("function adoptChat")}
 {cut("function chatBadge")}
@@ -2072,6 +2073,82 @@ class RetiredTests(TaskFixture):
         self.assertEqual((retired["section"], retired["queue"], retired["readonly"]), ("retired", False, True))
         self.assertTrue(retired["signed"].startswith("снятие подтверждено, kirill"))
         self.assertNotIn("S-1-2", [line["id"] for flow in json.loads((self.pack / "decided.json").read_text())["flows"] for line in flow["scenarios"]])
+
+
+class UnverifiedAssumptionTests(TaskFixture):
+
+    ASSUMPTIONS = [{"id": "A-1-1", "title": "Касса меняет статус", "assumption": "касса ставит Status 3", "system": "касса", "status": "unverified",
+                    "severity": "high", "verify_by": "probe-stage"},
+                   {"id": "A-1-2", "title": "Redis общий", "assumption": "один инстанс Redis", "system": "redis", "status": "confirmed",
+                    "severity": "high", "verify_by": "deploy"},
+                   {"id": "A-1-3", "title": "Шлюз отвечает быстро", "assumption": "шлюз отвечает за секунду", "system": "шлюз", "status": "unverified",
+                    "severity": "high", "verify_by": "accept-risk"},
+                   {"id": "A-1-4", "title": "Письмо уходит", "assumption": "почта принимает письмо", "system": "почта", "status": "unverified",
+                    "severity": "medium", "verify_by": "docs"}]
+    RISK = {"v": "ok", "choice": "risk", "choiceText": "риск принят", "note": "стенда нет, проверим после выкладки"}
+
+    def setUp(self):
+        super().setUp()
+        (self.spec / "assumptions.yaml").write_text(yaml.safe_dump(self.ASSUMPTIONS, allow_unicode=True, sort_keys=False))
+        self.sign([*self.closed_forks(), *[self.signature(item["id"], verdict="approved") for item in self.ASSUMPTIONS]])
+
+    def gate_debt(self):
+        return [item["id"] for item in gate.assess(self.spec)["debt"]["assumptions_high"]]
+
+    def test_signed_unverified_high_assumption_goes_to_its_own_queue_section_and_others_stay_signed(self):
+        items = self.build_task()
+
+        item = items["A-1-1"]
+        self.assertEqual((item["section"], item["queue"], item["queue_flow"], item["unverified"], item["signed"]),
+                         ("unverified", True, "unverified", "проба на стенде", "верно, anna 2026-11-01T10:00"))
+        self.assertNotIn("readonly", item)
+        self.assertEqual([(items[item_id]["section"], items[item_id]["readonly"]) for item_id in ("A-1-2", "A-1-3", "A-1-4")], [("signed", True)] * 3)
+        self.assertEqual(self.gate_debt(), ["A-1-1"])
+        self.assertIn({"id": "unverified", "title": "Подписано, не проверено", "files": []}, json.loads((self.pack / "tour.json").read_text())["flows"])
+        self.assertEqual(validate.validate(self.root, self.pack, "HEAD", self.head).errors, [])
+
+    def test_unverified_assumption_does_not_lock_tests(self):
+        items = self.build_task()
+
+        self.assertEqual(self.task_meta()["tests_locked"], False)
+        self.assertEqual((items["pin:S-1-1"]["queue"], "locked" in items["pin:S-1-1"]), (True, False))
+
+    def test_task_pack_counts_unverified_and_names_them_for_the_agent(self):
+        self.build_task()
+
+        self.assertRegex(self.output, r"к подписи \d+ — .*, проверка 0, не проверено 1\n")
+        self.assertIn("Допущения high без проверки (1): A-1-1 — проверь и поставь status: confirmed, либо владелец примет риск на странице", self.output)
+
+    def test_accepted_risk_becomes_a_marked_signature_that_closes_gate_debt_and_signs_the_item(self):
+        item = self.build_task()["A-1-1"]
+
+        signed, _, _ = self.approve_task({"A-1-1": {**self.RISK, "hash": item["hash"]}})
+        rebuilt = self.build_task()["A-1-1"]
+
+        entry = next(entry for entry in signed if entry["id"] == "A-1-1")
+        self.assertEqual({key: value for key, value in entry.items() if key != "at"},
+                         {"id": "A-1-1", "hash": item["hash"], "by": "kirill", "verdict": "approved", "accept_risk": True, "note": "стенда нет, проверим после выкладки"})
+        self.assertEqual(self.gate_debt(), [])
+        self.assertEqual((rebuilt["section"], rebuilt["readonly"], rebuilt["signed"]), ("signed", True, f"риск принят, kirill {entry['at']}"))
+
+    def test_next_approve_without_a_verdict_keeps_accepted_risk(self):
+        item = self.build_task()["A-1-1"]
+        self.approve_task({"A-1-1": {**self.RISK, "hash": item["hash"]}})
+        self.build_task()
+
+        signed, _, _ = self.approve_task({"pin:S-1-1": {"v": "ok", "choice": "ok"}})
+
+        self.assertTrue(next(entry for entry in signed if entry["id"] == "A-1-1")["accept_risk"])
+        self.assertEqual(self.gate_debt(), [])
+
+    def test_risk_without_a_reason_is_not_accepted(self):
+        item = self.build_task()["A-1-1"]
+
+        signed, _, output = self.approve_task({"A-1-1": {**self.RISK, "note": " ", "hash": item["hash"]}})
+
+        self.assertNotIn("accept_risk", next(entry for entry in signed if entry["id"] == "A-1-1"))
+        self.assertIn("Пропущено: A-1-1: риск не принят — не указана причина", output)
+        self.assertEqual(self.gate_debt(), ["A-1-1"])
 
 
 if __name__ == "__main__":
