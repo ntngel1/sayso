@@ -1020,21 +1020,28 @@ console.log(JSON.stringify([closed, verdicts["product:D-1"], productCardHtml(DAT
         source = template[start:template.index("function productView", start)] + template[template.index("const productDrafts"):template.index("function productAsk")]
         script = f"""const DATA = {{ product: [{{ id: "D-1", title: "Письмо", question: "нужно ли?", status: "closed", resolution: "confirmed" }},
   {{ id: "D-2", title: "Бар", question: "устроит?", status: "open" }}, {{ id: "D-3", title: "Срок", question: "так?", status: "open" }},
-  {{ id: "D-4", title: "Карта", question: "диалог?", status: "asked" }}] }};
+  {{ id: "D-4", title: "Карта", question: "диалог?", status: "asked" }},
+  {{ id: "D-5", title: "Чек", question: "разрешён?", status: "closed", resolution: "confirmed", note: "ответ сохранён в спеке" }}] }};
 const verdicts = {{ "product:D-1": {{ note: "проверь письмо" }}, "product:D-2": {{ note: "  " }}, "product:D-3": {{ note: "уже ушло", sent: 3, sent_note: "уже ушло" }},
   "product:D-4": {{ note: "новый текст", sent: 3, sent_note: "старый текст" }} }};
 const esc = s => String(s ?? ''), richText = esc, saveVerdicts = () => {{}}, threadHtml = () => '';
 {source}
 const drafts = productDrafts().map(e => e.id), payload = productPayload(productDrafts()[0]);
 markProductSent("product:D-1", 7);
-console.log(JSON.stringify([drafts, payload, productDrafts().map(e => e.id), verdicts["product:D-1"]]));"""
+const after = productDrafts().map(e => e.id);
+setProduct("D-5", {{ note: "уточни сохранённый ответ" }});
+const edited = productDrafts().map(e => e.id);
+markProductSent("product:D-5", 7);
+console.log(JSON.stringify([drafts, payload, after, verdicts["product:D-1"], edited, productDrafts().map(e => e.id)]));"""
 
-        drafts, payload, after, sent = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+        drafts, payload, after, sent, edited, sent_edit = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
 
         self.assertEqual(drafts, ["product:D-1", "product:D-4"])
         self.assertEqual(payload, {"id": "product:D-1", "kind": "product", "title": "Письмо", "text": "нужно ли?", "note": "проверь письмо",
                                    "status": "closed", "resolution": "confirmed"})
         self.assertEqual((after, sent["sent"], sent["sent_note"]), (["product:D-4"], 7, "проверь письмо"))
+        self.assertEqual(edited, ["product:D-4", "product:D-5"])
+        self.assertEqual(sent_edit, ["product:D-4"])
         request = {"items": [payload]}
         self.assertEqual(rounds.check_response(request, {"items": [{"id": "product:D-1", "status": "answered", "text": "Письмо шлёт Kinoplan."}]}), [])
 

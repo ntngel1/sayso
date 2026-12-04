@@ -1068,8 +1068,8 @@ function productView() {
   $('detail').innerHTML = `<div class="c-side-body"><p class="c-desc">Вопросы из предварительных подписей. «Задал» — вопрос ушёл продукту; «выбор подтверждён» и «снять» закрывают его, и при sayso approve с подписи снимается пометка «предварительно». «Выбрать заново» открывает пункт — после нового выбора вопрос закрыт как «выбрано заново».</p></div>`;
 }
 const productDrafts = () => PRODUCT.filter(q => {
-  const state = productState(q), note = (state.note || '').trim();
-  return note && (!state.sent || state.sent_note !== note);
+  const verdict = currentProductVerdict(q), note = (verdict.note || '').trim();
+  return note && (!verdict.sent || verdict.sent_note !== note);
 }).map(q => ({ id: productKey(q.id), kind: 'product', title: q.title, text: q.question, product: q }));
 function productPayload(e) {
   const state = productState(e.product);
