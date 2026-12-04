@@ -513,16 +513,10 @@ def weakening_summary(entries):
 
 def product_items(spec, signed, records):
     """Вопросы продукту: предварительные подписи с вопросом и прежние записи product-questions.yaml; нет записи — open."""
-    by_id = {item["id"]: item for kind in DRAFT_KINDS for item in spec[kind]}
-    ids = draft_pack.unique([*[item_id for item_id, entry in signed.items() if entry.get("provisional") and entry.get("question")], *records])
     items = []
-    for item_id in ids:
-        if item_id not in by_id:
-            continue
-        item, entry = by_id[item_id], signed.get(item_id, {})
-        record = approvals.product_record(entry, records.get(item_id, {}))
+    for item, entry, record in approvals.product_questions(spec, signed, records):
         chosen = questions.chosen_text(item, entry) if entry else ""
-        items.append({"id": item_id, "title": approvals.flat(item.get("title")), "summary": approvals.flat(item.get("summary")),
+        items.append({"id": item["id"], "title": approvals.flat(item.get("title")), "summary": approvals.flat(item.get("summary")),
                       "chosen": {"approved": "Верно", "rejected": "Ошибка"}.get(chosen, chosen),
                       "question": approvals.flat(entry.get("question") or record.get("question")), "status": record.get("status", "open"),
                       **({"signature": approvals.product_signature(entry)} if entry else {}),

@@ -18,20 +18,20 @@ def chosen_text(item, entry):
 
 def render(draft, signed, records=None):
     """Закрытые вопросы не печатаются, заданные помечены."""
-    records = records or {}
-    items = {item.get("id"): item for kind in approvals.DRAFT_FILES for item in draft[kind]}
-    provisional = [(entry, approvals.product_record(entry, records.get(entry.get("id"), {}))) for entry in signed if entry.get("provisional")]
-    provisional = [(entry, record) for entry, record in provisional if record.get("status") != "closed"]
+    provisional = [(item, entry, record)
+                   for item, entry, record in approvals.product_questions(draft, {entry["id"]: entry for entry in signed}, records or {})
+                   if record.get("status") != "closed"]
     if not provisional:
         return None
     change = draft["change"]
     head = f"# Вопросы продукту: {change.get('task', '')} — {approvals.flat(change.get('goal'))}".rstrip(" —")
     lines = [head, ""]
-    for entry, record in provisional:
-        item = items.get(entry.get("id"), {})
-        title = approvals.flat(item.get("title")) or "пункта нет в черновике"
+    for item, entry, record in provisional:
+        title = approvals.flat(item.get("title"))
         status = " (задан)" if record.get("status") == "asked" else ""
-        lines.append(f"- **{entry.get('id')} {title}**{status} — выбрано: {chosen_text(item, entry)}; вопрос: {approvals.flat(entry.get('question'))}")
+        chosen = chosen_text(item, entry) if entry else "—"
+        question = approvals.flat(entry.get("question") or record.get("question"))
+        lines.append(f"- **{item['id']} {title}**{status} — выбрано: {chosen}; вопрос: {question}")
     return "\n".join(lines) + "\n"
 
 

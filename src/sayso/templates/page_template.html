@@ -1012,6 +1012,7 @@ const productKey = id => 'product:' + id;
 function currentProductVerdict(q) {
   const verdict = verdicts[productKey(q.id)] || {};
   if (!verdict.status) return verdict;
+  if (q.status === 'closed' && verdict.status !== 'closed' && verdict.reopened_from !== (q.closed_at || '')) return {};
   const signature = q.signature || {}, saved = verdict.signature || {};
   return q.question === verdict.question && Object.keys(signature).length === Object.keys(saved).length &&
     Object.keys(signature).every(key => signature[key] === saved[key]) ? verdict : {};
@@ -1095,7 +1096,10 @@ function productAct(id, act) {
   else if (act === 'confirmed') setProduct(id, { status: 'closed', resolution: 'confirmed', ...closedAt });
   else if (act === 'withdrawn') setProduct(id, { status: 'closed', resolution: 'withdrawn', ...closedAt });
   else if (act === 'rechoose') { setProduct(id, { status: 'rechoosing' }); openEntry(id); return; }
-  else if (act === 'reopen') setProduct(id, { status: 'open', resolution: null, closed_at: null });
+  else if (act === 'reopen') {
+    const q = PRODUCT.find(x => x.id === id);
+    setProduct(id, { status: 'open', resolution: null, closed_at: null, reopened_from: q.closed_at || '' });
+  }
   refreshQueue();
 }
 const SCOPE = DATA.scope;

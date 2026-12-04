@@ -149,6 +149,7 @@ class TestSourceTests(unittest.TestCase):
     def test_body_with_unsupported_continuation_or_interpolation_is_incomplete(self):
         for lines in (['"проверка" in { Future.successful(1) }.map { n => assert(n == 1) }'],
                       ['"проверка" in { Future.successful(1) }', "  .map { n => assert(n == 1) }"],
+                      ['"проверка" in { Future.successful(1) }', "  /* пояснение */", "  .map { n => assert(n == 1) }"],
                       ['"проверка" in {', '  val value = s"${"}"}"', "  assert(value.nonEmpty)", "}"]):
             with self.subTest(lines=lines):
                 self.assertTrue(scalatest.source_body(lines, 1)[1])

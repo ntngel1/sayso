@@ -42,6 +42,7 @@ def pin_facts(draft, signed, states, pinned):
     """High-сценарии с действующей подписью «верно» — те же, чьи тесты считает долгом `gate`; `judged` — подписанные по судье."""
     high = [scenario["id"] for scenario in draft["scenario"]
             if scenario.get("risk") == "high" and scenario.get("kind") != "guard" and states.get(scenario["id"], ("",))[0] != "dropped"
+            and not approvals.retired_of(scenario)
             and (approvals.current_signature(signed, "scenario", scenario) or {}).get("verdict") == "approved"]
     approved = [entry for entry in pinned if entry.get("verdict") == "approved"]
     current = {entry.get("scenario") for entry in approved if not entry.get("stale")}

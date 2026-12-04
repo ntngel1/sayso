@@ -1058,6 +1058,21 @@ console.log(JSON.stringify([drafts, payload, productDrafts().map(e => e.id), ver
 
         self.assertIn("какое письмо отправлять?", text)
 
+    def test_old_asked_verdict_keeps_product_question_closed_until_explicitly_reopened(self):
+        self.products()
+        previous = {"id": "D-1-1", "status": "closed", "closed_at": "2026-11-06", "resolution": "confirmed",
+                    "question": self.d1["question"], "signature": approvals.product_signature(self.d1)}
+        (self.spec / approvals.PRODUCT_FILE).write_text(yaml.safe_dump([previous]))
+        verdict = {"status": "asked", "asked_at": "2026-11-05", "question": self.d1["question"],
+                   "signature": approvals.product_signature(self.d1)}
+        rounds.write_json(self.pack / "verdicts.json", {"product:D-1-1": verdict})
+
+        self.assertEqual(approvals.product_records(self.pack, self.spec, [self.d1]), [previous])
+
+        rounds.write_json(self.pack / "verdicts.json", {"product:D-1-1": {**verdict, "status": "open", "reopened_from": "2026-11-06"}})
+
+        self.assertEqual(approvals.product_records(self.pack, self.spec, [self.d1])[0]["status"], "open")
+
     @unittest.skipUnless(shutil.which("node"), "нужен node")
     def test_product_list_shows_buttons_for_open_questions_and_copies_only_open_ones(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()

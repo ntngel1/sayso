@@ -466,6 +466,8 @@ def product_records(pack, spec_dir, signed):
             continue
         item_id = key[len(PRODUCT_PREFIX):]
         previous = records.get(item_id, {})
+        if previous.get("status") == "closed" and verdict["status"] != "closed" and verdict.get("reopened_from") != str(previous.get("closed_at", "")):
+            continue
         entry = pending.get(item_id, {})
         question = verdict.get("question") or previous.get("question") or entry.get("question")
         identity = verdict.get("signature") or previous.get("signature") or product_signature(entry)
@@ -500,6 +502,15 @@ def product_record(entry, record):
         return {}
     confirmed = same_question and same_signature and record.get("resolution") in ("confirmed", "withdrawn")
     return {} if record.get("status") == "closed" and not confirmed else record
+
+
+def product_questions(draft, signed, records):
+    by_id = {item["id"]: item for kind in DRAFT_FILES for item in draft[kind]}
+    pending = [item_id for item_id, entry in signed.items() if entry.get("provisional") and entry.get("question")]
+    for item_id in dict.fromkeys([*pending, *records]):
+        if item_id in by_id:
+            entry = signed.get(item_id, {})
+            yield by_id[item_id], entry, product_record(entry, records.get(item_id, {}))
 
 
 def main(argv=None, prog=None):
