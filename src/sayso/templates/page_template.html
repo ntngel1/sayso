@@ -625,12 +625,21 @@ const chosenOption = id => {
   const index = /^opt(\d+)$/.exec(verdicts[id]?.v ? verdicts[id].choice : '');
   return index ? entryById[id]?.decision?.options?.[index[1]]?.id : undefined;
 };
+const signedOption = id => {
+  const decision = entryById[id]?.decision;
+  return (decision?.chosen_text || '').split(':')[0] || /^вариант (\S+),/.exec(decision?.signed || '')?.[1] || undefined;
+};
+const proposedOption = id => {
+  const option = chosenOption(id);
+  if (entryById[id]?.readonly && (option === signedOption(id) || !rechoosing(id))) return undefined;
+  return option;
+};
 const pendingRewrites = d => {
-  const option = chosenOption(d.id);
+  const option = proposedOption(d.id);
   return option !== undefined && choicePending(verdicts[d.id], server.rounds) ? { decision: d.id, option, ids: rewrittenBy(d, option) } : null;
 };
 const heldBy = e => e.kind === 'decision' ? null : decisionEntries.map(pendingRewrites).find(p => p?.ids.includes(e.id)) || null;
-const stateOf = e => itemState(e, verdicts[e.id], server.rounds, { rechoosing: rechoosing(e.id), grouped: inGroup(e), chosen: chosenOption(sourceOf(e).requires?.decision), held: heldBy(e) });
+const stateOf = e => itemState(e, verdicts[e.id], server.rounds, { rechoosing: rechoosing(e.id), grouped: inGroup(e), chosen: proposedOption(sourceOf(e).requires?.decision), held: heldBy(e) });
 const reviewed = id => id === FIXED_ID ? !fixedMembers().length : id === GROUP_ID ? groupMembers().every(m => reviewed(m.id)) : id === GUARD_ID ? guards.every(g => reviewed(g.id)) : entryById[id] ? !isOpen(stateOf(entryById[id])) : !!vOf(id);
 const MARK = { signed_readonly: 'ok', answered: 'answer', awaiting_answer: 'wait' };
 const markOf = id => {
@@ -860,11 +869,7 @@ const DECIDED = DATA.decided || {};
 const decidedRow = (line, head) => `<li>${head}<span class="d-sum">${richText(line.summary || line.title)}</span>${line.summary ? `<span class="g-title">${esc(line.title)}</span>` : ''}${line.mark ? `<span class="badge">${esc(line.mark)}</span>` : ''}${line.product ? '<span class="badge hot">вопрос продукту</span>' : ''}</li>`;
 const optionTitle = (id, option) => entryById[id]?.decision?.options?.find(o => o.id === option)?.title;
 const optionName = (id, option) => optionTitle(id, option) ? `${option} «${optionTitle(id, option)}»` : option;
-function ownerChoice(id) {
-  const chosen = chosenOption(id), d = entryById[id]?.decision;
-  if (chosen !== undefined || !d) return chosen;
-  return (d.chosen_text || '').split(':')[0] || /^вариант (\S+),/.exec(d.signed || '')?.[1] || undefined;
-}
+const ownerChoice = id => proposedOption(id) ?? signedOption(id);
 function choiceStatus(id, option) {
   const chosen = ownerChoice(id);
   if (chosen === undefined) return 'развилка не решена';
@@ -1022,7 +1027,7 @@ const productState = q => ({ status: q.status, ...(q.asked_at ? { asked_at: q.as
 const productOpen = () => PRODUCT.filter(q => productState(q).status !== 'closed');
 // открытая заново развилка редактируется, пока новый выбор не стал подписью: после approve и пересборки она снова только для чтения
 function reopened(id) {
-  return !!verdicts[id]?.reopened && (!verdicts[id].v || chosenOption(id) !== (entryById[id]?.decision?.chosen_text || '').split(':')[0]);
+  return !!verdicts[id]?.reopened && (!verdicts[id].v || chosenOption(id) !== signedOption(id));
 }
 function rechoosing(id) {
   const product = verdicts['product:' + id];

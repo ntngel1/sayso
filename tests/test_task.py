@@ -384,13 +384,12 @@ console.log(JSON.stringify([staleVerdict("resign", {{ v: "ok" }}), staleVerdict(
     def test_page_reopens_signed_decision_until_new_choice_matches_the_signature(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         cut = lambda start, end: template[template.index(start):template.index(end, template.index(start))]
-        source = "\n".join([cut("function reopened(id)", "function setProduct"), cut("function historyWith", "function rechoose"),
-                            cut("function canReopen", "function moveEntry")])
+        source = "\n".join([cut("const chosenOption", "const proposedOption"), cut("function reopened(id)", "function setProduct"),
+                            cut("function historyWith", "function rechoose"), cut("function canReopen", "function moveEntry")])
         script = f"""const DATA = {{ task: true }};
 const fork = {{ id: "D-1", kind: "decision", readonly: true, decision: {{ section: "signed", chosen_text: "b: потом", options: [{{ id: "a" }}, {{ id: "b" }}] }} }};
 const entryById = {{ "D-1": fork }}, sourceOf = e => e.decision, saveVerdicts = () => {{}}, refreshQueue = () => {{}};
 let verdicts = {{ "D-1": {{ v: "bad", choice: "opt1", sent: 4 }} }};
-const chosenOption = id => verdicts[id]?.v ? fork.decision.options[+verdicts[id].choice.slice(3)].id : undefined;
 {source}
 const seen = [[canReopen(fork), rechoosing("D-1")]];
 reopen("D-1");
@@ -989,6 +988,39 @@ console.log(actionsHtml({{ actions: [{{ kind: "open", id: "D-1-1", label: "Кр�
         self.assertNotIn("S-1-9", html)
 
     @unittest.skipUnless(shutil.which("node"), "нужен node")
+    def test_signed_fork_does_not_hold_its_scenario_until_the_owner_changes_the_choice(self):
+        folder = Path(page.__file__).parent / "templates"
+        template = (folder / "page_template.html").read_text()
+        start = template.index("const chosenOption")
+        source = template[start:template.index("const reviewed", start)]
+        state = (folder / "page_state.js").read_text()
+        script = f"""{state}
+const fork = {{ id: "D-1-1", kind: "decision", readonly: true,
+  decision: {{ chosen_text: "a: Уже подписано", options: [{{ id: "a" }}, {{ id: "b" }}], claims: ["S-1-1"] }} }};
+const scenario = {{ id: "S-1-1", kind: "claim", claim: {{ mode: "draft", queue: true, queue_state: "queued",
+  requires: {{ decision: fork.id, option: "a" }} }} }};
+const entryById = {{ [fork.id]: fork }}, decisionEntries = [fork], sourceOf = e => e.claim || e.decision;
+const verdicts = {{ [fork.id]: {{ v: "ok", choice: "opt0" }} }}, server = {{ rounds: [] }};
+const inGroup = () => false;
+let choosing = false;
+const rechoosing = id => id === fork.id && choosing;
+{source}
+const signed = stateOf(scenario);
+verdicts[fork.id].choice = "opt1";
+const outdated = stateOf(scenario);
+choosing = true;
+const rewrite = pendingRewrites(fork);
+const affected = {{ ...scenario, claim: {{ ...scenario.claim, requires: undefined }} }};
+console.log(JSON.stringify([signed, outdated, rewrite, stateOf(affected)]));"""
+
+        signed, outdated, rewrite, held = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+
+        self.assertEqual((signed["status"], signed["queue"]), ("unsigned", True))
+        self.assertEqual((outdated["status"], outdated["queue"]), ("unsigned", True))
+        self.assertEqual(rewrite, {"decision": "D-1-1", "option": "b", "ids": ["S-1-1"]})
+        self.assertEqual((held["status"], held["queue"]), ("held", False))
+
+    @unittest.skipUnless(shutil.which("node"), "нужен node")
     def test_closed_question_keeps_an_editable_note_and_can_be_reopened(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         start = template.index("const PRODUCT = ")
@@ -1226,11 +1258,13 @@ console.log(JSON.stringify([decisionFromHtml(fork("task:7")), decisionFromHtml(f
     def test_requires_line_names_option_and_the_other_option_signed_by_owner(self):
         template = (Path(page.__file__).parent / "templates" / "page_template.html").read_text()
         helpers = template[template.index("const optionTitle"):template.index("\n", template.index("const idLink"))]
+        options = template[template.index("const chosenOption"):template.index("const pendingRewrites")]
         start = template.index("function requiresLine")
         source = template[start:template.index("\n}\n", start) + 3]
-        script = f"""const esc = s => String(s ?? ''), chosenOption = () => undefined;
-const entryById = {{ "D-1": {{ kind: "decision", decision: {{ decision: "Обход кассы?", chosen_text: "a: запретить",
+        script = f"""const esc = s => String(s ?? ''), verdicts = {{}}, rechoosing = () => false;
+const entryById = {{ "D-1": {{ kind: "decision", readonly: true, decision: {{ decision: "Обход кассы?", chosen_text: "a: запретить",
   options: [{{ id: "a", title: "запретить" }}, {{ id: "b", title: "разрешить" }}] }} }} }};
+{options}
 {helpers}
 {source}
 console.log(JSON.stringify(requiresLine({{ decision: "D-1", option: "b" }})));"""
