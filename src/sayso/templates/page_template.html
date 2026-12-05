@@ -855,7 +855,7 @@ const filter = { group: null, flow: null, module: null, phase: null, view: store
 let currentId = store.get('current');
 const inQueue = e => e.kind === 'group' || e === fixedBlock ? !reviewed(e.id) : !inFixed(e) && stateOf(e).queue;
 const firstOpen = () => (DATA.task ? entries.find(inQueue) : entries.find(e => !isGuard(e) && !inFixed(e) && !reviewed(e.id)) || entries[0])?.id;
-if (!entryById[currentId] || (DATA.task && !inQueue(entryById[currentId]))) currentId = firstOpen();
+if (!entryById[currentId] || (DATA.task && filter.view === 'queue' && !inQueue(entryById[currentId]))) currentId = firstOpen();
 let codeTab = 0;
 let codeShown = false;
 const PAGE_TITLE = DATA.title;
@@ -865,7 +865,25 @@ const inGuardBlock = e => e.group === GUARD_GROUP && e !== guardBlock;
 const SITTING = 35;
 const sitting = { size: Number(store.get('sitting')) || SITTING, open: false };
 const folded = () => DATA.task && filter.view === 'queue' && !filter.phase && !sitting.open;
-const queueRows = () => entries.filter(e => listed(e));
+const allSections = ['Ответы на рассмотрении', 'Ждут ответа агента', 'Требуют доработки', 'Требуют проверки', 'К подписи', 'К отправке', 'Остальные карточки'];
+const allSectionById = new Map();
+function allRows(rows) {
+  const ranked = rows.map(e => {
+    const state = stateOf(e);
+    const answer = answerOf(e.id);
+    const pending = state.status === 'awaiting_answer' ? waitingRound(e.id) : 0;
+    const section = e === fixedBlock || state.status === 'answered' || (state.status === 'unsigned' && answer) ? 0
+      : pending ? 1 : state.status === 'verification_failed' ? 2 : state.status === 'verification_pending' ? 3
+      : inQueue(e) ? 4 : state.status === 'unsent' ? 5 : 6;
+    allSectionById.set(e.id, allSections[section]);
+    return { e, section, round: pending || answer?.round || 0 };
+  });
+  return ranked.sort((a, b) => a.section - b.section || (a.section < 2 ? b.round - a.round : 0)).map(row => row.e);
+}
+const queueRows = () => {
+  const rows = entries.filter(e => listed(e));
+  return filter.view === 'all' ? allRows(rows) : rows;
+};
 const visibleEntries = () => DATA.task ? (folded() ? queueRows().slice(0, sitting.size) : queueRows())
   : DATA.draft && filter.view === 'checks' ? entries.filter(e => verificationState(stateOf(e).status)) : entries.filter(e => e === fixedBlock && reviewed(e.id) ? false : inGuardBlock(e) || inFixed(e) ? e.id === currentId : ((!filter.flow || e.flowKeys.includes(filter.flow)) && (!filter.module || e.modules.includes(filter.module))
   && (filter.group === null || e.group === filter.group) && (!filter.hideDone || !reviewed(e.id) || e.id === currentId)))
@@ -893,7 +911,8 @@ const ROW_CLASS = { verification_pending: 'muted', verification_failed: 'todo', 
 function listHtml(visible) {
   let flow = null;
   return visible.map(e => {
-    const f = queueFlowOf(e), head = f !== flow ? `<div class="l-flow">${esc(flowName(f))}</div>` : '';
+    const f = filter.view === 'all' ? allSectionById.get(e.id) : flowName(queueFlowOf(e));
+    const head = f !== flow ? `<div class="l-flow">${esc(f)}</div>` : '';
     flow = f;
     return head + safeHtml(e.id, () => listRowHtml(e), reportBroken);
   }).join('') || emptyListHtml();
@@ -943,10 +962,12 @@ function taskBar() {
   taskFilters();
 }
 function setView(view) {
+  if (DATA.task && view === 'all' && filter.view !== view) currentId = null;
   filter.view = view;
   filter.phase = null;
   store.set('view', view);
   refreshQueue();
+  if (view === 'all' && $('nav')) $('nav').scrollTop = 0;
 }
 const DECIDED = DATA.decided || {};
 const decidedRow = (line, head) => `<li>${head}<span class="d-sum">${richText(line.summary || line.title)}</span>${line.summary ? `<span class="g-title">${esc(line.title)}</span>` : ''}${line.mark ? `<span class="badge">${esc(line.mark)}</span>` : ''}${line.product ? '<span class="badge hot">вопрос продукту</span>' : ''}</li>`;
@@ -1604,7 +1625,7 @@ function renderQueue() {
   document.title = (answers ? `(${answers}) ` : '') + PAGE_TITLE;
   const visible = visibleEntries();
   if (visible.length && !visible.some(e => e.id === currentId)) {
-    currentId = (visible.find(e => !reviewed(e.id)) || visible[0]).id;
+    currentId = (DATA.task && filter.view === 'all' ? visible[0] : visible.find(e => !reviewed(e.id)) || visible[0]).id;
     store.set('current', currentId);
   }
   if (entryById[currentId]) markRead(currentId);
