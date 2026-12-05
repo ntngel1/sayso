@@ -83,16 +83,20 @@ def pending_round(inputs):
     return next((item for item in open_rounds(inputs) if item["request"].get("kind") not in OWN_ROUNDS), None)
 
 
-def create_round(inputs, items, head, confirmed=None, kind=None, note="", then_implement=None, after=None):
+def create_round(inputs, items, head, confirmed=None, kind=None, note="", then_implement=None, after=None, submission=None):
     """`kind: question` — вопрос с карточки, `kind: amendment` — снятие пункта рамок: уходят сразу отдельным раундом,
     даже если пачка или другие вопросы ещё без ответа. `kind: implement` — «работай» по подписанному, без пунктов, с
     необязательной `note` владельца; уходит, только когда ни один раунд не ждёт ответа: агент меняет код и пакет.
     `then_implement` пачки — после её ответа сервер сам заведёт раунд implement с `after` — номером пачки."""
     with round_lock(inputs):
-        return _create_round(inputs, items, head, confirmed, kind, note, then_implement, after)
+        return _create_round(inputs, items, head, confirmed, kind, note, then_implement, after, submission)
 
 
-def _create_round(inputs, items, head, confirmed=None, kind=None, note="", then_implement=None, after=None):
+def _create_round(inputs, items, head, confirmed=None, kind=None, note="", then_implement=None, after=None, submission=None):
+    if submission:
+        for item in load_rounds(inputs):
+            if item["request"].get("submission") == submission:
+                return item["round"]
     if kind == IMPLEMENT:
         busy = next(iter(open_rounds(inputs)), None)
         if busy:
@@ -106,7 +110,7 @@ def _create_round(inputs, items, head, confirmed=None, kind=None, note="", then_
                "head": head, "items": items, "confirmed": confirmed or [], **({"kind": kind} if kind else {}),
                **({"note": note} if kind == IMPLEMENT else {}),
                **({"then_implement": then_implement} if then_implement is not None else {}),
-               **({"after": after} if after is not None else {})}
+               **({"after": after} if after is not None else {}), **({"submission": submission} if submission else {})}
     write_json(rounds_dir(inputs) / f"{number}-request.json", request)
     return number
 

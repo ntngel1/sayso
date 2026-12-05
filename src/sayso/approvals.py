@@ -158,7 +158,7 @@ def followup(verdict):
     return {"followup_of": last["round"]} if last.get("round") and not last.get("stale") else {}
 
 
-def send_questions(inputs, verdicts, head):
+def send_questions(inputs, verdicts, head, submission=None):
     """Вердикт «Вопрос» с флагом `ask_now` и непустым текстом уходит агенту сразу отдельным раундом; флаг заменяется на `sent`.
     Снятие пункта рамок `scope:<index>` — так же, раундом `amendment`. Возвращает {id: номер раунда} — страница узнаёт
     из ответа сервера, что вопрос ушёл."""
@@ -168,10 +168,11 @@ def send_questions(inputs, verdicts, head):
     for item_id, verdict in verdicts.items():
         if not isinstance(verdict, dict) or not verdict.pop("ask_now", False):
             continue
+        key = f"{submission}:{item_id}" if submission else None
         if item_id.startswith(SCOPE_PREFIX):
             item = amendment_item(item_id, verdict, inputs)
             if item:
-                verdict["sent"] = sent[item_id] = rounds.create_round(inputs, [item], head, kind="amendment")
+                verdict["sent"] = sent[item_id] = rounds.create_round(inputs, [item], head, kind="amendment", submission=key)
             continue
         if not (verdict.get("note") or "").strip():
             continue
@@ -181,7 +182,7 @@ def send_questions(inputs, verdicts, head):
             continue
         else:
             item = task_question(item_id, title, verdict, verdicts) if item_id.startswith(TASK_PREFIX) else question_item(item_id, packed.get(item_id, {}), verdict)
-        verdict["sent"] = sent[item_id] = rounds.create_round(inputs, [item], head, kind="question")
+        verdict["sent"] = sent[item_id] = rounds.create_round(inputs, [item], head, kind="question", submission=key)
         if item_id.startswith(PRODUCT_PREFIX):
             verdict["sent_note"] = verdict["note"].strip()
     return sent

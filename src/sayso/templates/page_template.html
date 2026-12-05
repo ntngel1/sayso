@@ -489,7 +489,7 @@ const verdicts = {};
 const formulation = {};
 const chatSeen = new Set();
 const server = { rounds: [], saveTimer: null, pack: null, others: 0, build: null, respond: null, buildKey: null, respondKey: null, allowed: null };
-const api = (method, path, body) => fetch(path, { method, headers: { 'X-Review-Pack': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+const api = (method, path, body, headers = {}) => fetch(path, { method, headers: { 'X-Review-Pack': '1', 'Content-Type': 'application/json', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
 function adoptChat(remote, adopted = () => {}) {
   const ids = chatAdopted({ ...formulation, ...verdicts }, remote, chatSeen);
   ids.forEach(id => { if (formulationSign(sourceOf(entryById[id] || {}), remote[id])) formulation[id] = remote[id]; else verdicts[id] = remote[id]; adopted(id, remote[id]); });
@@ -499,12 +499,40 @@ function adoptChat(remote, adopted = () => {}) {
 let savedLocal = null;
 const savedRemote = {};
 let saving = Promise.resolve(true);
+let pendingSubmission = null;
 const snapshotValue = value => JSON.parse(JSON.stringify(value));
 const rememberChat = (id, value) => {
   savedRemote[id] = snapshotValue(value);
   savedLocal[id] = snapshotValue(value);
 };
-async function persistVerdicts() {
+function sameRating(stored, wanted, id) {
+  if (!wanted || !stored) return wanted === stored;
+  const normalized = v => Object.entries(v).filter(([key]) => !['at', 'head', 'hash', 'ask_now'].includes(key))
+    .sort(([a], [b]) => a.localeCompare(b));
+  if (wanted.ask_now && stored.sent) {
+    wanted = { ...wanted, sent: stored.sent, ...(id.startsWith('product:') ? { sent_note: wanted.note?.trim() } : {}) };
+  }
+  return JSON.stringify(normalized(stored)) === JSON.stringify(normalized(wanted));
+}
+function applySavedRating(id, value) {
+  delete verdicts[id]; delete formulation[id];
+  if (value === null) return;
+  const target = formulationSign(sourceOf(entryById[id] || {}), value) ? formulation : verdicts;
+  target[id] = snapshotValue(value);
+}
+function reconcileRatings(current, changes) {
+  for (const [id, stored] of Object.entries(current)) {
+    const wanted = verdicts[id] ?? formulation[id] ?? null;
+    const alreadySaved = sameRating(stored, changes[id].after, id);
+    const newerEdit = JSON.stringify(wanted) !== JSON.stringify(changes[id].after);
+    if (alreadySaved ? !newerEdit : !window.confirm(`Оценка ${id} изменилась.\nНа сервере: ${JSON.stringify(stored)}\nВ этой вкладке: ${JSON.stringify(wanted)}\nСохранить выбор этой вкладки? Отмена оставит выбор сервера.`)) {
+      applySavedRating(id, stored);
+    }
+    savedRemote[id] = stored;
+    if (stored === null) delete savedLocal[id]; else savedLocal[id] = snapshotValue(stored);
+  }
+}
+async function persistVerdicts(reconciled = false) {
   if (!savedLocal) throw new Error('оценки с сервера ещё не загружены');
   const local = snapshotValue({ ...formulation, ...verdicts });
   const changes = {};
@@ -514,8 +542,15 @@ async function persistVerdicts() {
     }
   }
   if (!Object.keys(changes).length) return true;
-  const response = await api('PATCH', 'api/verdicts', changes);
+  const signature = JSON.stringify(changes);
+  if (pendingSubmission?.signature !== signature) pendingSubmission = { signature, id: [...crypto.getRandomValues(new Uint32Array(4))].join('-') };
+  const response = await api('PATCH', 'api/verdicts', changes, { 'X-Sayso-Submission': pendingSubmission.id });
   const data = await response.json().catch(() => ({}));
+  if (!reconciled && response.status === 409 && data.current) {
+    reconcileRatings(data.current, changes);
+    refreshQueue();
+    return persistVerdicts(true);
+  }
   if (!response.ok || !data.saved) throw new Error(data.error || `сервер не сохранил оценки (HTTP ${response.status})`);
   for (const [id, value] of Object.entries(data.saved)) {
     savedRemote[id] = value;
@@ -531,7 +566,7 @@ async function persistVerdicts() {
   return true;
 }
 const pushVerdicts = () => {
-  saving = saving.then(persistVerdicts).catch(error => {
+  saving = saving.then(() => persistVerdicts()).catch(error => {
     reportBroken(error, 'оценки не сохранены');
     return false;
   });

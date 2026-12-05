@@ -360,7 +360,8 @@ def make_handler(registry, port, extra_hosts=()):
                             return
                         conflicts = [key for key, edit in changes.items() if previous.get(key) != edit["before"]]
                         if conflicts:
-                            self.send_json(409, {"error": "оценки уже изменились: " + ", ".join(conflicts)})
+                            self.send_json(409, {"error": "оценки уже изменились: " + ", ".join(conflicts),
+                                                 "current": {key: previous.get(key) for key in conflicts}})
                             return
                         verdicts = dict(previous)
                         for key, edit in changes.items():
@@ -370,7 +371,7 @@ def make_handler(registry, port, extra_hosts=()):
                                 verdicts[key] = edit["after"]
                     head = (rounds.read_complete_json(inputs / "pack.json") or {}).get("head", "")
                     stamped = approvals.stamp(previous, verdicts, approvals.packed_items(inputs), head)
-                    questions = approvals.send_questions(inputs, stamped, head)
+                    questions = approvals.send_questions(inputs, stamped, head, self.headers.get("X-Sayso-Submission"))
                     rounds.write_json(path, stamped)
             except (OSError, ValueError) as error:
                 self.send_json(500, {"error": f"не удалось сохранить оценки: {error}"})

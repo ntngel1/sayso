@@ -679,6 +679,22 @@ class ServeTests(unittest.TestCase):
         status, _, _ = self.call("PATCH", "/p/pr1/api/verdicts", {"one": {"before": None, "after": {"v": "ok"}}})
         self.assertEqual((status, path.read_text()), (500, "{broken"))
 
+    def test_retry_after_failed_rating_write_keeps_one_question(self):
+        from unittest.mock import patch
+        write = rounds.write_json
+        def fail_ratings(path, value):
+            if path.name == "verdicts.json":
+                raise OSError("disk full")
+            write(path, value)
+        change = {"task:1": {"before": None, "after": {"v": "ask", "note": "почему?", "ask_now": True}}}
+        url = "/p/pr1/api/verdicts"
+        headers = {"X-Sayso-Submission": "retry-1"}
+        with patch.object(rounds, "write_json", side_effect=fail_ratings):
+            self.assertEqual(self.call("PATCH", url, change, headers)[0], 500)
+        status, body, _ = self.call("PATCH", url, change, headers)
+        self.assertEqual((status, json.loads(body)["questions"]), (200, {"task:1": 1}))
+        self.assertEqual(len(rounds.load_rounds(self.inputs)), 1)
+
     def test_state_carries_draft_check_of_the_pack(self):
         (self.inputs / "pack.yaml").write_text("{}\n")
         error = {"where": "scenarios.yaml:S-1-2", "message": "retired.moved_to: 'S-1-1', ожидается список сценариев"}
