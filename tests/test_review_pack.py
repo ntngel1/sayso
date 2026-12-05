@@ -703,14 +703,17 @@ class ServeTests(unittest.TestCase):
             if path.name == "verdicts.json":
                 raise OSError("disk full")
             write(path, value)
-        change = {"task:1": {"before": None, "after": {"v": "ask", "note": "почему?", "ask_now": True}, "submission": "retry-1"}}
+        rounds.write_json(self.inputs / "scope.json", {"head": "abc", "amendments": [], "non_goals": [{"index": 4, "text": "Письма", "amendment": None}]})
+        change = {"task:1": {"before": None, "after": {"v": "ask", "note": "почему?", "ask_now": True}, "submission": "retry-1"},
+                  "scope:4": {"before": None, "after": {"what": "Шлём письмо", "index": 4, "ask_now": True}, "submission": "retry-2"}}
         url = "/p/pr1/api/verdicts"
         with patch.object(rounds, "write_json", side_effect=fail_ratings):
             self.assertEqual(self.call("PATCH", url, change)[0], 500)
         change["other"] = {"before": None, "after": {"v": "ok"}}
         status, body, _ = self.call("PATCH", url, change)
-        self.assertEqual((status, json.loads(body)["questions"]), (200, {"task:1": 1}))
-        self.assertEqual(len(rounds.load_rounds(self.inputs)), 1)
+        self.assertEqual((status, json.loads(body)["questions"]), (200, {"task:1": 1, "scope:4": 2}))
+        self.assertEqual(json.loads(body)["saved"]["scope:4"]["sent"], 2)
+        self.assertEqual(len(rounds.load_rounds(self.inputs)), 2)
 
     def test_state_carries_draft_check_of_the_pack(self):
         (self.inputs / "pack.yaml").write_text("{}\n")
