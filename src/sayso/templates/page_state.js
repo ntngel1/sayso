@@ -38,7 +38,6 @@ const pendingMutationHint = (proof, risk) => proof?.mutation === 'pending' && ri
 
 const RISK_CHOICE = 'risk';
 const formulationSign = (source, verdict) => source?.section === 'unverified' && verdict?.v === 'ok' && verdict.choice !== RISK_CHOICE;
-const riskWithoutReason = verdict => verdict?.choice === RISK_CHOICE && !(verdict.note || '').trim();
 
 function unsignedReason(item, source) {
   const proof = source.evidence_of;
@@ -96,7 +95,6 @@ function itemState(item, verdict, rounds, context = {}) {
   if (reply) return reply.v === 'reject' && !reply.sent ? result('unsent', 'не так — уйдёт в пачку') : result('sent', '✓');
   if (waiting) return result('awaiting_answer', v.v === 'ask' ? 'вопрос задан' : `пачка ${waiting} у агента`);
   if (!v.v) return result('unsigned', unsignedReason(item, source), source.pin_reason ? { detail: PIN_REASON(source.pin_reason) } : {});
-  if (riskWithoutReason(v)) return result('unsigned', 'риск: нужна причина');
   return v.sent ? result('sent', '✓') : result('unsent', '✓ · не отправлено');
 }
 
@@ -254,4 +252,4 @@ function taskFollowup(keys, verdicts, rounds) {
   return key ? { key, round: verdicts[key].sent } : null;
 }
 
-if (typeof module !== 'undefined') module.exports = { chatAdopted, taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, taskScreenShown, deniedChips, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason, RISK_CHOICE, formulationSign, riskWithoutReason };
+if (typeof module !== 'undefined') module.exports = { chatAdopted, taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, taskScreenShown, deniedChips, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason, RISK_CHOICE, formulationSign };

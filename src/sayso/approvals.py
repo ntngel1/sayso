@@ -405,9 +405,6 @@ def build(pack, draft, by, previous=(), now=None):
                 continue
             if awaits_resign(kind, verdict):
                 continue
-            if kind == "assumption" and verdict.get("choice") == RISK_CHOICE and not flat(verdict.get("note")):
-                skipped.append(f"{item['id']}: риск не принят — не указана причина")
-                continue
             signed = signature(kind, item, verdict, alternatives)
             if signed is None:
                 continue

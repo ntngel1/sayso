@@ -1379,7 +1379,7 @@ async function sendBatch() {
     return reply ? { ...base, followup_of: reply.round, note: reply.note || '' } : { ...base, verdict: v.v, choice: v.choice, choiceText: v.choiceText, note: v.note || '', ...followupOf(e, v) };
   });
   const confirmedPayload = confirmed.map(e => ({ id: e.id, kind: e.kind, title: titleOf(e), choice: verdicts[e.id].choice, choiceText: verdicts[e.id].choiceText, ...(verdicts[e.id].via ? { via: verdicts[e.id].via } : {}),
-    ...(verdicts[e.id].choice === RISK_CHOICE ? { note: verdicts[e.id].note.trim() } : {}) }));
+    ...(verdicts[e.id].choice === RISK_CHOICE ? { note: (verdicts[e.id].note || '').trim() } : {}) }));
   const chain = DATA.task && dispatchPlan.implement ? { then_implement: true, note: dispatchPlan.note.trim() } : {};
   let response;
   try { response = await api('POST', 'api/rounds', { head: DATA.head, items: payload, confirmed: confirmedPayload, ...chain }); } catch (err) { response = null; }
@@ -1855,14 +1855,14 @@ function noteHtml(e) {
   if (draftMode(e) ? !v.v : v.v !== 'bad' && v.v !== 'ask') return '';
   if (v.v === 'ask') return `<div class="note-box"><label for="note">Вопрос агенту — уйдёт сразу, без пачки</label><textarea id="note" class="ask" data-note="${esc(e.id)}" placeholder="Что непонятно">${esc(v.note || '')}</textarea>
     <span><button type="button" class="c-send" data-ask-send="${esc(e.id)}">Спросить агента</button> <span class="hint"><span class="k">⌘↵</span></span></span></div>`;
-  if (v.choice === RISK_CHOICE) return `<div class="note-box"><label for="note">Почему риск принимаешь — обязательно</label><textarea id="note" class="ok" data-note="${esc(e.id)}" placeholder="Без причины риск не принимается; уйдёт в approvals.yaml вместе с подписью">${esc(v.note || '')}</textarea></div>`;
+  if (v.choice === RISK_CHOICE) return `<div class="note-box"><label for="note">Причина принятия риска (необязательно)</label><textarea id="note" class="ok" data-note="${esc(e.id)}">${esc(v.note || '')}</textarea></div>`;
   const label = v.choice === 'own' ? 'Как должно быть' : v.v === 'ask' ? 'Вопрос агенту' : !draftMode(e) ? (e.kind === 'decision' ? 'Уточнение' : pinMode(e) ? 'Чем тест не про это' : 'Что не так')
     : provisional(e.id) ? 'Вопрос продукту' : 'Комментарий к подписи (необязательно)';
   const placeholder = v.v === 'ok' ? 'Уйдёт в approvals.yaml вместе с подписью; исполнитель обязан его учесть' : 'Попадёт в замечания агенту';
   const clarify = canClarify(e.id) ? `<label class="clarify"><input type="checkbox" data-clarify="${esc(e.id)}"${v.clarify ? ' checked' : ''}>Уточнить у продукта — текст выше станет вопросом в пачке</label>` : '';
   return `<div class="note-box"><label for="note">${label}</label><textarea id="note" class="${v.v}" data-note="${esc(e.id)}" placeholder="${placeholder}">${esc(v.note || '')}</textarea>${clarify}</div>`;
 }
-const needsNote = e => replyable(e) ? replyOf(e.id)?.v === 'reject' : !answeredItem(e.id) && (['bad', 'ask'].includes(vOf(e.id)) || verdicts[e.id]?.choice === RISK_CHOICE);
+const needsNote = e => replyable(e) ? replyOf(e.id)?.v === 'reject' : !answeredItem(e.id) && ['bad', 'ask'].includes(vOf(e.id));
 
 /* B: код в центре — по макету «Код в центре» */
 function codeBar(visible) {
@@ -2082,7 +2082,7 @@ function unverifiedHtml(e) {
   const c = sourceOf(e);
   if (c.section !== 'unverified') return '';
   return `<div class="retire-box"><h3>Подписано, не проверено</h3><p class="para"><span class="lbl">Как проверить:</span> ${esc(c.unverified)}</p>
-    <p class="para">Формулировку ты подписал, но допущение никто не проверил. Попроси агента проверить — или прими риск с причиной.</p></div>`;
+    <p class="para">Формулировку ты подписал, но допущение никто не проверил. Попроси агента проверить — или прими риск.</p></div>`;
 }
 function codeBody(x) {
   if (x.missing) return `<div class="c-empty">Файла нет в коммите ${esc(x.path)}</div>`;
@@ -2198,7 +2198,7 @@ function choose(key) {
     ...(v?.reopened ? { reopened: true } : {}) };
   saveVerdicts();
   if (verdicts[productKey(e.id)]?.status === 'rechoosing' && verdicts[e.id]?.v) setProduct(e.id, { status: 'closed', resolution: 'rechosen', closed_at: today() });
-  if (draftMode(e)) { refreshQueue(); if (verdicts[e.id]?.choice === RISK_CHOICE) $('note')?.focus(); return; }
+  if (draftMode(e)) { refreshQueue(); return; }
   if (verdicts[e.id]?.v === 'ok' && !DATA.task) { nextUnreviewed(); return; }
   refreshQueue();
   if (verdicts[e.id]) $('note')?.focus();
@@ -2414,14 +2414,8 @@ listen('input', e => {
   if (productNote) { setProduct(productNote, { note: e.target.value }); if (DATA.task) taskBar(); return; }
   const id = e.target.dataset?.note;
   if (!id || !verdicts[id]) return;
-  const reasonless = riskWithoutReason(verdicts[id]);
   verdicts[id].note = e.target.value;
   saveVerdicts();
-  if (reasonless === riskWithoutReason(verdicts[id])) return;
-  const caret = e.target.selectionStart;
-  refreshQueue();
-  $('note')?.focus();
-  $('note')?.setSelectionRange(caret, caret);
 });
 listen('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.code === 'KeyK') { e.preventDefault(); $('palette').hidden ? openPalette() : closePalette(); return; }

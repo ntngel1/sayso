@@ -2231,14 +2231,15 @@ class UnverifiedAssumptionTests(TaskFixture):
         self.assertTrue(next(entry for entry in signed if entry["id"] == "A-1-1")["accept_risk"])
         self.assertEqual(self.gate_debt(), [])
 
-    def test_risk_without_a_reason_is_not_accepted(self):
+    def test_risk_without_a_reason_is_signed_and_closes_debt(self):
         item = self.build_task()["A-1-1"]
 
-        signed, _, output = self.approve_task({"A-1-1": {**self.RISK, "note": " ", "hash": item["hash"]}})
+        signed, _, _ = self.approve_task({"A-1-1": {**self.RISK, "note": " ", "hash": item["hash"]}})
 
-        self.assertNotIn("accept_risk", next(entry for entry in signed if entry["id"] == "A-1-1"))
-        self.assertIn("Пропущено: A-1-1: риск не принят — не указана причина", output)
-        self.assertEqual(self.gate_debt(), ["A-1-1"])
+        entry = next(entry for entry in signed if entry["id"] == "A-1-1")
+        self.assertTrue(entry["accept_risk"])
+        self.assertNotIn("note", entry)
+        self.assertEqual(self.gate_debt(), [])
 
 
 if __name__ == "__main__":
