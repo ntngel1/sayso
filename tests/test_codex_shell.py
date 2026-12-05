@@ -127,6 +127,43 @@ class CodexShellTests(unittest.TestCase):
     def test_shell_malformed_input_is_denied(self):
         self.assertEqual(self.run_guard("echo 'unclosed")["hookSpecificOutput"]["permissionDecision"], "deny")
 
+    def test_shell_heredoc_preserves_quotes_in_python_data(self):
+        body = r'''test = 'sbt --client \'{module}/testOnly -- -z "test name"\''''
+        command = f"python3 - <<'PY'\n{body}\nPY\nprintf '%s' done"
+
+        self.assertEqual(self.run_guard(command), {})
+
+    def test_shell_heredoc_accepts_several_markers_and_tab_indentation(self):
+        command = "cat <<'FIRST' <<-\"SECOND\"\nIt's first.\nFIRST\n\tIt's second.\n\tSECOND\nprintf done"
+
+        self.assertEqual(self.run_guard(command), {})
+
+    def test_quoted_shell_text_is_not_a_heredoc_declaration(self):
+        for command in ('''echo "text <<'NOT_A_MARKER'"''', "echo '<<' 'NOT_A_MARKER'", "echo done # <<'NOT_A_MARKER'"):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_guard(command), {})
+
+    def test_incomplete_heredoc_and_unclosed_shell_quotes_remain_denied(self):
+        for command in ("cat <<'EOF'\nunterminated", "cat <<'EOF'\nIt's text.\nEOF\nprintf 'unterminated"):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_guard(command)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_shell_protects_owner_files_in_heredoc_and_following_command(self):
+        for command, protected in (("python3 - <<'PY'\nopen('pins.yaml', 'w')\nPY", "pins.yaml"),
+                                   ("cat <<'EOF'\nIt's data.\nEOF\necho x > approvals.yaml", "approvals.yaml"),
+                                   ("cat <<'EOF' # header comment\nIt's data.\nEOF\nrm pins.yaml", "pins.yaml"),
+                                   ("cat <<EOF\n$(echo x > verdicts.json)\nEOF", "verdicts.json")):
+            with self.subTest(command=command):
+                self.assertIn(protected, self.run_guard(command)["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_shell_heredoc_resolves_relative_protected_symlinks(self):
+        folder = self.root / "nested"
+        folder.mkdir()
+        (folder / "signature alias").symlink_to(self.root / "waivers.yaml")
+        command = "python3 - <<'PY'\n# It's a comment.\nopen('signature alias', 'w')\nPY"
+
+        self.assertIn("waivers.yaml", self.run_guard(command, tool_cwd=folder.as_uri())["hookSpecificOutput"]["permissionDecisionReason"])
+
     def test_shell_cannot_add_ownerless_amendment(self):
         result = self.run_guard("echo 'removes_non_goals: [1]' >> change.yaml")
         self.assertIn("без решения владельца", result["hookSpecificOutput"]["permissionDecisionReason"])

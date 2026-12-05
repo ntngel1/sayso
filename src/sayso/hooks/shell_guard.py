@@ -1,4 +1,5 @@
 import glob
+import io
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,18 @@ READERS = {"cat", "head", "tail", "less", "more", "wc", "stat", "ls", "file", "d
 SEPARATORS = {";", "&&", "||", "|", "&", "\n"}
 PROTECTED = re.compile(r"(?<![\w.-])(?:" + "|".join(re.escape(name) for name in guard_approvals.PROTECTED) + r")(?![\w.-])")
 GIT_WRITERS = {"checkout", "switch", "restore", "reset", "clean", "apply", "read-tree", "stash", "merge", "rebase", "cherry-pick", "revert"}
+PUNCTUATION = ";&|<>()\n"
+HEREDOC = re.compile(r"""(?<![<\\])<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([\w.-]+))(?=$|[\s;&|<>()])""")
+BODY_WORD = re.compile(r"""'([^'\n]+)'|"([^"\n]+)"|([^\s'"`\\;<>|&(){}\[\],=]+)""")
+
+
+class ShellInput(io.StringIO):
+    def readline(self, size=-1):
+        # shlex читает хвост комментария через readline, а перевод строки отделяет следующую команду.
+        line = super().readline(size)
+        if line.endswith("\n"):
+            self.seek(self.tell() - 1)
+        return line
 
 
 def protected(token, cwd, directories=False):
@@ -68,19 +81,56 @@ def command_reason(words, cwd):
     return ""
 
 
-def reason(event):
-    data = event.get("tool_input") or {}
-    command = data.get("command")
-    if not isinstance(command, str):
-        raise ValueError("Нет текста shell-команды")
-    cwds = {str(Path(event.get("cwd") or ".").resolve())}
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>()")
+def tokens(command):
+    lexer = shlex.shlex(ShellInput(command), posix=True, punctuation_chars=PUNCTUATION)
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.commenters = "#"
-    tokens = list(lexer)
+    return list(lexer)
+
+
+def heredoc_markers(prefix, line):
+    for match in HEREDOC.finditer(line):
+        try:
+            header = tokens(prefix + line[:match.start()] + " << SAYSO_HEREDOC_END")
+        except ValueError:
+            continue
+        if header[-2:] == ["<<", "SAYSO_HEREDOC_END"]:
+            yield match[1] == "-", match[2] or match[3] or match[4]
+
+
+def heredocs(command):
+    lines = iter(io.StringIO(command))
+    commands, bodies = [], []
+    for line in lines:
+        markers = list(heredoc_markers("".join(commands), line)) if "<<" in line else []
+        commands.append(line)
+        for strip_tabs, marker in markers:
+            if line.endswith("\\\n"):
+                raise ValueError("Разбор here-document с переносом объявления не поддержан")
+            body = []
+            for content in lines:
+                candidate = content.lstrip("\t") if strip_tabs else content
+                if candidate.removesuffix("\n") == marker:
+                    break
+                body.append(content)
+            else:
+                raise ValueError(f"Не закрыт here-document {marker}")
+            bodies.append("".join(body))
+    return "".join(commands), bodies
+
+
+def split_newlines(words):
+    for word in words:
+        if "\n" in word and set(word) <= set(PUNCTUATION):
+            yield from filter(None, re.split(r"(\n)", word))
+        else:
+            yield word
+
+
+def shell_reason(shell_tokens, cwds):
     words, segments = [], []
-    for token in tokens:
+    for token in shell_tokens:
         if token in SEPARATORS:
             segments.append(words)
             words = []
@@ -99,6 +149,38 @@ def reason(event):
             if found := command_reason(words, cwd):
                 return found
     return ""
+
+
+def body_reason(body, cwds):
+    if found := PROTECTED.search(body):
+        name = found.group()
+        return guard_approvals.REASON.format(name=name, writer=guard_approvals.PROTECTED[name])
+    if guard_approvals.AMENDMENT_MARK in body and not all(guard_approvals.owner_amended(cwd) for cwd in cwds):
+        return guard_approvals.AMENDMENT_REASON
+    for line in body.splitlines():
+        try:
+            words = tokens(line)
+        except ValueError:
+            words = [match[1] or match[2] or match[3] for match in BODY_WORD.finditer(line)]
+        if found := shell_reason(split_newlines(words), cwds):
+            return found
+        for candidate in BODY_WORD.finditer(line):
+            for cwd in cwds:
+                if name := protected(candidate[1] or candidate[2] or candidate[3], cwd):
+                    return guard_approvals.REASON.format(name=name, writer=guard_approvals.PROTECTED[name])
+    return ""
+
+
+def reason(event):
+    data = event.get("tool_input") or {}
+    command = data.get("command")
+    if not isinstance(command, str):
+        raise ValueError("Нет текста shell-команды")
+    cwds = {str(Path(event.get("cwd") or ".").resolve())}
+    shell, bodies = heredocs(command)
+    if found := shell_reason(split_newlines(tokens(shell)), cwds):
+        return found
+    return next((found for body in bodies if (found := body_reason(body, cwds))), "")
 
 
 def check_drafts(event):
