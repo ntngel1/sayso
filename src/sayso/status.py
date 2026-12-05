@@ -251,7 +251,11 @@ def handoff_fingerprint(facts, pack):
     verdicts = freshness.digest(pack / "verdicts.json")
     files = {path.name: freshness.digest(path) for path in sorted(rounds.rounds_dir(pack).glob("*.json"))
              if rounds.REQUEST.fullmatch(path.name) or path.name.endswith("-response.json")}
-    return json_digest([spec, package, verdicts, files])
+    inputs = [spec, package, verdicts, files]
+    checks = facts["gate"].get("verified") or facts["gate"].get("last_verified")
+    if checks:
+        inputs.append([{key: check.get(key) for key in ("id", "fingerprint", "ok", "stale")} for check in checks])
+    return json_digest(inputs)
 
 
 def json_digest(data):
@@ -345,7 +349,7 @@ def status(spec_dir, pack=None, saved=None, run_verify=False):
     compare = Path(saved["verify"]) / "compare.yaml" if saved.get("verify") else None
     result = gate.assess(spec_dir, compare=compare if compare and compare.exists() else None,
                          mutations=saved.get("mutations") or None, run_verify=run_verify, repo=saved.get("repo"))
-    failed = {check["id"] for check in result.get("verified", []) if not check["ok"]}
+    failed = gate.verification_debt(result.get("verified") or result.get("last_verified", []))
     records = {record["id"]: record for record in gate.read_list(spec_dir / approvals.PRODUCT_FILE)}
     products = task_pack.product_items(draft, signed, records)
     facts = {"spec": str(spec_dir), "task": draft["change"].get("task") or spec_dir.name, "mode": draft["change"].get("mode") or "full",
@@ -452,7 +456,7 @@ def report(facts):
     for check in facts["gate"].get("verified", []):
         if not check["ok"]:
             lines.append(f"Проверка {check['id']} не прошла — {check['tail']}")
-    lines += gate.scope_report(facts["gate"]["scope"]) + gate.waiver_report(facts["gate"]["inactive_waivers"])
+    lines += gate.historical_checks(facts["gate"]) + gate.scope_report(facts["gate"]["scope"]) + gate.waiver_report(facts["gate"]["inactive_waivers"])
     lines.append(f"Дальше: {facts['next']}")
     return "\n".join(lines)
 

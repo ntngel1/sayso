@@ -307,6 +307,26 @@ class StatusTests(unittest.TestCase):
 
         self.assertTrue(facts["gate"]["verified"][0]["ok"])
 
+    def test_status_and_gate_share_the_last_failed_check_and_handoff_detects_the_next_run(self):
+        marker = self.root / "bank-status"
+        self.write("assumptions.yaml", [{"id": "A-1-1", "severity": "high", "status": "confirmed", "evidence": "bank",
+                                          "verify": {"command": "test -f bank-status"}}])
+        pack = self.make_pack()
+        origin = self.status("--pack", str(pack), "--write-handoff")
+        repeated = self.status("--pack", str(pack), "--verify", "--check-handoff")
+        self.assertEqual(repeated["handoff"]["state"], "current")
+        marker.touch()
+        with mock.patch.object(gate, "run_check", side_effect=AssertionError("unexpected execution")):
+            plain = self.status("--pack", str(pack), "--check-handoff")
+            direct = gate.assess(self.spec)
+        self.assertEqual(plain["gate"]["last_verified"], repeated["gate"]["verified"])
+        self.assertNotEqual(origin["gate"]["verified"][0]["checked_at"], repeated["gate"]["verified"][0]["checked_at"])
+        self.assertEqual(plain["gate"]["debt"]["assumptions_high"], direct["debt"]["assumptions_high"])
+        self.assertEqual(plain["counts"]["assumptions"]["high_unconfirmed"], 1)
+        self.assertIn("Последняя проверка A-1-1 не прошла", status.report(plain))
+        self.assertTrue(gate.assess(self.spec, run_verify=True)["verified"][0]["ok"])
+        self.assertEqual(self.status("--pack", str(pack))["handoff"]["state"], "stale")
+
     def test_pack_detects_extra_worktree_head_change_even_when_reference_is_pinned(self):
         extra = self.root.parent / f"{self.root.name}-extra"
         self.git("worktree", "add", "-qd", str(extra), "HEAD")

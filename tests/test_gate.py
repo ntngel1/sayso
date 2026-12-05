@@ -335,6 +335,46 @@ class GateTests(unittest.TestCase):
         self.assertNotIn("verified", result)
         self.assertFalse(marker.exists())
 
+    def test_saved_failed_check_remains_debt_until_a_new_check_passes(self):
+        marker = Path(self.directory.name) / "paid"
+        self.draft["assumption"][0]["verify"] = {"command": f"test -f {marker}"}
+        _, verified = self.run_gate("--verify")
+        marker.touch()
+        with mock.patch.object(gate, "run_check", side_effect=AssertionError("unexpected execution")):
+            code, cached = self.run_gate()
+        self.assertEqual((code, self.ids(cached, "assumptions_high")), (1, ["A-1-1"]))
+        self.assertEqual(cached["last_verified"], verified["verified"])
+        self.assertRegex(cached["last_verified"][0]["fingerprint"], r"^[0-9a-f]{64}$")
+        self.assertIn("Последняя проверка A-1-1 не прошла", gate.report(cached))
+        self.assertEqual(self.run_gate("--verify")[0], 0)
+        code, refreshed = self.run_gate()
+        self.assertEqual(code, 0)
+        self.assertTrue(refreshed["last_verified"][0]["ok"])
+
+    def test_changed_claim_command_and_expect_each_require_a_new_check(self):
+        item = self.draft["assumption"][0]
+        item["verify"] = {"command": "echo 1", "expect": "1"}
+        _, first = self.run_gate("--verify")
+        for change in ({"assumption": "касса ставит Status 4"}, {"verify": {"command": "echo 1 ", "expect": "1"}},
+                       {"verify": {"command": "echo 1", "expect": "2"}}):
+            with self.subTest(change=change), mock.patch.dict(item, change):
+                code, current = self.run_gate()
+                self.assertEqual((code, current["debt"]["assumptions_high"][0]["verify"]), (1, "stale"))
+                self.assertEqual(current["last_verified"], [{**first["verified"][0], "stale": True}])
+                self.assertIn("нужна повторная проверка", gate.report(current))
+        self.assertEqual(self.run_gate()[0], 0)
+
+    def test_unreadable_verification_history_is_visible_and_an_explicit_run_repairs_it(self):
+        self.draft["assumption"][0]["verify"] = {"command": "exit 3"}
+        self.assertEqual(self.run_gate("--verify")[0], 1)
+        saved = next(self.spec.rglob("last.json"))
+        saved.write_text("{")
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(self.run_gate()[0], 2)
+        self.assertIn(str(saved), error.getvalue())
+        self.assertEqual(self.run_gate("--verify")[0], 1)
+        self.assertEqual(self.run_gate()[1]["last_verified"][0]["ok"], False)
+
     def test_scope_distinguishes_omitted_sources_from_empty_checks(self):
         _, omitted = self.run_gate()
         compare = self.spec / "compare.yaml"

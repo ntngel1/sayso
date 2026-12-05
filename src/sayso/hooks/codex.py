@@ -1,16 +1,13 @@
 import contextlib
-import hashlib
 import io
 import json
-import os
-from pathlib import Path
 import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 
-from sayso import chat
+from sayso import approvals, chat, rounds
 from sayso.hooks import check_draft, guard_approvals, shell_guard, stop_gate
-from sayso.hooks.common import post_errors, session_id
+from sayso.hooks.common import post_errors
 
 
 def response(value):
@@ -28,6 +25,10 @@ def question_event(event):
     result = response(event.get("tool_response"))
     if not isinstance(questions, list) or not isinstance(result, dict) or not isinstance(result.get("answers"), dict):
         raise ValueError("Нет структурированных ответов request_user_input")
+    if any(not isinstance(q, dict) or not isinstance(q.get("id"), str) or not isinstance(q.get("question"), str)
+           or q["id"] != chat.asked_id(q["question"]) or not isinstance(q.get("options"), list)
+           or not all(isinstance(option, dict) for option in q["options"]) for q in questions):
+        raise ValueError("Неверный идентификатор или формат вопроса Codex")
     ids = [question["id"] for question in questions]
     if len(set(ids)) != len(ids) or len({question["question"] for question in questions}) != len(questions):
         raise ValueError("Вопросы или их идентификаторы повторяются")
@@ -43,82 +44,89 @@ def question_event(event):
     return {**event, "tool_name": "AskUserQuestion", "tool_response": {"answers": answers}}
 
 
-def pending_path(event, call):
-    home = Path(os.environ.get("REVIEW_PACK_HOME", Path.home() / ".review-pack"))
-    key = hashlib.sha256(f"{Path(event['cwd']).resolve()}\0{session_id(event)}\0{call}".encode()).hexdigest()
-    return home / "codex-questions" / f"{key}.json"
-
-
-def remember(event):
-    if response(event.get("tool_response")) != {"accepted": True}:
-        return ""
-    call = event.get("tool_use_id")
-    if not call or not session_id(event):
-        raise ValueError("Нет идентификатора вызова или сессии для отложенного вопроса")
-    questions = event.get("tool_input", {}).get("questions")
-    expected = {question["title"]: question for pack in chat.find_packs(event["cwd"])
-                for question in chat.client_questions(chat.plan(pack)["questions"], "codex-async")}
-    if not isinstance(questions, list) or not questions:
-        return ""
-    found = {str(index): question for index, question in enumerate(questions) if expected.get(question.get("title")) == question}
-    if found:
-        path = pending_path(event, call)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(found, ensure_ascii=False))
-    return ""
-
-
-def async_answers(event):
+def reply_ids(prompt):
+    if not isinstance(prompt, str):
+        return []
+    prompt = prompt.strip()
+    tag = "send_user_message_question_reply"
+    if prompt.startswith(f"<{tag}>") and prompt.endswith(f"</{tag}>"):
+        prompt = prompt[len(tag) + 2:-(len(tag) + 3)].strip()
+    if not prompt.startswith("["):
+        return []
     try:
-        replies = json.loads(event.get("prompt", ""))
+        replies = json.loads(prompt)
     except ValueError:
-        return ""
-    if not isinstance(replies, list) or not session_id(event):
-        return ""
-    texts = []
-    for reply in replies:
-        if not isinstance(reply, dict) or not isinstance(reply.get("questionItemId"), str):
-            continue
-        try:
-            tool, call, index = json.loads(reply["questionItemId"])
-            if tool != "request_user_input_async" or not isinstance(call, str) or not isinstance(index, int):
-                continue
-            path = pending_path(event, call)
-            saved = json.loads(path.read_text())
-        except (OSError, ValueError, TypeError):
-            continue
-        question = saved.get(str(index))
-        if not question or reply.get("question") != question["title"] or not isinstance(reply.get("answer"), str):
-            continue
-        matched = False
-        for pack in chat.find_packs(event["cwd"]):
-            found = chat.plan(pack)
-            for current in found["questions"]:
-                if chat.client_questions([current], "codex-async")[0] == question:
-                    matched = True
-                    converted = {**event, "tool_input": {"questions": [current]},
-                                 "tool_response": {"answers": {current["question"]: reply["answer"]}}}
-                    texts.append(chat.answer_text(chat.answer(pack, converted)))
-        if not matched:
-            texts.append("Ответ Codex не записан: вопрос устарел, пункт уже оценён или пакет больше не допускает подпись в чате")
-        saved.pop(str(index))
-        if saved:
-            path.write_text(json.dumps(saved, ensure_ascii=False))
-        else:
-            path.unlink()
-    return "\n".join(text for text in texts if text)
+        return []
+    if not isinstance(replies, list):
+        return []
+    return [chat.asked_id(reply["question"]) for reply in replies
+            if isinstance(reply, dict) and isinstance(reply.get("question"), str) and "questionItemId" in reply and "answer" in reply]
+
+
+def card_packs(event, ids):
+    ids = {item_id for item_id in ids if item_id}
+    if not ids:
+        return {}
+    result = {}
+    for pack in chat.find_packs(event["cwd"], worktrees=True):
+        cards = approvals.packed_items(pack)
+        matches = ids.intersection(cards)
+        if chat.TESTS_ID in ids and any("pin" in item for item in cards.values()):
+            matches.add(chat.TESTS_ID)
+        if matches:
+            result[pack] = matches
+    return result
 
 
 def chat_answer(event):
-    if event.get("hook_event_name") == "UserPromptSubmit":
-        return async_answers(event)
-    if event.get("tool_name") == "request_user_input_async":
-        return remember(event)
-    if event.get("tool_name") != "request_user_input":
+    name = event.get("hook_event_name")
+    if name == "UserPromptSubmit":
+        return "\n".join(chat.page_receipt(pack, item_id) for pack, ids in card_packs(event, reply_ids(event.get("prompt"))).items()
+                         for item_id in sorted(ids))
+    if name != "PostToolUse":
         return ""
-    converted = question_event(event)
-    return "\n".join(text for pack in chat.find_packs(event["cwd"])
-                     if (text := chat.answer_text(chat.answer(pack, converted))))
+    tool = str(event.get("tool_name") or "").removeprefix("functions.")
+    questions = (event.get("tool_input") or {}).get("questions") or []
+    if tool == "request_user_input_async":
+        ids = [chat.asked_id(q.get("title")) for q in questions if isinstance(q, dict)]
+        return "\n".join(f"{item_id}: ответ на отложенный вопрос останется в чате; для подписи открой карточку. {chat.card_link(pack, item_id)}"
+                         for pack, found in card_packs(event, ids).items() for item_id in sorted(found))
+    if tool != "request_user_input":
+        return ""
+    by_pack = card_packs(event, (chat.asked_id(q.get("question")) for q in questions if isinstance(q, dict)))
+    if not by_pack:
+        return ""
+    def fallback(pack, ids):
+        return [chat.page_receipt(pack, item_id) for item_id in sorted(ids)]
+    try:
+        converted = question_event(event)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "\n".join(text for pack, ids in by_pack.items() for text in fallback(pack, ids))
+    texts = []
+    routed = set()
+    for pack, ids in by_pack.items():
+        found = chat.plan(pack)
+        expected = {q["id"]: q for q in chat.client_questions(found["questions"], "codex")}
+        matches = [q for q in questions if q["id"] in expected and chat.same(q, expected[q["id"]])]
+        if matches:
+            routed.update(q["id"] for q in matches)
+            result = chat.answer(pack, {**converted, "tool_input": {"questions": matches}}, client="codex")
+            texts.append(chat.answer_text(result))
+            texts.extend(chat.page_receipt(pack, item_id) for item_id in result["refused"])
+        verdicts = rounds.read_complete_json(pack / "verdicts.json") or {}
+        for q in questions:
+            item_id = q["id"]
+            item, verdict = found["items"].get(item_id), verdicts.get(item_id) or {}
+            reply = converted["tool_response"]["answers"].get(q["question"])
+            if item_id in routed or not item or not verdict.get("chat") or not reply or approvals.verdict_state(verdict, item) != "ok":
+                continue
+            original = chat.client_questions([chat.versioned(chat.question(item), pack, [item])], "codex")
+            if original and chat.same(q, original[0]) and all(verdict.get(k) == v for k, v in chat.chosen(item, reply.strip()).items()):
+                routed.add(item_id)
+                texts.append(chat.receipt_state(pack, item_id)[0])
+    for pack, ids in by_pack.items():
+        texts.extend(fallback(pack, ids - routed))
+    return "\n".join(text for text in texts if text)
 
 
 def main(action):
@@ -130,7 +138,7 @@ def main(action):
             text = chat_answer(event)
             if text:
                 name = "UserPromptSubmit" if event.get("hook_event_name") == "UserPromptSubmit" else "PostToolUse"
-                print(json.dumps({"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}, ensure_ascii=False))
+                print(json.dumps({"systemMessage": text, "hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}, ensure_ascii=False))
             return 0
         if event.get("tool_cwd"):
             cwd = event["tool_cwd"]

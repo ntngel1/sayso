@@ -28,7 +28,7 @@ def load_registry(registry):
     return rounds.read_complete_json(Path(registry)) or {}
 
 
-def register(registry, inputs):
+def register(registry, inputs, port=None):
     packs = load_registry(registry)
     inputs = str(Path(inputs).resolve())
     name = next((key for key, pack in packs.items() if pack["inputs"] == inputs), None)
@@ -38,6 +38,11 @@ def register(registry, inputs):
         while name in packs:
             name, suffix = f"{base}-{suffix}", suffix + 1
         packs[name] = {"inputs": inputs, "registered": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        if port:
+            packs[name]["port"] = port
+        rounds.write_json(Path(registry), packs)
+    elif port and packs[name].get("port") != port:
+        packs[name]["port"] = port
         rounds.write_json(Path(registry), packs)
     return name
 
@@ -617,10 +622,9 @@ def main(argv=None, prog=None):
     if not (Path(args.inputs) / "page.html").exists():
         print(f"Нет {Path(args.inputs) / 'page.html'}: сначала собери страницу: sayso page")
         return 1
-    name = register(args.registry, args.inputs)
-    url = f"http://127.0.0.1:{args.port}/p/{name}/"
     if server_alive(args.port):
-        print(f"Сервер уже работает, проверка добавлена: {url}")
+        name = register(args.registry, args.inputs, args.port)
+        print(f"Сервер уже работает, проверка добавлена: http://127.0.0.1:{args.port}/p/{name}/")
         if args.watch:
             print("--watch и --respond действуют только в процессе, который запустил сервер")
         return 0
@@ -630,20 +634,23 @@ def main(argv=None, prog=None):
             print(respond.busy_message(args.registry, holder))
             return 1
     try:
-        return run_server(args, name, url)
+        return run_server(args)
     finally:
         if args.respond:
             respond.drop_lock(args.registry)
 
 
-def run_server(args, name, url):
+def run_server(args):
     try:
-        hosts = extra_hosts(args.host, args.allow_host, args.port)
-        server = ThreadingHTTPServer((args.host, args.port), make_handler(args.registry, args.port, hosts))
+        server = ThreadingHTTPServer((args.host, args.port), BaseHTTPRequestHandler)
+        port = server.server_port
+        hosts = extra_hosts(args.host, args.allow_host, port)
+        server.RequestHandlerClass = make_handler(args.registry, port, hosts)
     except OSError as error:
         print(f"Порт {args.port} занят чем-то другим ({error}); укажи --port")
         return 1
-    print(f"Проверка: {url}\nВсе проверки: http://127.0.0.1:{args.port}/", flush=True)
+    name = register(args.registry, args.inputs, port)
+    print(f"Проверка: http://127.0.0.1:{port}/p/{name}/\nВсе проверки: http://127.0.0.1:{port}/", flush=True)
     for host in hosts:
         print(f"С другого устройства: http://{host}/p/{name}/", flush=True)
     state = {}

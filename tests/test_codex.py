@@ -150,7 +150,10 @@ class CodexInstallTests(unittest.TestCase):
 
         self.assertIn("UserPromptSubmit", hooks)
         self.assertNotIn("userPromptSubmit", hooks)
-        self.assertTrue(any(group.get("matcher") == "^request_user_input(_async)?$" for group in hooks["PostToolUse"]))
+        matcher = next(group["matcher"] for group in hooks["PostToolUse"] if any(h["command"] == "sayso hook chat --codex" for h in group["hooks"]))
+        for name in ("request_user_input", "request_user_input_async", "functions.request_user_input", "functions.request_user_input_async"):
+            self.assertRegex(name, matcher)
+        self.assertNotRegex("unrelated.request_user_input", matcher)
         self.assertEqual(hooks["Stop"][0]["hooks"][0]["command"], "sayso hook stop --codex")
 
     def test_install_refuses_to_overwrite_an_unrelated_existing_skill(self):

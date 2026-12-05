@@ -1,15 +1,18 @@
 import argparse
 from collections import Counter
+from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 
 import yaml
 
-from sayso import approvals, config, pins, task_pack, triage
+from sayso import approvals, config, pins, rounds, task_pack, triage
 from sayso.mutations import stop_process
 
 WAIVERS_FILE = "waivers.yaml"
@@ -74,7 +77,7 @@ def assumptions_high(draft, signed, failed=()):
     debt = []
     for assumption in draft["assumption"]:
         if assumption.get("severity") == "high" and assumption.get("id") in failed:
-            debt.append(point(assumption, status=assumption.get("status"), verify="failed"))
+            debt.append(point(assumption, status=assumption.get("status"), verify=failed[assumption["id"]]))
         elif approvals.assumption_debt(assumption, approvals.current_signature(signed, "assumption", assumption)):
             problem = approvals.observation_problem(assumption)
             debt.append(point(assumption, status=approvals.assumption_outcome(assumption), **({"reason": problem} if problem else {})))
@@ -102,23 +105,88 @@ def run_check(command, expect, cwd):
 
 def verify(draft, cwd):
     checks = []
-    for assumption in draft["assumption"]:
-        spec = assumption.get("verify")
-        if spec is None:
-            continue
+    assumptions = [item for item in draft["assumption"] if item.get("verify") is not None]
+    ids = set()
+    for assumption in assumptions:
+        spec = assumption["verify"]
+        item_id = assumption.get("id")
+        if not isinstance(item_id, str) or not item_id.strip() or item_id in ids:
+            raise ValueError("assumptions.yaml: для каждой проверки нужен уникальный строковый id")
+        ids.add(item_id)
         if not isinstance(spec, dict) or not isinstance(spec.get("command"), str) or not spec["command"].strip():
             raise ValueError(f"assumptions.yaml:{assumption.get('id')}: verify без command")
+    for assumption in assumptions:
+        spec = assumption["verify"]
         started = time.monotonic()
         ok, tail = run_check(spec["command"], spec.get("expect"), cwd)
-        checks.append({"id": assumption.get("id"), "ok": ok, "took": round(time.monotonic() - started, 1), "tail": tail})
+        checks.append({"id": assumption.get("id"), "ok": ok, "took": round(time.monotonic() - started, 1), "tail": tail,
+                       "checked_at": datetime.now(timezone.utc).isoformat(), "fingerprint": check_fingerprint(assumption, cwd)})
     return checks
 
 
-def verify_dir(spec_dir):
+def check_fingerprint(item, cwd):
+    return fingerprint("verify", str(Path(cwd).resolve()), item)
+
+
+def verification_results(spec_dir, draft, repo, run):
+    spec = spec_dir.resolve()
     try:
-        return config.repo_root()
+        root = config.repo_root(spec)
+        cwd = repo or root
     except (OSError, subprocess.CalledProcessError):
-        return spec_dir
+        root = spec
+        try:
+            cwd = repo or config.repo_root()
+        except (OSError, subprocess.CalledProcessError):
+            cwd = spec
+    path = root / "local/verification/sayso" / spec.relative_to(root) / "last.json"
+    if run:
+        if not path.exists() and not any(item.get("verify") is not None for item in draft["assumption"]):
+            return []
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if read_list(spec_dir / approvals.DRAFT_FILES["assumption"]) != draft["assumption"]:
+                raise ValueError("Допущения изменились до запуска проверки, повторите --verify")
+            checks = verify(draft, cwd)
+            rounds.write_json(path, {"version": 1, "checks": checks})
+        return checks
+    if not path.exists():
+        return []
+    snapshot = rounds.read_complete_json(path)
+    if not isinstance(snapshot, dict) or snapshot.get("version") != 1 or not isinstance(snapshot.get("checks"), list):
+        raise ValueError(f"{path}: повреждены результаты verify, повторите --verify")
+    current = {item["id"]: item for item in draft["assumption"]}
+    checks, seen = [], set()
+    for check in snapshot["checks"]:
+        if (not isinstance(check, dict) or not isinstance(check.get("id"), str) or not isinstance(check.get("ok"), bool)
+                or not check["id"].strip() or check["id"] in seen or not re.fullmatch(r"[0-9a-f]{64}", str(check.get("fingerprint")))
+                or not isinstance(check.get("tail"), str)):
+            raise ValueError(f"{path}: повреждена запись verify, повторите --verify")
+        try:
+            if datetime.fromisoformat(check["checked_at"]).tzinfo is None:
+                raise ValueError
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"{path}: повреждена дата проверки, повторите --verify") from error
+        seen.add(check["id"])
+        item = current.get(check["id"])
+        if item is not None:
+            checks.append({**check, "stale": True} if check["fingerprint"] != check_fingerprint(item, cwd) else check)
+    return checks
+
+
+def verification_debt(checks):
+    return {check["id"]: "stale" if check.get("stale") else "failed" for check in checks if check.get("stale") or not check["ok"]}
+
+
+def historical_checks(report):
+    lines = []
+    for check in report.get("last_verified", []):
+        result = "прошла" if check["ok"] else "не прошла"
+        detail = f" — {check['tail'].splitlines()[0]}" if not check["ok"] and check["tail"].strip() else ""
+        stale = " · нужна повторная проверка: утверждение или условия проверки изменились" if check.get("stale") else ""
+        lines.append(f"Последняя проверка {check['id']} {result} ({check['checked_at']}){detail}{stale}")
+    return lines
 
 
 def unpinned_high(draft, signed, states, pinned):
@@ -241,7 +309,7 @@ def scope_report(scope):
     lines = ["Область проверок:"]
     for key, label in (("spec", "спека"), ("compare", "compare (hidden)"), ("mutations", "мутации (survived)"), ("verify", "verify")):
         check = scope[key]
-        status = {"checked": "проверено", "empty": "проверено, пусто", "not_provided": "не передано — не проверялось",
+        status = {"checked": "проверено", "empty": "проверено, пусто", "saved": "результаты прошлого запуска, команды не выполнялись", "not_provided": "не передано — не проверялось",
                   "not_requested": "не запрошено — команды не выполнялись", "skipped_abandoned": "пропущено: задача брошена"}[check["status"]]
         detail = ""
         if key == "spec" and check.get("sources"):
@@ -279,7 +347,7 @@ def report(result):
                 text = ", ".join(part for part in (item.get("status") if category == "survived" else "", triage.class_text(item),
                                                    "опровергнуто" if category == "assumptions_high" and item.get("status") == "contradicted" else "",
                                                    item.get("reason") if category == "assumptions_high" else "",
-                                                   "проверка не прошла" if item.get("verify") == "failed" else "", item["title"]) if part)
+                                                   {"failed": "проверка не прошла", "stale": "нужна повторная проверка"}.get(item.get("verify"), ""), item["title"]) if part)
                 reason = reasons.get((category, item["id"], item["fingerprint"]))
                 waiver = f" — waiver: {reason}" if reason else ""
                 lines.append(f"  {item['id']}  {text}{waiver} [category={category}, fingerprint={item['fingerprint']}]")
@@ -290,7 +358,7 @@ def report(result):
     if result.get("verified"):
         lines.append(f"Проверки допущений ({len(result['verified'])}):")
         lines += [f"  {check['id']}  {'ok' if check['ok'] else 'не прошла: ' + check['tail'].splitlines()[0]}" for check in result["verified"]]
-    return "\n".join(lines)
+    return "\n".join(lines + historical_checks(result))
 
 
 def assess(spec_dir, compare=None, mutations=None, run_verify=False, repo=None):
@@ -305,8 +373,8 @@ def assess(spec_dir, compare=None, mutations=None, run_verify=False, repo=None):
     waivers = load_waivers(spec_dir / WAIVERS_FILE)
     compared = compare_items(compare) if compare else []
     mutated = list(task_pack.mutation_items(mutations).values()) if mutations else []
-    checks = verify(draft, repo or verify_dir(spec_dir)) if run_verify else None
-    failed = {check["id"] for check in checks or [] if not check["ok"]}
+    checks = verification_results(spec_dir, draft, repo, run_verify)
+    failed = verification_debt(checks)
     result = verdict(debt(draft, signed, pinned, compared, mutated, failed, products), waivers)
     result["scope"] = scope(spec_dir, compare, mutations, run_verify)
     counts = {name: len(draft[kind]) for kind, name in approvals.DRAFT_FILES.items()}
@@ -315,8 +383,11 @@ def assess(spec_dir, compare=None, mutations=None, run_verify=False, repo=None):
     for key, provided, items in (("compare", compare, compared), ("mutations", mutations, mutated), ("verify", run_verify, checks)):
         if provided:
             result["scope"][key].update(status="checked" if items else "empty", items=len(items))
-    if checks is not None:
+    if run_verify:
         result["verified"] = checks
+    elif checks:
+        result["last_verified"] = checks
+        result["scope"]["verify"].update(status="saved", items=len(checks))
     if mutations:
         result["triaged"] = triaged(mutated)
         result["mutation_counts"] = dict(Counter(item.get("status") or "unknown" for item in mutated))

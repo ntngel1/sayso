@@ -56,7 +56,7 @@
           "type": "command",
           "command": "sayso hook chat --codex",
           "timeout": 30,
-          "matcher": "^request_user_input(_async)?$"
+          "matcher": "^(functions[.])?request_user_input(_async)?$"
         }
       ],
       "UserPromptSubmit": [

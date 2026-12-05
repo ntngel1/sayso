@@ -10,6 +10,15 @@ from sayso import approvals, pin_pack, rounds
 PINS_FILE = "pins.yaml"
 
 
+def pin_signature(card, test, scenario_id, verdict):
+    note = approvals.fresh_note(verdict)
+    evidence = verdict.get("choice") == "evidence"
+    return {"scenario": scenario_id, "test": pin_pack.test_key(test), **({"repo": test["repo"]} if test.get("repo") else {}),
+            "body_hash": test["body_hash"], "verdict": "approved" if verdict["v"] == "ok" else "rejected", **({"note": note} if note else {}),
+            **({"chosen_via": "evidence"} if evidence else {}),
+            **({"judge": True} if evidence and card.get("evidence_of", {}).get("judge") == "protects" else {})}
+
+
 def build(pack, spec, journal, by, previous=(), now=None, prefix=""):
     """Подписи «тест про это» по оценкам консоли: запись на тест сценария с хэшем тела, которое видел владелец.
     Сценарий или тесты, изменившиеся после сборки пакета, не подписываются. `prefix` — приставка id pin-пунктов пакета задачи."""
@@ -54,10 +63,7 @@ def build(pack, spec, journal, by, previous=(), now=None, prefix=""):
             continue
         for test in tests:
             key = pin_pack.test_key(test)
-            entry = {"scenario": scenario_id, "test": key, **({"repo": test["repo"]} if test.get("repo") else {}), "body_hash": test["body_hash"], "by": by, "at": at,
-                     "verdict": "approved" if verdict["v"] == "ok" else "rejected", **({"note": note} if note else {}),
-                     **({"chosen_via": "evidence"} if verdict.get("choice") == "evidence" else {}),
-                     **({"judge": True} if verdict.get("choice") == "evidence" and claim.get("evidence_of", {}).get("judge") == "protects" else {})}
+            entry = {**pin_signature(claim, test, scenario_id, verdict), "by": by, "at": at}
             old = previous.get((scenario_id, *key.values()))
             if old and {**old, "at": at} == entry:
                 entry["at"] = old["at"]

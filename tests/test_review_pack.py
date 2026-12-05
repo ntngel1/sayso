@@ -585,6 +585,13 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(serve.forget(self.registry, self.root / "pr1"), "pr1")
         self.assertEqual(list(serve.load_registry(self.registry)), ["pr2"])
 
+    def test_registering_live_port_preserves_pack_name_and_updates_old_registry(self):
+        path = self.root / "pr1"
+        serve.register(self.registry, path)
+        self.assertEqual(serve.register(self.registry, path, 8123), "pr1")
+        serve.register(self.registry, path)
+        self.assertEqual(serve.load_registry(self.registry)["pr1"]["port"], 8123)
+
     def test_summary_counts_answers_waiting_for_owner_and_unsent_remarks(self):
         inputs = self.root / "pr1"
         rounds.write_json(inputs / "pack.json", {"title": "Разбор", "total": 5, "branch": "feature/TASK-1"})

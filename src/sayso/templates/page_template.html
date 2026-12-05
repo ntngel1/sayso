@@ -1546,10 +1546,19 @@ async function connect() {
   await syncOthers();
   regroup();
   const kept = carry.state && restore(carry.state);
-  if (!kept && (!entryById[currentId] || (DATA.task && !inQueue(entryById[currentId])))) currentId = firstOpen();
+  if (!kept && (!entryById[currentId] || (DATA.task && filter.view === 'queue' && !inQueue(entryById[currentId])))) currentId = firstOpen();
   renderQueueShell();
-  refreshQueue();
-  if (kept) restoreView(carry.state); else scrollCurrentIntoView();
+  const link = new URLSearchParams(window.location.search);
+  const linkedId = !carry.state && link.get('item');
+  if (linkedId && Object.hasOwn(entryById, linkedId)) {
+    openEntry(linkedId);
+  } else if (!carry.state && !linkedId && DATA.task && link.get('view') === 'tests') {
+    setView('tests');
+  } else {
+    refreshQueue();
+    if (kept) restoreView(carry.state); else scrollCurrentIntoView();
+    if (linkedId) alertBar(`Карточки ${linkedId} больше нет в этом пакете`);
+  }
   every(async () => { if (server.rounds.some(r => !r.response) && await syncRounds()) refreshQueue(); }, 4000);
   every(async () => { if (await syncOthers()) refreshQueue(); }, 10000);
   every(async () => { const changed = await syncBuild(); if (changed === 'build') refreshQueue(); else if (changed === 'respond') refreshRespond(); }, 5000);

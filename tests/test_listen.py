@@ -139,13 +139,15 @@ class ListenTest(unittest.TestCase):
 
     def test_serve_without_respond_still_runs_the_watcher_that_chains_implement(self):
         started = []
-        args = serve.argparse.Namespace(host="127.0.0.1", port=0, allow_host=[], respond=False, watch=False, registry=str(self.registry))
+        args = serve.argparse.Namespace(host="127.0.0.1", port=0, allow_host=[], respond=False, watch=False,
+                                        registry=str(self.registry), inputs=str(self.inputs))
         with mock.patch.object(serve.threading, "Thread", side_effect=lambda **kw: started.append(kw) or mock.Mock()), \
-                mock.patch.object(serve, "ThreadingHTTPServer", return_value=mock.Mock(serve_forever=mock.Mock(side_effect=KeyboardInterrupt))), \
+                mock.patch.object(serve, "ThreadingHTTPServer", return_value=mock.Mock(server_port=8123, serve_forever=mock.Mock(side_effect=KeyboardInterrupt))), \
                 contextlib.redirect_stdout(io.StringIO()):
-            serve.run_server(args, "pack", "http://127.0.0.1/p/pack/")
+            serve.run_server(args)
 
         self.assertEqual([(kw["target"], kw["args"]) for kw in started], [(serve.watch, (str(self.registry), None, False))])
+        self.assertEqual(serve.load_registry(self.registry)[self.inputs.name]["port"], 8123)
 
 
 if __name__ == "__main__":

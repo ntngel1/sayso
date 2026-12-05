@@ -1,11 +1,14 @@
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 from unittest import mock
 
-from sayso import approvals, chat
+import yaml
+
+from sayso import approvals, chat, rounds
 from sayso.hooks import codex
 import test_chat
 
@@ -81,7 +84,7 @@ class CodexChatTests(test_chat.ChatFixture):
         event = self.native_event(chat.plan(self.pack), ("S-1-1", "Верно"))
         event["tool_response"] = [{"type": "input_text", "text": "Question cancelled"}]
 
-        self.run_hook(event, code=2)
+        self.assertIn("подпись нужна на странице", self.run_hook(event)["systemMessage"])
 
         self.assertEqual(self.verdicts(), {})
 
@@ -90,7 +93,7 @@ class CodexChatTests(test_chat.ChatFixture):
         event = self.native_event(chat.plan(self.pack), ("S-1-1", "Верно"))
         event["tool_input"]["questions"] *= 2
 
-        self.run_hook(event, code=2)
+        self.assertIn("подпись нужна на странице", self.run_hook(event)["systemMessage"])
 
         self.assertEqual(self.verdicts(), {})
 
@@ -112,6 +115,35 @@ class CodexChatTests(test_chat.ChatFixture):
         self.assertEqual(self.verdicts()["pin:S-1-1"]["choice"], "evidence")
         self.assertNotIn("pin:S-1-2", self.verdicts())
 
+    def test_pin_receipt_requires_current_bodies_and_the_same_evidence_verdict(self):
+        found = self.proven_pack()
+        self.run_hook(self.native_event(found, (chat.TESTS_ID, chat.EVIDENCE_YES["label"])))
+        with contextlib.redirect_stdout(io.StringIO()):
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+        self.assertTrue(chat.receipt_state(self.pack, "pin:S-1-1")[1])
+        path = self.spec / "pins.yaml"
+        saved = yaml.safe_load(path.read_text())
+        for change in ({"stale": True}, {"verdict": "rejected"}, {"chosen_via": "manual"}, {"body_hash": "changed"}):
+            with self.subTest(change=change):
+                path.write_text(yaml.safe_dump([{**saved[0], **change}, *saved[1:]]))
+                self.assertFalse(chat.receipt_state(self.pack, "pin:S-1-1")[1])
+
+    def test_sibling_clone_finds_registered_page_for_real_codex_reply(self):
+        self.build_task()
+        self.git("remote", "add", "origin", str(self.root))
+        sibling = self.root / "sibling"
+        self.git("clone", "--quiet", str(self.root), str(sibling))
+        rounds.write_json(self.root / "home/packs.json", {"ko-1-2": {"inputs": str(self.pack), "port": 8877}})
+        event = self.async_event(chat.plan(self.pack))
+        prompt = self.reply(event, 0, "Верно")
+        parsed = json.loads(prompt["prompt"])
+        parsed[0]["question"] = " ".join(parsed[0]["question"].split())[:80]
+        wrapped = "<send_user_message_question_reply>\n" + json.dumps(parsed) + "\n</send_user_message_question_reply>"
+        output = self.run_hook({**prompt, "cwd": str(sibling), "prompt": wrapped})
+        item_id = chat.asked_id(parsed[0]["question"])
+        self.assertIn(f"http://127.0.0.1:8877/p/ko-1-2/?item={item_id}", output["systemMessage"])
+        self.assertEqual(self.verdicts(), {})
+
     def test_async_acceptance_alone_does_not_sign(self):
         self.build_task()
 
@@ -119,17 +151,73 @@ class CodexChatTests(test_chat.ChatFixture):
 
         self.assertEqual(self.verdicts(), {})
 
-    def test_async_reply_signs_original_question_and_removes_pending_entry(self):
+    def test_async_text_reply_is_visible_and_cannot_sign_even_the_exact_question(self):
         self.build_task()
         event = self.async_event(chat.plan(self.pack))
         self.run_hook(event)
         index = next(i for i, question in enumerate(event["tool_input"]["questions"]) if question["title"].startswith("S-1-1:"))
+        reply = self.reply(event, index, "Верно")
+        answers = json.loads(reply["prompt"])
+        answers[0]["question"] = " ".join(answers[0]["question"].split())[:280]
+        wrapped = "<send_user_message_question_reply>\n" + json.dumps(answers) + "\n</send_user_message_question_reply>"
+        for body in (reply["prompt"], wrapped):
+            output = self.run_hook({**reply, "prompt": body})
+            self.assertIn("S-1-1: Ответ учтён, подпись нужна на странице.", output["systemMessage"])
+            self.assertEqual(self.verdicts(), {})
+        self.assertNotIn("Ответ учтён", chat.receipt_state(self.pack, "S-1-1")[0])
 
-        output = self.run_hook(self.reply(event, index, "Верно"))
+    def test_native_replay_of_same_choice_after_version_change_gets_new_hash(self):
+        self.build_task()
+        old = self.native_event(chat.plan(self.pack), ("S-1-1", "Верно"))
+        self.run_hook(old)
+        self.assertTrue(self.verdicts()["S-1-1"]["hash"])
+        scenarios = approvals.load_draft(self.spec)["scenario"]
+        scenario = next(item for item in scenarios if item["id"] == "S-1-1")
+        scenario["when"] += " повторно"
+        (self.spec / "scenarios.yaml").write_text(yaml.safe_dump(scenarios, allow_unicode=True))
+        current = approvals.item_hash("scenario", scenario)
+        self.build_task()
+        self.run_hook(old)
+        self.assertNotEqual(self.verdicts()["S-1-1"]["hash"], current)
+        self.run_hook(self.native_event(chat.plan(self.pack), ("S-1-1", "Верно")))
+        self.assertEqual(self.verdicts()["S-1-1"]["hash"], current)
 
-        self.assertEqual(self.verdicts()["S-1-1"]["v"], "ok")
-        self.assertEqual(output["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
-        self.assertNotIn(str(index), json.loads(codex.pending_path(event, event["tool_use_id"]).read_text()))
+    def test_live_spec_edit_before_package_rebuild_prevents_native_signature(self):
+        self.build_task()
+        event = self.native_event(chat.plan(self.pack), ("S-1-1", "Верно"))
+        scenarios = approvals.load_draft(self.spec)["scenario"]
+        next(item for item in scenarios if item["id"] == "S-1-1")["when"] += " повторно"
+        (self.spec / "scenarios.yaml").write_text(yaml.safe_dump(scenarios, allow_unicode=True))
+        self.assertIn("спецификация изменилась", self.run_hook(event)["systemMessage"])
+        self.assertEqual(self.verdicts(), {})
+
+    def test_identical_questions_in_two_packages_only_sign_the_named_version(self):
+        self.build_task()
+        twin = self.pack.with_name("second")
+        shutil.copytree(self.pack, twin)
+        event = self.native_event(chat.plan(twin), ("S-1-1", "Верно"))
+        text = self.run_hook(event)["systemMessage"]
+        self.assertEqual(self.verdicts(), {})
+        self.assertTrue(json.loads((twin / "verdicts.json").read_text())["S-1-1"]["chat"])
+        self.assertNotIn("подпись нужна на странице", text)
+
+    def test_swapped_question_id_is_not_a_signature(self):
+        self.build_task()
+        event = self.native_event(chat.plan(self.pack), ("S-1-1", "Верно"))
+        event["tool_input"]["questions"][0]["id"] = "S-1-2"
+        self.assertIn("подпись нужна на странице", self.run_hook(event)["systemMessage"])
+        self.assertEqual(self.verdicts(), {})
+
+    def test_receipt_distinguishes_recorded_verdict_and_applied_signature_after_rebuild(self):
+        self.build_task()
+        self.run_hook(self.native_event(chat.plan(self.pack), ("S-1-1", "Верно")))
+        self.assertFalse(chat.receipt_state(self.pack, "S-1-1")[1])
+        with contextlib.redirect_stdout(io.StringIO()):
+            approvals.main(["--pack", str(self.pack), "--draft", str(self.spec), "--by", "kirill"])
+        self.build_task()
+        self.assertTrue(chat.receipt_state(self.pack, "S-1-1")[1])
+        self.sign([self.signature("S-1-1", verdict="approved", accept_risk=True)])
+        self.assertFalse(chat.receipt_state(self.pack, "S-1-1")[1])
 
     def test_async_other_session_cannot_answer_pending_question(self):
         self.build_task()
