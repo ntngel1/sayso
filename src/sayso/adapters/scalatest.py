@@ -88,9 +88,12 @@ def test_bodies(text):
     lines = text.split("\n")
     bodies = {}
     for test in declared_tests(text):
-        body = test_body(lines, test["line"], None)
+        body, truncated = source_body(lines, test["line"])
+        if truncated:
+            body = test_body(lines, test["line"], None)
         match = TEST_LINE.match(body[0])
-        bodies[full_name(test)] = {"line": test["line"], "lines": [body[0][:match.start(2)] + body[0][match.end(2):], *body[1:]]}
+        bodies[full_name(test)] = {"line": test["line"], "truncated": truncated,
+                                  "lines": [body[0][:match.start(2)] + body[0][match.end(2):], *body[1:]]}
     return bodies
 
 
@@ -186,18 +189,19 @@ def source_body(lines, start):
     return body_from(lines, start, None)
 
 
-def test_source(root, module, suite, name):
+def test_source(root, module, suite, name, revision=None):
     """Файл и тело теста `name` из сьюта `suite` в рабочем дереве: `{"file", "line", "lines", "truncated"}` или None.
     Модуль — id сборки, папка от него может отличаться: при нескольких файлах сьюта выигрывает путь с пакетом, потом с модулем."""
     root = Path(root)
     simple = suite.rsplit(".", 1)[-1]
-    files = set(git(root, "ls-files", "--cached", "--others", "--exclude-standard").split())
+    files = (git(root, "ls-tree", "-r", "-z", "--name-only", revision) if revision else
+             git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")).split("\0")
     package = suite.replace(".", "/")
     folder = module.replace("-", "_")
-    candidates = sorted((path for path in files if Path(path).name == f"{simple}.scala" and (root / path).exists()),
+    candidates = sorted({path for path in files if Path(path).name == f"{simple}.scala" and (revision or (root / path).is_file())},
                         key=lambda path: (package not in path, folder not in path, path))
     for path in candidates:
-        text = (root / path).read_text(errors="replace")
+        text = git(root, "show", f"{revision}:{path}") if revision else (root / path).read_text(errors="replace")
         for test in index_spec(text, set()):
             full = f"{test['group']} {test['name']}".strip()
             if name in (test["name"], full) or full.endswith(f" {name}"):

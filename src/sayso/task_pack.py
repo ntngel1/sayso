@@ -7,7 +7,7 @@ import sys
 
 import yaml
 
-from sayso import adapters, approvals, archive, config, draft_pack, effective, files, freshness, mutations_plan, pin_pack, pins, questions, rounds, weakening
+from sayso import adapters, approvals, archive, config, draft_pack, effective, files, freshness, mutations_plan, pin_pack, pins, questions, rounds, test_coverage, weakening
 from sayso.freshness import repo_extras
 
 SECTIONS = ("forks", "tests", "resign", "retire", "unverified", "verify", "optional", "signed", "retired")
@@ -676,13 +676,14 @@ def main(argv=None, prog=None):
     args = parser.parse_args(argv)
     root = config.repo_root(args.repo)
     try:
-        adapter = adapters.load(config.load(args.config, root)["test_index"])
+        settings = config.load(args.config, root)
+        adapter = adapters.load(settings["test_index"])
     except (ValueError, FileNotFoundError) as error:
         print(error, file=sys.stderr)
         return 1
     head = subprocess.run(["git", "rev-parse", args.head], cwd=root, capture_output=True, text=True, check=True).stdout.strip()
     spec_dir = Path(args.spec)
-    print(write_task_files(spec_dir, read_yaml(spec_dir / "change.yaml") or {}, root, head, config.load(args.config, root)))
+    print(write_task_files(spec_dir, read_yaml(spec_dir / "change.yaml") or {}, root, head, settings))
     saved = saved_args(args, head)
     inputs = freshness.capture(saved)
     spec = approvals.load_draft(spec_dir)
@@ -702,7 +703,8 @@ def main(argv=None, prog=None):
             print(f"--experiment {args.experiment}: ожидается slots:N", file=sys.stderr)
             return 1
         experiment = int(count)
-    files, unknown = convert(spec, pin_pack.load_journal(args.journal),
+    journal = pin_pack.load_journal(args.journal)
+    files, unknown = convert(spec, journal,
                              lambda test: locate_test(adapter, root, extras, test), head, signed, pinned, lock,
                              load_slots(args.slots) if args.slots else None, experiment,
                              lambda wanted: signed_versions(root, spec_dir, wanted),
@@ -710,6 +712,8 @@ def main(argv=None, prog=None):
                              mutation_items(args.mutations) if args.mutations else None, tuple(extras),
                              weakening_items(args.weakening) if args.weakening else None, judge_items(args.judge) if args.judge else None)
     out = Path(args.out)
+    coverage = test_coverage.build(spec, journal, signed, inputs["repositories"], settings["test_index"])
+    files[test_coverage.REPORT] = coverage
     for name, data in files.items():
         rounds.write_json(out / name, data)
     rounds.write_json(out / rounds.SCOPE_FILE, draft_pack.scope_of(spec["change"], head))
@@ -740,6 +744,7 @@ def main(argv=None, prog=None):
     print(f"Спека: подписано {sum(1 for item in spec_items if item.get('readonly'))} из {len(spec_items)}; "
           f"тесты: сценариев {len(tests)}, подписано {sum(1 for item in tests if item.get('readonly'))}, не high без подписи {sections['optional']}, "
           f"тестов не найдено {len(missing)}")
+    print(test_coverage.summary(coverage, out / test_coverage.REPORT))
     pins_queued = [item for item in items if "pin" in item and not item.get("readonly") and item["section"] == "tests"]
     if pins_queued:
         enough = sum(1 for item in pins_queued if item["evidence_of"]["enough"])

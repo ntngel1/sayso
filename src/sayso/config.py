@@ -40,3 +40,18 @@ def load(path, root):
     if unknown:
         raise ValueError(f"{target}: неизвестные ключи {sorted(unknown)}")
     return {**DEFAULTS, **data}
+
+
+def test_index(root, fallback, revision=None):
+    if not revision:
+        return load(None, root)["test_index"] or fallback
+    git = ["git", "-C", str(root)]
+    path = DEFAULT_PATH.as_posix()
+    exists = subprocess.check_output([*git, "ls-tree", revision, "--", path], stderr=subprocess.PIPE)
+    if not exists:
+        return fallback
+    text = subprocess.check_output([*git, "show", f"{revision}:{path}"], text=True, stderr=subprocess.PIPE)
+    data = yaml.safe_load(text) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{revision}:{path}: нужен словарь настроек")
+    return data.get("test_index") or fallback

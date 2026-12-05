@@ -25,10 +25,12 @@ def git(root, *args):
 def changed_tests(root, base, head, test_path):
     """Тестовые файлы diff: (статус, путь в базе, путь в head); переименованный файл сравнивается со своим прошлым."""
     rows = []
-    for line in git(root, "diff", "--name-status", "-M", base, head).splitlines():
-        status, *paths = line.split("\t")
-        if test_path.search(paths[0]) or test_path.search(paths[-1]):
-            rows.append((status[0], paths[0], paths[-1]))
+    fields = iter(git(root, "diff", "--name-status", "-z", "-M", base, *([head] if head else [])).rstrip("\0").split("\0"))
+    for status in filter(None, fields):
+        old = next(fields)
+        new = next(fields) if status[0] in "RC" else old
+        if test_path.search(old) or test_path.search(new):
+            rows.append((status[0], old, new))
     return rows
 
 

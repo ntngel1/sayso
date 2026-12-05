@@ -7,7 +7,7 @@ import time
 
 import yaml
 
-from sayso import approvals, chat, effective, files, freshness, gate, pin_pack, pins, rebuild, respond, rounds, serve, task_pack, validate, weakening
+from sayso import approvals, chat, effective, files, freshness, gate, pin_pack, pins, rebuild, respond, rounds, serve, task_pack, test_coverage, validate, weakening
 
 MAX_IDS = 8
 
@@ -105,6 +105,10 @@ def pack_facts(pack, saved, abandoned=False):
              "unread_answers": serve.pack_summary(pack.name, pack)["answers"], "chat": chat.facts(pack)}
     if saved.get("mutations"):
         facts["mutations"] = saved["mutations"]
+    coverage = rounds.read_complete_json(pack / test_coverage.REPORT)
+    if isinstance(coverage, dict) and {"counts", "repositories"} <= coverage.keys():
+        facts["test_coverage"] = {"path": str(pack / test_coverage.REPORT), "counts": coverage["counts"],
+                                  "repositories": coverage["repositories"]}
     if saved.get("weakening") and Path(saved["weakening"]).exists():
         entries = weakening.load(saved["weakening"])
         facts["weakening"] = sum(map(weakening.is_open, entries))
@@ -311,6 +315,8 @@ def report(facts):
         if pack["unread_answers"]:
             lines.append(f"Ответов, не открытых владельцем: {pack['unread_answers']}")
         lines.append(chat_line(pack["chat"]))
+        if coverage := pack.get("test_coverage"):
+            lines.append(test_coverage.summary(coverage, coverage["path"]))
         if pack.get("weakening"):
             explained = pack.get("weakening_explained")
             lines.append(f"Ослаблены тесты в файлах: {pack['weakening']}{f' (объяснено автоматически находок: {explained})' if explained else ''}")

@@ -3,6 +3,8 @@ from pathlib import Path
 import re
 import subprocess
 
+import yaml
+
 from sayso import adapters, config, rounds
 
 MANIFEST = "inputs.json"
@@ -54,17 +56,27 @@ def capture(saved):
     config_path = saved.get("config") or None
     index = config.load(config_path, root)["test_index"]
     test_path = adapters.load(index).TEST_PATH if index else None
+    extras = repo_extras(saved.get("repo_extra"))
     paths = [*spec_root.rglob("*.yaml"), Path(saved["journal"]), *mutations,
              Path(config_path or root / config.DEFAULT_PATH)]
+    paths += [Path(path) / config.DEFAULT_PATH for path, _ in extras.values()]
     paths += [Path(saved[key]) for key in ("judge", "weakening", "slots") if saved.get(key)]
     if saved.get("verify"):
         paths += [Path(saved["verify"]) / name for name in ("compare.yaml", "claims.json", "assumptions.json", "decisions.json", "mutations.json")]
     return {"repositories": {"primary": repository(root, saved.get("head"), test_path),
-                             **{name: repository(path, revision, test_path)
-                                for name, (path, revision) in repo_extras(saved.get("repo_extra")).items()}},
+                             **{name: repository(path, revision, extra_test_path(path, index, test_path))
+                                for name, (path, revision) in extras.items()}},
             "files": {str(path.resolve()): digest(path) for path in sorted(set(paths))},
             "mutation_order": [str(path.resolve()) for path in mutations],
             "options": {key: saved.get(key) or "" for key in ("rework_done", "title", "subtitle", "experiment")}}
+
+
+def extra_test_path(path, index, default):
+    try:
+        selected = config.test_index(path, index)
+        return adapters.load(selected).TEST_PATH if selected else None
+    except (AttributeError, OSError, ValueError, yaml.YAMLError):
+        return default
 
 
 def differences(pack, saved):

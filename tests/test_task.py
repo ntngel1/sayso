@@ -11,7 +11,7 @@ from unittest import mock
 
 import yaml
 
-from sayso import approvals, draft_pack, gate, page, pin_pack, pins, questions, rebuild, rounds, task_pack, timing, validate
+from sayso import approvals, draft_pack, gate, page, pin_pack, pins, questions, rebuild, rounds, status, task_pack, timing, validate
 from test_pin import JOURNAL, SPEC_FILE, PinFixture
 
 DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "что отвечать",
@@ -64,6 +64,23 @@ class TaskFixture(PinFixture):
 
 
 class TaskPackTests(TaskFixture):
+
+    def test_task_pack_and_handoff_report_unlinked_tests_without_new_gate_debt(self):
+        change = self.spec / "change.yaml"
+        change.write_text(change.read_text() + f"base: {self.head}\n")
+        self.write("sales/test/UnlinkedSpec.scala", 'class UnlinkedSpec {\n  "сумма операции" in { total mustBe 10 }\n}\n')
+        expected = gate.assess(self.spec)["debt"]
+
+        self.build_task()
+        details = json.loads((self.pack / "test-coverage.json").read_text())
+        facts = status.status(self.spec, self.pack, rebuild.load(self.pack))
+
+        self.assertEqual(details["items"], [{"repo": "primary", "file": "sales/test/UnlinkedSpec.scala", "line": 2,
+                                             "name": "сумма операции", "kind": "new"}])
+        self.assertEqual(facts["pack"]["test_coverage"]["counts"]["unlinked"], 1)
+        self.assertIn("без привязки к применимому сценарию 1", self.output)
+        self.assertIn("без привязки к применимому сценарию 1", status.report(facts))
+        self.assertEqual(facts["gate"]["debt"], expected)
 
     def test_journal_records_of_one_scenario_merge_into_one_pin_item(self):
         pin = self.build_task()["pin:S-1-1"]["pin"]
