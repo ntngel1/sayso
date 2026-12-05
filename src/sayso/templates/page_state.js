@@ -37,7 +37,12 @@ const pendingMutationHint = (proof, risk) => proof?.mutation === 'pending' && ri
   : '';
 
 const RISK_CHOICE = 'risk';
-const formulationSign = (source, verdict) => source?.section === 'unverified' && verdict?.v === 'ok' && verdict.choice !== RISK_CHOICE;
+const VERIFY_CHOICE = 'verify';
+const verificationOutcome = source => source.verification_outcome || source.status || 'unverified';
+const checkableAssumption = item => !!item.assumption && (item.mode || item.assumption.mode) === 'draft'
+  && !item.assumption.retired && verificationOutcome(item.assumption) === 'unverified';
+const verificationState = status => status === 'verification_pending' || status === 'verification_failed';
+const formulationSign = (source, verdict) => source?.section === 'unverified' && verdict?.v === 'ok' && ![RISK_CHOICE, VERIFY_CHOICE].includes(verdict.choice);
 
 function unsignedReason(item, source) {
   const proof = source.evidence_of;
@@ -69,7 +74,8 @@ function choicePending(verdict, rounds) {
 
 function itemState(item, verdict, rounds, context = {}) {
   const source = item.claim || item.decision || item.assumption || {};
-  const v = verdict || {};
+  const requesting = verdict?.choice === VERIFY_CHOICE;
+  const v = requesting ? {} : verdict || {};
   const branch = branchOf(source, context.chosen);
   const queueState = branch || source.queue_state;
   const queued = !context.grouped && (branch === 'queued' || !!source.queue);
@@ -79,6 +85,13 @@ function itemState(item, verdict, rounds, context = {}) {
   if (queueState === 'waits_decision') return result('waits_decision', source.queue_reason || `ждёт ${stateShortId(source.requires?.decision)}`);
   if (context.held) return result('held', `меняется выбором ${context.held.option} в ${stateShortId(context.held.decision)}, подпись придержана`, { decision: context.held.decision });
   if (source.locked) return result('waits_decision', 'заблок.', { detail: source.pin_reason ? `заблок. · ${PIN_REASON(source.pin_reason)}` : '' });
+  if (item.assumption && !source.retired && verificationOutcome(source) === 'contradicted')
+    return result('verification_failed', 'Опровергнуто · нужна доработка');
+  if (requesting && verdict.v === 'ok' && checkableAssumption(item)
+      && verdict.hash && verdict.hash === (source.verdict_hash || source.hash)) {
+    const plan = source.verification_plan || {};
+    return result('verification_pending', plan.blocked_by || (plan.environment ? `Ждёт проверки · ${plan.environment}` : 'Требует проверки'));
+  }
   if (item.readonly && !context.rechoosing) return result('signed_readonly', source.docs ? 'документ' : source.section === 'retired' ? 'снят' : '✓', { detail: source.signed || '' });
   if (!v.v && source.retired) return result('unsigned', 'снимается — подтверди');
   if (!v.v && (v.history?.at(-1)?.stale || source.stale || source.section === 'resign' || source.queue_state === 'stale'))
@@ -252,4 +265,4 @@ function taskFollowup(keys, verdicts, rounds) {
   return key ? { key, round: verdicts[key].sent } : null;
 }
 
-if (typeof module !== 'undefined') module.exports = { chatAdopted, taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, taskScreenShown, deniedChips, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason, RISK_CHOICE, formulationSign };
+if (typeof module !== 'undefined') module.exports = { chatAdopted, taskFeed, taskFollowup, draftBanner, lockedTestsHint, draftRef, itemState, rewrittenBy, choicePending, answerIn, waitingIn, replyIn, isNotice, draftItem, followupOf, isOpen, unsentIn, scopeState, scopeLeft, scopeLifted, wordDiff, responderState, taskScreenShown, deniedChips, implementState, isNetworkError, isBug, brokenMessage, safeHtml, OPEN_STATUSES, JUDGE_WORDS, MUTATION_WORDS, pendingMutationHint, unsignedReason, RISK_CHOICE, VERIFY_CHOICE, checkableAssumption, verificationState, formulationSign };

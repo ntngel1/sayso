@@ -47,7 +47,7 @@ EXTRA = """- id: S-1-3
   replaces: S-0-1
 """
 ASSUMPTION = [{"id": "A-1-1", "title": "Касса меняет статус", "assumption": "касса меняет Status при сборке", "system": "касса",
-               "status": "confirmed", "severity": "high"}]
+               "status": "confirmed", "severity": "high", "evidence": "Смена статуса при сборке зафиксирована в checks/order-status.json"}]
 CANDIDATE_LIST = {"dimensions": [{"name": "права", "values": ["нет права", "есть право"], "origin": "both"}],
                   "cells": [{"cell": "любой × нет права", "scenarios": ["S-1-2"]}],
                   "candidate_na": [{"cell": "допродажа", "reason": "не поддерживаются"}]}

@@ -18,7 +18,8 @@ DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном 
               "options": [{"id": "a", "text": "409", "consequence": "как параллельный"}, {"id": "b", "text": "503", "consequence": "ошибка"}],
               "recommendation": "a"}]
 ASSUMPTIONS = [{"id": "A-1-1", "title": "Касса меняет Status", "assumption": "касса ставит Status 3 при сборке",
-                "severity": "high", "status": "confirmed", "verify_by": "probe-stage"}]
+                "severity": "high", "status": "confirmed", "verify_by": "probe-stage",
+                "probe": {"environment": "кассовый стенд", "result": "Status стал 3", "artifact": "checks/order-status.json"}}]
 PIN = {"scenario": "S-1-1", "test": {"module": "admin", "suite": "RefundSpec", "name": "S-1-1 возврат"}, "body_hash": "abc",
        "by": "anna", "at": "2026-11-01T10:00", "verdict": "approved"}
 
@@ -152,15 +153,71 @@ class GateTests(unittest.TestCase):
         self.assertIn("m2  survived, тест не защищает, S-1-1", out.getvalue())
         self.assertIn("m1  survived, эквивалентная: тот же ответ, S-1-1", out.getvalue())
 
-    def test_unconfirmed_high_assumption_is_debt_unless_owner_accepted_the_risk(self):
+    def test_selecting_accept_risk_as_a_method_does_not_waive_an_assumption(self):
         self.draft["assumption"][0]["status"] = "unverified"
         _, unverified = self.run_gate()
         self.draft["assumption"][0]["verify_by"] = "accept-risk"
 
-        _, accepted = self.run_gate()
+        _, planned = self.run_gate()
 
         self.assertEqual(self.ids(unverified, "assumptions_high"), ["A-1-1"])
-        self.assertEqual(self.ids(accepted, "assumptions_high"), [])
+        self.assertEqual(self.ids(planned, "assumptions_high"), ["A-1-1"])
+
+    def test_runtime_confirmation_needs_an_observation_from_the_expected_environment(self):
+        item = self.draft["assumption"][0]
+        item["verification_plan"] = {"environment": "кассовый стенд"}
+        for field in ("environment", "result", "artifact"):
+            with self.subTest(field=field):
+                item["probe"] = {k: v for k, v in ASSUMPTIONS[0]["probe"].items() if k != field}
+                code, result = self.run_gate()
+                self.assertEqual(code, 1)
+                debt, = self.points(result, "assumptions_high")
+                self.assertEqual(debt["status"], "unverified")
+                self.assertIn(f"probe.{field}", debt["reason"])
+        item["probe"] = {**ASSUMPTIONS[0]["probe"], "environment": "локальный mock"}
+        self.assertEqual(self.run_gate()[0], 1)
+        item["probe"]["environment"] = "кассовый стенд"
+        self.assertEqual(self.run_gate()[0], 0)
+
+    def test_disproved_claim_stays_in_debt_despite_older_owner_decisions(self):
+        self.draft["assumption"][0]["status"] = "contradicted"
+        for signature in ({"verdict": "approved", "accept_risk": True}, {"verdict": "rejected"}):
+            with self.subTest(signature=signature):
+                self.signed["A-1-1"] = signature
+                code, result = self.run_gate()
+                self.assertEqual(code, 1)
+                self.assertEqual(result["debt"]["assumptions_high"][0]["status"], "contradicted")
+
+    def test_mock_source_cannot_establish_an_external_outcome_even_with_a_complete_probe(self):
+        item = self.draft["assumption"][0]
+        for source in ("тест-заглушка", "mock", "stub", "нет"):
+            with self.subTest(source=source):
+                item["source"] = source
+                code, result = self.run_gate()
+                self.assertEqual(code, 1)
+                self.assertEqual(result["debt"]["assumptions_high"][0]["status"], "unverified")
+
+    def test_documented_contract_does_not_require_a_runtime_probe_when_a_plan_exists(self):
+        item = self.draft["assumption"][0]
+        item.pop("probe")
+        item["verification_plan"] = {"kind": "contract", "environment": "портал вендора", "owner": "агент"}
+        for method, source, evidence in (("docs", "документ", "API v3 §3.2"),
+                                         ("ask-vendor", "вендор", "Ответ ВТБ в обращении #42"),
+                                         ("code", "тест-заглушка", "Локальный тест формы запроса в checks/client.xml")):
+            with self.subTest(method=method):
+                item.update(verify_by=method, source=source, evidence=evidence)
+                self.assertEqual(self.run_gate()[0], 0)
+                item["evidence"] = ""
+                self.assertEqual(self.run_gate()[0], 1)
+
+    def test_bank_runtime_plan_cannot_be_confirmed_with_client_code_or_a_vendor_promise(self):
+        item = self.draft["assumption"][0]
+        item.pop("probe")
+        item.update(verification_plan={"environment": "Стенд ВТБ"}, source="code", verify_by="ask-vendor",
+                    evidence="клиент проверяет ответ ok")
+        self.assertEqual(self.run_gate()[0], 1)
+        item["verification_plan"]["kind"] = "contract"
+        self.assertEqual(self.run_gate()[0], 1)
 
     def test_signature_with_accepted_risk_closes_unverified_high_assumption_whatever_its_verify_by(self):
         self.draft["assumption"][0]["status"] = "unverified"

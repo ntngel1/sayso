@@ -41,6 +41,25 @@ def open_forks(draft, signed):
             for item in draft["decision"] if item.get("id") in found]
 
 
+def verification_queue(draft, signed, verdicts):
+    checks = []
+    for item in draft["assumption"]:
+        if approvals.retired_of(item):
+            continue
+        entry = approvals.current_signature(signed, "assumption", item)
+        outcome = approvals.assumption_outcome(item, entry)
+        verdict = verdicts.get(item["id"]) or {}
+        requested = (isinstance(verdict, dict) and verdict.get("choice") == "verify" and verdict.get("v") == "ok"
+                     and verdict.get("hash") == approvals.item_hash("assumption", item))
+        if outcome != "contradicted" and not (requested and outcome == "unverified"):
+            continue
+        plan = item.get("verification_plan") or {}
+        checks.append({"id": item["id"], "claim": item.get("assumption"), "system": item.get("system"),
+                       "outcome": outcome, "verify_by": item.get("verify_by"),
+                       **{key: plan[key] for key in ("environment", "expected", "owner", "blocked_by") if isinstance(plan, dict) and key in plan}})
+    return checks
+
+
 def pin_facts(draft, signed, states, pinned):
     """High-сценарии с действующей подписью «верно» — те же, чьи тесты считает долгом `gate`; `judged` — подписанные по судье."""
     high = [scenario["id"] for scenario in draft["scenario"]
@@ -334,6 +353,7 @@ def status(spec_dir, pack=None, saved=None, run_verify=False):
              "counts": spec_facts(draft, signed, states, failed), "forks": open_forks(draft, signed),
              "reworks": lock["open_reworks"], "tests_locked": lock["tests_locked"],
              "product_questions": products, "provisional": [item for item in products if item["status"] != "closed"],
+             "verification_queue": verification_queue(draft, signed, read_pack_object(pack / "verdicts.json") if pack else {}),
              "pins": pin_facts(draft, signed, states, pinned),
              **({"pack": pack_facts(pack, saved, bool(mark))} if pack else {}),
              "gate": result}
@@ -364,6 +384,11 @@ def report(facts):
         marks = ", ".join(mark for mark in ("блокирует" if fork["blocking"] else "",
                                             f"реализовано {fork['implemented']}" if fork["implemented"] else "") if mark)
         lines.append(f"Открыта {fork['id']}: {fork['title']}{f' ({marks})' if marks else ''}")
+    for check in facts.get("verification_queue", []):
+        action = "опровергнуто, требуется исправление" if check["outcome"] == "contradicted" else "требует проверки"
+        details = [str(value) for value in (check.get("environment") or check.get("verify_by"), check.get("owner"),
+                                             check.get("blocked_by"), check.get("expected")) if value]
+        lines.append(f"Проверки · {check['id']} · {action} · " + " · ".join([str(check.get("claim") or check.get("system") or ""), *details]))
     if facts["reworks"]:
         lines.append(f"Переделки: {', '.join(facts['reworks'])}")
     if facts["tests_locked"]:

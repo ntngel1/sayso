@@ -114,9 +114,10 @@ def claim_rank(claim, mutation, draft=False):
 
 
 def assumption_rank(assumption):
-    if assumption.get("status") == "contradicted":
+    outcome = assumption.get("verification_outcome") or approvals.assumption_outcome(assumption)
+    if outcome == "contradicted":
         return 0
-    if assumption.get("status") == "confirmed":
+    if outcome in ("confirmed", "accepted_risk", "rejected"):
         return 8
     return {"high": 1, "medium": 3}.get(assumption.get("severity"), 6)
 
@@ -160,6 +161,8 @@ def build_items(claims, assumptions, mutations, step_files, module_dirs=(), draf
                       "flows": [claim["flow"]] if claim.get("flow") else flows_by_code(claim.get("code", []), step_files),
                       "code": claim.get("code", []), "claim": claim, "mutation": mutation})
     for assumption in assumptions:
+        if "verification_outcome" not in assumption:
+            assumption = {**assumption, "verification_outcome": approvals.assumption_outcome(assumption)}
         items.append({"id": assumption["id"], "kind": "assumption", "title": assumption.get("title"), "text": assumption["assumption"],
                       "rank": assumption_rank(assumption), "flows": flows_by_code(assumption.get("code", []), step_files),
                       "code": assumption.get("code", []), "assumption": assumption})

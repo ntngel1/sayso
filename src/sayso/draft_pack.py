@@ -295,6 +295,7 @@ def convert(draft, head, signed=None):
             **{key: value for key, value in assumption.items() if key not in ("code", "probe", "evidence")},
             "title": assumption.get("title") or short_title(assumption.get("assumption")), **summary_of(assumption),
             "assumption": approvals.flat(assumption.get("assumption")), "code": code_refs(assumption.get("code")),
+            "verification_outcome": approvals.assumption_outcome(assumption, approvals.current_signature(signed or {}, "assumption", assumption)),
             "evidence": evidence, "probe": probe if isinstance(probe, dict) else {"query": approvals.flat(probe), "result": ""},
             **({"retired": approvals.retired_of(assumption)} if approvals.retired_of(assumption) else {}),
             "hash": approvals.item_hash("assumption", assumption)})

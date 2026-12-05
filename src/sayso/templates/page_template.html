@@ -720,6 +720,7 @@ const MARK = { signed_readonly: 'ok', answered: 'answer', awaiting_answer: 'wait
 const markOf = id => {
   if (id === GUARD_ID || id === FIXED_ID) return reviewed(id) ? 'ok' : undefined;
   const state = stateOf(entryById[id]);
+  if (verificationState(state.status)) return state.status === 'verification_failed' ? 'bad' : 'wait';
   if (state.resign) return 'resign';
   if (MARK[state.status]) return MARK[state.status];
   if (answeredItem(id)) return undefined;
@@ -727,7 +728,7 @@ const markOf = id => {
   if (reply) return reply.v === 'accept' ? 'ok' : 'bad';
   return vOf(id);
 };
-const canClarify = id => draftMode(entryById[id]) && !answerOf(id) && !awaitsSign(id) && ['ok', 'bad'].includes(vOf(id)) && !['own', RISK_CHOICE].includes(verdicts[id].choice);
+const canClarify = id => draftMode(entryById[id]) && !answerOf(id) && !awaitsSign(id) && ['ok', 'bad'].includes(vOf(id)) && !['own', RISK_CHOICE, VERIFY_CHOICE].includes(verdicts[id].choice);
 const provisional = id => canClarify(id) && !!verdicts[id].clarify;
 const regroup = () => entries.forEach(e => { e.group = stateOf(e).status === 'answered' ? 0 : e.base + 1; });
 regroup();
@@ -804,10 +805,13 @@ function guardTableHtml() {
 }
 
 const RETIRE_CHOICES = [{ key: 'retire', v: 'ok', title: 'Подтверждаю снятие', choiceText: 'снятие подтверждено' }, { key: 'bad', v: 'bad', title: 'Ошибка' }, { key: 'ask', v: 'ask', title: 'Вопрос' }];
-const UNVERIFIED_CHOICES = [{ key: RISK_CHOICE, v: 'ok', title: 'Принять риск', choiceText: 'риск принят' }, { key: 'ask', v: 'ask', title: 'Вопрос' }];
+const VERIFY_OPTION = { key: VERIFY_CHOICE, v: 'ok', title: 'Требует проверки' };
+const RISK_OPTION = { key: RISK_CHOICE, v: 'ok', title: 'Принять риск', choiceText: 'риск принят' };
+const UNVERIFIED_CHOICES = [VERIFY_OPTION, RISK_OPTION, { key: 'ask', v: 'ask', title: 'Вопрос' }];
 const verdictChoices = e => sourceOf(e).verify?.choices ? sourceOf(e).verify.choices.map(c => ({ key: c.v, v: c.v, title: c.title })) : sourceOf(e).retired ? RETIRE_CHOICES
-  : sourceOf(e).section === 'unverified' ? UNVERIFIED_CHOICES : [
-  { key: 'ok', v: 'ok', title: pinMode(e) ? 'Тест про это' : smallEdit(e) ? 'Подтверждаю правку' : 'Верно' },
+  : checkableAssumption(e) && ['unverified', 'signed'].includes(sourceOf(e).section) ? UNVERIFIED_CHOICES : [
+  ...(checkableAssumption(e) ? [VERIFY_OPTION, RISK_OPTION] : []),
+  { key: 'ok', v: 'ok', title: checkableAssumption(e) ? 'Формулировка верна' : pinMode(e) ? 'Тест про это' : smallEdit(e) ? 'Подтверждаю правку' : 'Верно' },
   { key: 'bad', v: 'bad', title: pinMode(e) ? 'Не про это — опишу' : 'Ошибка' },
   { key: 'ask', v: 'ask', title: 'Вопрос' }
 ];
@@ -817,7 +821,8 @@ function optionsOf(e) {
   if (e.kind === 'group') return [{ key: 'groupsign', v: 'ok', title: 'Подтверждаю все отмеченные' }];
   if (e.kind === 'fixed') return [{ key: 'fixedsign', v: 'ok', title: 'Подтверждаю все исправления' }];
   const state = stateOf(e);
-  if (CLOSED.includes(state.status)) return [];
+  if (e.readonly && checkableAssumption(e) && ['signed_readonly', 'verification_pending'].includes(state.status)) return [VERIFY_OPTION];
+  if (CLOSED.includes(state.status) || state.status === 'verification_failed') return [];
   if (replyable(e) && !state.resign && state.status !== 'stale') return [
     { key: 'accept', v: 'ok', title: 'Принять ответ' },
     { key: 'reject', v: 'bad', title: 'Не так — ещё раз' },
@@ -861,16 +866,17 @@ const SITTING = 35;
 const sitting = { size: Number(store.get('sitting')) || SITTING, open: false };
 const folded = () => DATA.task && filter.view === 'queue' && !filter.phase && !sitting.open;
 const queueRows = () => entries.filter(e => listed(e));
-const visibleEntries = () => DATA.task ? (folded() ? queueRows().slice(0, sitting.size) : queueRows()) : entries.filter(e => e === fixedBlock && reviewed(e.id) ? false : inGuardBlock(e) || inFixed(e) ? e.id === currentId : ((!filter.flow || e.flowKeys.includes(filter.flow)) && (!filter.module || e.modules.includes(filter.module))
+const visibleEntries = () => DATA.task ? (folded() ? queueRows().slice(0, sitting.size) : queueRows())
+  : DATA.draft && filter.view === 'checks' ? entries.filter(e => verificationState(stateOf(e).status)) : entries.filter(e => e === fixedBlock && reviewed(e.id) ? false : inGuardBlock(e) || inFixed(e) ? e.id === currentId : ((!filter.flow || e.flowKeys.includes(filter.flow)) && (!filter.module || e.modules.includes(filter.module))
   && (filter.group === null || e.group === filter.group) && (!filter.hideDone || !reviewed(e.id) || e.id === currentId)))
   .sort((a, b) => a.group - b.group);
 const queueFlowOf = e => sourceOf(e).queue_flow ?? '';
 const flowName = flow => flow ? flowTitle[flow] || flow : 'Общее';
 const navIds = visible => visible.map(e => e.id);
-const VIEWS = [['queue', 'К подписи'], ['all', 'Все'], ['tests', 'Тесты'], ['check', 'Проверка']];
+const VIEWS = [['queue', 'К подписи'], ['all', 'Все'], ['tests', 'Тесты'], ['checks', 'Проверки'], ['check', 'Сверка']];
 const seenInQueue = new Set();
-const listed = (e, view = filter.view) => e === fixedBlock ? ['queue', 'all'].includes(view) && !reviewed(e.id) : view === 'all' ? true : view === 'tests' ? e.phase === 'tests' : view === 'check' ? e.phase === 'check'
-  : !(inGroup(e) && !answerOf(e.id)) && !inFixed(e) && (inQueue(e) || seenInQueue.has(e.id));
+const listed = (e, view = filter.view) => e === fixedBlock ? ['queue', 'all'].includes(view) && !reviewed(e.id) : view === 'all' ? true : view === 'checks' ? verificationState(stateOf(e).status) : view === 'tests' ? e.phase === 'tests' : view === 'check' ? e.phase === 'check'
+  : !verificationState(stateOf(e).status) && !(inGroup(e) && !answerOf(e.id)) && !inFixed(e) && (inQueue(e) || seenInQueue.has(e.id));
 const stepId = (ids, current, delta, ok) => {
   for (let n = ids.indexOf(current) + delta; n >= 0 && n < ids.length; n += delta) if (ok(ids[n])) return ids[n];
   return null;
@@ -883,7 +889,7 @@ function rowStatus(e) {
   const decision = state.status === 'held' ? state.decision : state.status === 'waits_decision' && entryById[sourceOf(e).requires?.decision] ? sourceOf(e).requires.decision : null;
   return { text: state.reason, cls: ROW_CLASS[state.status] || 'done', title: state.detail || '', ref: decision };
 }
-const ROW_CLASS = { answered: 'answer', unsigned: 'todo', stale: 'todo', waits_decision: 'off', dropped: 'off', held: 'off', awaiting_answer: 'muted' };
+const ROW_CLASS = { verification_pending: 'muted', verification_failed: 'todo', answered: 'answer', unsigned: 'todo', stale: 'todo', waits_decision: 'off', dropped: 'off', held: 'off', awaiting_answer: 'muted' };
 function listHtml(visible) {
   let flow = null;
   return visible.map(e => {
@@ -1613,6 +1619,11 @@ function renderQueue() {
   if (filter.phase === 'decided') { decidedView(); return; }
   if (filter.phase === 'scope') { scopeView(); return; }
   const e = entryById[currentId];
+  if (!filter.phase && !visible.length && (filter.view === 'checks' || DATA.task && filter.view === 'queue')) {
+    $('detail').innerHTML = filter.view === 'checks' ? '<p class="empty">Открытых проверок нет.</p>' : '<p class="empty">В очереди к подписи нет карточек.</p>';
+    $('code-pane').innerHTML = '';
+    return;
+  }
   if (!e && DATA.task && !filter.phase) { $('detail').innerHTML = '<p class="empty">В этом фильтре нечего открыть. Подписанное — в «Все» и «Итог».</p>'; $('code-pane').innerHTML = ''; return; }
   if (!e) { $('detail').innerHTML = '<p class="empty">Под фильтр ничего не попало. <button type="button" class="linkish" data-clear>Сбросить фильтр</button></p>'; return; }
   codeDetail(e, visible);
@@ -1656,7 +1667,7 @@ function paragraphs(e) {
   }
   if (e.assumption) {
     const a = e.assumption;
-    out.push({ label: STATUS[a.status] || a.status, text: a.evidence, alarm: a.status === 'contradicted' });
+    out.push({ label: STATUS[verificationOutcome(a)] || 'Свидетельство', text: a.evidence, alarm: verificationOutcome(a) === 'contradicted' });
     out.push({ label: 'Если неверно', text: a.impact_if_wrong });
   }
   if (e.claim) {
@@ -1826,6 +1837,7 @@ function rechoiceHtml(e, cls) {
   if (v?.reopened && !v.sent) return `<p class="${cls}">Подписанная развилка открыта заново · прежний выбор: ${esc(e.decision.chosen_text || '')}.${v.v ? ' Новый выбор уйдёт в следующую пачку.' : ' Выбери вариант.'} <button type="button" class="linkish" data-unreopen="${esc(e.id)}">оставить прежний</button></p>`;
   const last = !answerOf(e.id) && lastRechoice(e.id);
   if (!last) return '';
+  if (v.choice === VERIFY_CHOICE) return '';
   const next = v.sent ? '' : ' Новая подпись уйдёт в следующую пачку.';
   if (last.stale) return `<p class="${cls}">Текст пункта изменился после подписи · прежний выбор: ${esc(previousChoice(e, last))}${v.v ? (v.sent ? '' : ' · новый выбор уйдёт в следующую пачку') : ''}</p>`;
   if (last.choice === 'group') return `<p class="${cls}">Групповая подпись снята: сценарий больше не guard, пункт подписан заново.${next}</p>`;
@@ -1851,7 +1863,7 @@ function noteHtml(e) {
     return `<div class="note-box"><label for="note">Что не так в ответе</label><textarea id="note" class="bad" data-note-reply="${esc(e.id)}" placeholder="Уйдёт в следующую пачку">${esc(reply.note || '')}</textarea></div>`;
   }
   const v = verdicts[e.id] || {};
-  if ((v.v === 'ask' && v.sent) || answeredItem(e.id)) return '';
+  if (v.choice === VERIFY_CHOICE || (v.v === 'ask' && v.sent) || answeredItem(e.id)) return '';
   if (draftMode(e) ? !v.v : v.v !== 'bad' && v.v !== 'ask') return '';
   if (v.v === 'ask') return `<div class="note-box"><label for="note">Вопрос агенту — уйдёт сразу, без пачки</label><textarea id="note" class="ask" data-note="${esc(e.id)}" placeholder="Что непонятно">${esc(v.note || '')}</textarea>
     <span><button type="button" class="c-send" data-ask-send="${esc(e.id)}">Спросить агента</button> <span class="hint"><span class="k">⌘↵</span></span></span></div>`;
@@ -1868,8 +1880,9 @@ const needsNote = e => replyable(e) ? replyOf(e.id)?.v === 'reject' : !answeredI
 function codeBar(visible) {
   if (DATA.task) { taskBar(); return; }
   const c = counts();
+  const checks = DATA.draft ? `<button type="button" class="linkish" data-view="${filter.view === 'checks' ? 'all' : 'checks'}" aria-pressed="${filter.view === 'checks'}">Проверки · ${entries.filter(e => verificationState(stateOf(e).status)).length}</button>` : '';
   $('bar').innerHTML = `${backHtml()}<b>${esc(PAGE_TITLE)}</b><span class="mono">${DATA.head.slice(0, 7)}</span>
-    ${scopeButton()}${buildHtml()}${unreadHtml()}<span class="push">${c.done} / ${c.total}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}
+    ${checks}${scopeButton()}${buildHtml()}${unreadHtml()}<span class="push">${c.done} / ${c.total}</span>${c.provisional ? `<span>предварительных: ${c.provisional}</span>` : ''}
     <span id="respond-slot">${respondHtml()}</span>${batchHtml()}${brokenHtml()}`;
 }
 
@@ -2080,9 +2093,19 @@ function retireHtml(e) {
 }
 function unverifiedHtml(e) {
   const c = sourceOf(e);
-  if (c.section !== 'unverified') return '';
-  return `<div class="retire-box"><h3>Подписано, не проверено</h3><p class="para"><span class="lbl">Как проверить:</span> ${esc(c.unverified)}</p>
-    <p class="para">Формулировку ты подписал, но допущение никто не проверил. Попроси агента проверить — или прими риск.</p></div>`;
+  if (!e.assumption || c.retired) return '';
+  const outcome = verificationOutcome(c), plan = c.verification_plan || {}, probe = c.probe || {};
+  const method = { 'probe-stage': 'Проба на стенде', 'ask-vendor': 'Запрос вендору', docs: 'Документация', deploy: 'Проверка при выкладке', code: 'Проверка кода' }[c.verify_by];
+  const status = stateOf(e).status;
+  const head = outcome === 'accepted_risk' ? 'Риск принят · поведение не проверено'
+    : outcome === 'rejected' ? 'Допущение отклонено'
+    : outcome === 'contradicted' ? 'Опровергнуто · нужна доработка'
+    : outcome === 'confirmed' ? 'Проверено' : status === 'verification_pending' ? 'Требует проверки'
+    : c.section === 'unverified' ? 'Подписано, не проверено' : 'Как проверить';
+  const fields = [['Среда', plan.environment], ['Способ', method], ['Проверка', probe.query], ['Признак успеха', plan.expected],
+    ['Исполнитель', plan.owner], ['Что требуется', plan.blocked_by], ['Среда наблюдения', probe.environment], ['Результат', probe.result], ['Артефакт', probe.artifact]];
+  return `<div class="retire-box"><h3>${esc(head)}</h3>${fields.filter(([, value]) => value).map(([label, value]) =>
+    `<p class="para"><span class="lbl">${label}</span> ${esc(value)}</p>`).join('')}</div>`;
 }
 function codeBody(x) {
   if (x.missing) return `<div class="c-empty">Файла нет в коммите ${esc(x.path)}</div>`;
@@ -2170,7 +2193,8 @@ function nextUnreviewed() {
 
 function choose(key) {
   const e = entryById[currentId];
-  const o = e && optionsOf(e).find(x => x.key === key);
+  const option = e && optionsOf(e).find(x => x.key === key);
+  const o = key === VERIFY_CHOICE && option ? { ...option, hash: sourceOf(e).verdict_hash || sourceOf(e).hash } : option;
   if (!o) return;
   if (e.kind === 'guards') { toggleGuards(); return; }
   if (e.kind === 'group') { signGroup(); return; }
@@ -2194,7 +2218,7 @@ function choose(key) {
   if (last?.stale && pressed(e, o)) verdicts[e.id] = { history: v.history };
   else if (last && !v.sent && (resigned ? pressed(e, o) : last.choice === key)) undoRechoice(e.id);
   else if (pressed(e, o)) { if (last) return; delete verdicts[e.id]; }
-  else verdicts[e.id] = { note: v?.note || '', clarify: !!v?.clarify, v: o.v, choice: o.key, choiceText: o.choiceText || o.title, ...(last ? { history: v.history } : {}),
+  else verdicts[e.id] = { note: v?.note || '', clarify: !!v?.clarify, v: o.v, choice: o.key, choiceText: o.choiceText || o.title, ...(o.hash ? { hash: o.hash } : {}), ...(last ? { history: v.history } : {}),
     ...(v?.reopened ? { reopened: true } : {}) };
   saveVerdicts();
   if (verdicts[productKey(e.id)]?.status === 'rechoosing' && verdicts[e.id]?.v) setProduct(e.id, { status: 'closed', resolution: 'rechosen', closed_at: today() });
@@ -2218,7 +2242,7 @@ function historyWith(id, round) {
 function rechoose(id, o, round) {
   const { reply, sent, history, ...v } = verdicts[id];
   if (canRechoose(entryById[id]) && v.choice === o.key) return;
-  verdicts[id] = { ...v, note: '', clarify: false, v: o.v, choice: o.key, choiceText: o.choiceText || o.title, history: historyWith(id, round) };
+  verdicts[id] = { ...v, note: '', clarify: false, v: o.v, choice: o.key, choiceText: o.choiceText || o.title, ...(o.hash ? { hash: o.hash } : {}), history: historyWith(id, round) };
   saveVerdicts();
   refreshQueue();
   if (needsNote(entryById[id])) $('note')?.focus();
@@ -2263,6 +2287,7 @@ function openEntry(id) {
     else if (filter.view === 'queue' && !visibleEntries().includes(e)) sitting.open = true;
   } else {
     filter.phase = null;
+    if (filter.view === 'checks' && !verificationState(stateOf(e).status)) filter.view = 'all';
     if (!inGuardBlock(e) && !visibleEntries().includes(e)) clearFilters();
   }
   currentId = id;

@@ -847,6 +847,19 @@ class ApproveTests(DraftFixture):
             data = json.loads((self.pack / name).read_text())
             rounds.write_json(self.pack / name, {**data, "items": [item for item in data["items"] if item["id"] in ids]})
 
+    def test_verification_request_in_standalone_pack_preserves_an_existing_signature_verbatim(self):
+        self.pack_only("A-1-1")
+        signed, _ = self.sign({"A-1-1": {"v": "ok", "choice": "ok"}})
+        old = {**signed["A-1-1"], "by": "anna"}
+        (self.root / "approvals.yaml").write_text(yaml.safe_dump([old]))
+        rounds.write_json(self.pack / "verdicts.json", {"A-1-1": {"v": "ok", "choice": "verify", "hash": old["hash"]}})
+        saved, _ = self.approve()
+        self.assertEqual(saved, [old])
+
+    def test_bad_rating_cannot_record_risk_acceptance(self):
+        signed, _ = self.sign({"A-1-1": {"v": "bad", "choice": "risk"}})
+        self.assertNotIn("A-1-1", signed)
+
     def test_approve_merges_pack_signatures_into_existing_file_in_draft_order(self):
         old = self.previous_signatures()
         self.pack_only("S-1-1", "D-1-1")

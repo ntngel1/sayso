@@ -23,6 +23,9 @@ PRODUCT_PACK = "product.json"
 TASK_FILE = "task.json"
 SCENARIO_ID = re.compile(r"\bS-\d+-R?\d+\b")
 RISK_CHOICE = "risk"
+MOCK_SOURCES = ("тест-заглушка", "заглушка", "mock", "stub")
+CONTRACT_SOURCES = {"docs": ("документ", "docs", "documentation"), "ask-vendor": ("вендор", "ответ вендора", "vendor", "vendor-response"),
+                    "code": ("код", "комментарий в коде", "code", *MOCK_SOURCES)}
 
 
 def flat(value):
@@ -67,15 +70,51 @@ def current_signature(signed, kind, item):
     return entry if entry and entry.get("hash") == item_hash(kind, item) else None
 
 
-def assumption_debt(assumption, entry):
-    """Долг допущения high — одно правило для gate, пакета задачи и архива. `entry` — действующая подпись или None.
-    Подпись формулировки «верно» допущение не проверяет: закрывают его `status: confirmed`, отказ «ошибка» или принятый
-    риск — подпись `approved` при `verify_by: accept-risk` или с признаком `accept_risk`."""
-    if assumption.get("severity") != "high" or assumption.get("status") == "confirmed":
-        return False
+def observation_problem(assumption):
+    if assumption.get("status") != "confirmed":
+        return ""
+    method = assumption.get("verify_by")
+    plan = assumption.get("verification_plan")
+    source = flat(assumption.get("source")).casefold()
+    contract = isinstance(plan, dict) and plan.get("kind") == "contract"
+    if source in ("нет", "none"):
+        return "не указан источник подтверждения"
+    if source in MOCK_SOURCES and not (method == "code" and (contract or plan is None)):
+        return "проверка на заглушке не подтверждает поведение внешней системы"
+    if contract and source not in CONTRACT_SOURCES.get(flat(method), ()):
+        return "для подтверждения контракта нужен источник, соответствующий verify_by"
+    if contract or (plan is None and method not in ("probe-stage", "deploy", "accept-risk") and source != "живая проверка"):
+        evidence = assumption.get("evidence")
+        if not isinstance(evidence, str) or not evidence.strip():
+            return "не указано свидетельство в evidence"
+        return ""
+    probe = assumption.get("probe")
+    probe = probe if isinstance(probe, dict) else {}
+    for field in ("environment", "result", "artifact"):
+        if not isinstance(probe.get(field), str) or not probe[field].strip():
+            return f"для подтверждения требуется probe.{field}"
+    expected = plan.get("environment") if isinstance(plan, dict) else None
+    if expected and flat(expected).casefold() != flat(probe["environment"]).casefold():
+        return "среда наблюдения отличается от среды в плане проверки"
+    return ""
+
+
+def assumption_outcome(assumption, entry=None):
+    status = assumption.get("status")
+    if status == "contradicted":
+        return "contradicted"
+    if status == "confirmed" and not observation_problem(assumption):
+        return "confirmed"
     entry = entry or {}
-    accepted = entry.get("verdict") == "approved" and (assumption.get("verify_by") == "accept-risk" or entry.get("accept_risk"))
-    return not (entry.get("verdict") == "rejected" or accepted)
+    if entry.get("verdict") == "approved" and entry.get("accept_risk") is True:
+        return "accepted_risk"
+    if entry.get("verdict") == "rejected":
+        return "rejected"
+    return "unverified"
+
+
+def assumption_debt(assumption, entry):
+    return assumption.get("severity") == "high" and assumption_outcome(assumption, entry) in ("unverified", "contradicted")
 
 
 def exclusive_pairs(scenarios):
@@ -311,9 +350,11 @@ def fresh_note(verdict):
 
 def chosen_signature(kind, item, verdict, alternatives_of):
     choice, note = verdict.get("choice"), fresh_note(verdict)
-    if verdict.get("v") not in ("ok", "bad") or choice == "ask":
+    if verdict.get("v") not in ("ok", "bad") or choice in ("ask", "verify"):
         return None
     if kind == "assumption" and choice == RISK_CHOICE:
+        if verdict["v"] != "ok":
+            return None
         return {"verdict": "approved", "accept_risk": True, "note": flat(verdict.get("note"))}
     if kind != "decision":
         signed = {"verdict": "approved" if verdict["v"] == "ok" else "rejected", "note": note}
@@ -391,6 +432,11 @@ def build(pack, draft, by, previous=(), now=None):
                 continue
             current = item_hash(kind, item)
             shown = packed.get(item["id"], {})
+            if kind == "assumption" and verdict.get("choice") == "verify":
+                existing = current_signature(previous, kind, item)
+                if existing and shown:
+                    entries.append(existing)
+                continue
             if (shown.get("readonly") and item["id"] not in rechosen and not verdict.get("reopened")) or verdict_state(verdict, {"hash": current, "stale": shown.get("stale")}) == "stale":
                 continue
             if shown.get("queue_state") == "dropped":

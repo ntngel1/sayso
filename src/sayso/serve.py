@@ -179,7 +179,21 @@ def with_rewrite(item, packed):
 def with_rewrites(inputs, body):
     """Выбор варианта развилки несёт `rewrites` — сценарии, которые агент перепишет под него, даже подтверждённые в этой пачке."""
     packed = approvals.packed_items(inputs)
-    return {**body, **{key: [with_rewrite(item, packed) for item in body.get(key) or []] for key in ("items", "confirmed")}}
+    verdicts = rounds.read_complete_json(Path(inputs) / "verdicts.json") or {}
+    expanded = {}
+    for key in ("items", "confirmed"):
+        items = body.get(key, [])
+        if not isinstance(items, list):
+            raise ValueError(f"{key}: ожидается список пунктов")
+        expanded[key] = []
+        for item in items:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip():
+                raise ValueError(f"{key}: у пункта должен быть id")
+            saved = verdicts.get(item["id"]) or {}
+            if item.get("choice") == "verify" or isinstance(saved, dict) and saved.get("choice") == "verify":
+                raise ValueError(f"{item['id']}: запрос проверки нельзя отправить в пачке")
+            expanded[key].append(with_rewrite(item, packed))
+    return {**body, **expanded}
 
 
 def only_confirmations(inputs, body):
@@ -194,7 +208,7 @@ def only_confirmations(inputs, body):
     for entry in confirmed:
         verdict = {"v": "ok", **verdicts.get(entry.get("id"), {}), **({"choice": entry["choice"]} if entry.get("choice") else {})}
         noted = (verdict.get("note") or "").strip() and verdict.get("choice") != approvals.RISK_CHOICE
-        if verdict["v"] != "ok" or noted or verdict.get("choice") == "own" or entry.get("rewrites"):
+        if verdict["v"] != "ok" or noted or verdict.get("choice") in ("own", "verify") or entry.get("rewrites"):
             return False
         if not kept_choice(packed.get(entry.get("id"), {}), verdict):
             return False
@@ -411,7 +425,9 @@ def make_handler(registry, port, extra_hosts=()):
                 self.send_json(404, {"error": "не найдено"})
                 return
             try:
-                body = self.read_body() or {}
+                body = self.read_body()
+                if not isinstance(body, dict):
+                    raise ValueError("ожидается объект с параметрами раунда")
             except ValueError as error:
                 self.send_json(400, {"error": str(error)})
                 return

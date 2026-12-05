@@ -1745,6 +1745,7 @@ class ResignDiffTests(TaskFixture):
         source = template[start:template.index("function signedTextHtml", start)]
         choices = template[template.index("const verdictChoices"):template.index("];", template.index("const verdictChoices")) + 2]
         script = f"""const esc = s => String(s ?? ''), sourceOf = e => e.claim || {{}}, pinMode = () => false;
+const {{ checkableAssumption }} = require({json.dumps(str(Path(page.__file__).parent / "templates" / "page_state.js"))});
 const smallEdit = e => !!sourceOf(e).signed_edit?.small;
 {source}
 {choices}
@@ -2170,7 +2171,8 @@ class UnverifiedAssumptionTests(TaskFixture):
     ASSUMPTIONS = [{"id": "A-1-1", "title": "Касса меняет статус", "assumption": "касса ставит Status 3", "system": "касса", "status": "unverified",
                     "severity": "high", "verify_by": "probe-stage"},
                    {"id": "A-1-2", "title": "Redis общий", "assumption": "один инстанс Redis", "system": "redis", "status": "confirmed",
-                    "severity": "high", "verify_by": "deploy"},
+                    "severity": "high", "verify_by": "deploy",
+                    "probe": {"environment": "стенд", "result": "один хост Redis", "artifact": "checks/redis.txt"}},
                    {"id": "A-1-3", "title": "Шлюз отвечает быстро", "assumption": "шлюз отвечает за секунду", "system": "шлюз", "status": "unverified",
                     "severity": "high", "verify_by": "accept-risk"},
                    {"id": "A-1-4", "title": "Письмо уходит", "assumption": "почта принимает письмо", "system": "почта", "status": "unverified",
@@ -2180,7 +2182,8 @@ class UnverifiedAssumptionTests(TaskFixture):
     def setUp(self):
         super().setUp()
         (self.spec / "assumptions.yaml").write_text(yaml.safe_dump(self.ASSUMPTIONS, allow_unicode=True, sort_keys=False))
-        self.sign([*self.closed_forks(), *[self.signature(item["id"], verdict="approved") for item in self.ASSUMPTIONS]])
+        self.sign([*self.closed_forks(), *[self.signature(item["id"], verdict="approved", **({"accept_risk": True} if item["id"] == "A-1-3" else {}))
+                                          for item in self.ASSUMPTIONS]])
 
     def gate_debt(self):
         return [item["id"] for item in gate.assess(self.spec)["debt"]["assumptions_high"]]
@@ -2202,6 +2205,14 @@ class UnverifiedAssumptionTests(TaskFixture):
 
         self.assertEqual(self.task_meta()["tests_locked"], False)
         self.assertEqual((items["pin:S-1-1"]["queue"], "locked" in items["pin:S-1-1"]), (True, False))
+
+    def test_requesting_verification_preserves_the_formulation_signature_and_gate_debt(self):
+        item = self.build_task()["A-1-1"]
+        signed, _, _ = self.approve_task({"A-1-1": {"v": "ok", "choice": "verify", "hash": item["hash"]}})
+        entry = next(entry for entry in signed if entry["id"] == "A-1-1")
+        self.assertEqual(entry["by"], "anna")
+        self.assertNotIn("accept_risk", entry)
+        self.assertEqual(self.gate_debt(), ["A-1-1"])
 
     def test_task_pack_counts_unverified_and_names_them_for_the_agent(self):
         self.build_task()

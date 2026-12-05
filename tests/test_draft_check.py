@@ -61,6 +61,12 @@ class DraftCheckFixture(unittest.TestCase):
 
 class DraftCheckErrorsTests(DraftCheckFixture):
 
+    def test_verification_plan_requires_the_observation_criterion_environment_and_owner(self):
+        self.write(assumptions=[{**ASSUMPTIONS[0], "verification_plan": {"owner": ["agent"], "expected": " "}}])
+        errors = self.check().errors
+        for field in ("owner", "environment", "expected"):
+            self.assertTrue(any(f"verification_plan.{field}" in message for message in errors))
+
     def test_clean_draft_has_no_errors_and_no_warnings(self):
         report = self.check()
 

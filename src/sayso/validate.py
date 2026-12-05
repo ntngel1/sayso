@@ -322,6 +322,7 @@ def validate(root, inputs, base, head, test_path=DEFAULT_TEST_PATH, draft=False)
         where = f"assumptions.json:{assumption.get('id')}"
         require(report, where, assumption, ["assumption", "system", "status", "severity", *([] if draft else ["code"])])
         check_title(report, where, assumption)
+        check_verification_plan(report, where, assumption)
         if assumption.get("status") not in ASSUMPTION_STATUSES:
             report.error(where, f"статус {assumption.get('status')!r}")
         if assumption.get("severity") not in RISKS:
@@ -595,10 +596,27 @@ def draft_decision(report, decision, ids, foreign, dependents):
         report.warn(where, "нет recommendation у развилки raised: spec")
 
 
+def check_verification_plan(report, where, assumption):
+    if "verification_plan" not in assumption:
+        return
+    plan = assumption["verification_plan"]
+    if not isinstance(plan, dict):
+        report.error(where, "verification_plan должен быть объектом")
+        return
+    if plan.get("kind", "observation") not in ("contract", "observation"):
+        report.error(where, "verification_plan.kind должен быть contract или observation")
+    for key in ("environment", "expected", "owner", "blocked_by"):
+        if key == "blocked_by" and key not in plan:
+            continue
+        if not isinstance(plan.get(key), str) or not plan[key].strip():
+            report.error(where, f"verification_plan.{key} должен быть непустой строкой")
+
+
 def draft_assumption(report, assumption):
     where = f"assumptions.yaml:{assumption.get('id')}"
     require(report, where, assumption, ["assumption", "system", "status", "severity"])
     draft_title(report, where, assumption, required=False)
+    check_verification_plan(report, where, assumption)
     check_enum(report, where, assumption, "status", ASSUMPTION_STATUSES, "статус")
     check_enum(report, where, assumption, "severity", RISKS, "важность")
 

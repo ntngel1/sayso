@@ -76,7 +76,8 @@ def assumptions_high(draft, signed, failed=()):
         if assumption.get("severity") == "high" and assumption.get("id") in failed:
             debt.append(point(assumption, status=assumption.get("status"), verify="failed"))
         elif approvals.assumption_debt(assumption, approvals.current_signature(signed, "assumption", assumption)):
-            debt.append(point(assumption, status=assumption.get("status")))
+            problem = approvals.observation_problem(assumption)
+            debt.append(point(assumption, status=approvals.assumption_outcome(assumption), **({"reason": problem} if problem else {})))
     return debt
 
 
@@ -276,6 +277,8 @@ def report(result):
             lines.append(f"{CATEGORIES[category]} ({len(items)}):")
             for item in items:
                 text = ", ".join(part for part in (item.get("status") if category == "survived" else "", triage.class_text(item),
+                                                   "опровергнуто" if category == "assumptions_high" and item.get("status") == "contradicted" else "",
+                                                   item.get("reason") if category == "assumptions_high" else "",
                                                    "проверка не прошла" if item.get("verify") == "failed" else "", item["title"]) if part)
                 reason = reasons.get((category, item["id"], item["fingerprint"]))
                 waiver = f" — waiver: {reason}" if reason else ""

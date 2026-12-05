@@ -85,6 +85,28 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(code, 0)
         return json.loads(out.getvalue())
 
+    def test_requested_external_check_survives_reload_and_leaves_queue_after_observation(self):
+        assumption = {"id": "A-1-1", "system": "банк", "assumption": "банк возвращает одну позицию",
+                      "severity": "high", "verify_by": "probe-stage", "status": "unverified",
+                      "verification_plan": {"environment": "песочница", "owner": "исполнитель", "expected": "одна позиция"}}
+        self.write("assumptions.yaml", [assumption])
+        pack = self.make_pack()
+        rounds.write_json(pack / "verdicts.json", {"A-1-1": {"v": "ok", "choice": "verify", "hash": approvals.item_hash("assumption", assumption)}})
+        facts = self.status("--pack", str(pack))
+        self.assertEqual(facts["verification_queue"][0]["expected"], "одна позиция")
+        self.assertIn("требует проверки", status.report(facts))
+        self.assertEqual(facts["counts"]["assumptions"]["high_unconfirmed"], 1)
+        self.write("assumptions.yaml", [{**assumption, "assumption": "новое утверждение"}])
+        self.assertEqual(self.status("--pack", str(pack))["verification_queue"], [])
+        observed = {**assumption, "status": "confirmed", "evidence": "проверена корзина",
+                    "probe": {"environment": "песочница", "result": "одна позиция", "artifact": "refund.json"}}
+        self.write("assumptions.yaml", [observed])
+        closed = self.status("--pack", str(pack))
+        self.assertEqual(closed["verification_queue"], [])
+        self.assertEqual(closed["counts"]["assumptions"]["high_unconfirmed"], 0)
+        self.write("assumptions.yaml", [{**observed, "status": "contradicted"}])
+        self.assertEqual(self.status("--pack", str(pack))["verification_queue"][0]["outcome"], "contradicted")
+
     def test_spec_without_signatures_is_in_intake(self):
         facts = self.status("--spec", str(self.spec))
 

@@ -32,7 +32,8 @@ PACK_ARGS = "pack.yaml"
 ITEM_ID = re.compile(r"\b[SDA]-\d+-R?\d+\b")
 AMENDMENT_ID = re.compile(r"\bAM-\d+-\d+\b")
 KIND_MARKS = {"changed": "меняет текущее", "guard": "не ломаем"}
-ASSUMPTION_WORDS = {"confirmed": "подтверждено", "contradicted": "опровергнуто", "unverified": "не проверено"}
+ASSUMPTION_WORDS = {"confirmed": "подтверждено", "contradicted": "опровергнуто", "unverified": "не проверено",
+                    "accepted_risk": "риск принят, поведение не проверено", "rejected": "допущение отклонено"}
 JUDGE_VERDICTS = ("protects", "does_not_protect", "unsure")
 
 
@@ -165,7 +166,7 @@ def decided_summary(spec, items, flows, signed):
             if "decision" in item:
                 lines["decisions"].append({**line, "chosen": questions.chosen_text(source, entry)})
             elif "assumption" in item:
-                lines["assumptions"].append({**line, "status": ASSUMPTION_WORDS.get(source.get("status"), source.get("status") or "")})
+                lines["assumptions"].append({**line, "status": ASSUMPTION_WORDS[approvals.assumption_outcome(source, entry)]})
             else:
                 lines["scenarios"].append({**line, **({"mark": KIND_MARKS[source["kind"]]} if source.get("kind") in KIND_MARKS else {})})
         sections.append({"flow": flow_id, "title": titles.get(flow_id, "Общее") if flow_id else "Общее", **lines,
@@ -211,7 +212,9 @@ def mark_spec(item, entry):
 def mark_unverified(item, assumption, entry):
     """Подписанное допущение, которое gate считает долгом, — в очередь: подпись формулировки его не проверяет.
     Закрыть его может только агент проверкой или владелец, приняв риск."""
-    if item["section"] != "signed" or not approvals.assumption_debt(assumption, entry):
+    current = entry if entry and entry.get("hash") == item["hash"] else None
+    item = {**item, "verification_outcome": approvals.assumption_outcome(assumption, current)}
+    if item["section"] != "signed" or not approvals.assumption_debt(assumption, current):
         return item
     verify = assumption.get("verify_by")
     return {**{key: value for key, value in item.items() if key != "readonly"}, "section": "unverified", "queue": True,

@@ -891,6 +891,24 @@ class ServeTests(unittest.TestCase):
 
         self.assertTrue(serve.only_confirmations(self.inputs, {"items": [], "confirmed": [{"id": "A-1", "choice": "risk"}]}))
 
+    def test_requested_external_check_cannot_be_dispatched_as_a_confirmation(self):
+        for key in ("items", "confirmed"):
+            for stored, sent in (("verify", "ok"), ("ok", "verify")):
+                with self.subTest(key=key, stored=stored, sent=sent):
+                    rounds.write_json(self.inputs / "verdicts.json", {"A-1": {"v": "ok", "choice": stored}})
+                    status, data, _ = self.call("POST", "/p/pr1/api/rounds", {key: [{"id": "A-1", "choice": sent}]})
+                    self.assertEqual(status, 409)
+                    self.assertIn("запрос проверки", json.loads(data)["error"])
+                    self.assertEqual(rounds.load_rounds(self.inputs), [])
+
+    def test_malformed_round_payload_returns_a_client_error_without_creating_a_round(self):
+        for body in (["not an object"], {"items": {"id": "A-1"}}, {"confirmed": [None]}, {"items": [{"id": []}]}):
+            with self.subTest(body=body):
+                status, data, _ = self.call("POST", "/p/pr1/api/rounds", body)
+                self.assertTrue(400 <= status < 500)
+                self.assertTrue(json.loads(data)["error"])
+                self.assertEqual(rounds.load_rounds(self.inputs), [])
+
     def test_fork_choice_in_a_batch_carries_scenarios_it_rewrites(self):
         rounds.write_json(self.inputs / "decisions.json", {"head": "abc", "items": [
             {"id": "D-1", "claims": ["S-10", "S-13", "S-14"], "options": [{"id": "a", "mark": "реализовано"}, {"id": "b", "rewrites": ["S-10", "S-13"]}, {"id": "c"}]}]})
