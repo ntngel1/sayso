@@ -135,13 +135,39 @@ class CodexShellTests(unittest.TestCase):
 
     def test_shell_heredoc_can_filter_log_lines_by_protected_filename(self):
         command = """python3 - <<'PY'
-from pathlib import Path
-for line in Path('session.log').read_text().splitlines():
-    if 'verdicts.json' in line:
-        print(line)
+import json
+with open('session.jsonl', encoding='utf-8') as lines:
+    for index, line in enumerate(lines, 1):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        output = event.get('payload', {}).get('output', '')
+        if 'verdicts.json' in output:
+            print(index, output)
 PY"""
 
         self.assertEqual(self.run_guard(command), {})
+
+    def test_shell_heredoc_does_not_assume_rebound_path_reads_the_file(self):
+        command = """python3 - <<'PY'
+from pathlib import Path
+Path = str
+print(Path('verdicts.json').read_text())
+PY"""
+
+        self.assertIn("verdicts.json", self.run_guard(command)["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_shell_heredoc_does_not_assume_membership_of_custom_object_is_read_only(self):
+        command = """python3 - <<'PY'
+class Log:
+    def __contains__(self, name):
+        return False
+if 'verdicts.json' in Log():
+    print('found')
+PY"""
+
+        self.assertIn("verdicts.json", self.run_guard(command)["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_shell_heredoc_can_read_protected_json_with_pathlib(self):
         command = """python3 - <<'PY'
@@ -248,27 +274,28 @@ PY"""
     def run_draft(self, cwd=None):
         event = self.event("git status", cwd=str(cwd or self.root))
         with (mock.patch("sys.stdin", io.StringIO(json.dumps(event))),
+              contextlib.redirect_stdout(io.StringIO()) as output,
               contextlib.redirect_stderr(io.StringIO()) as error):
             code = codex.main("draft")
-        return code, error.getvalue()
+        return code, json.loads(output.getvalue()) if output.getvalue() else {}, error.getvalue()
 
     def test_post_shell_without_draft_is_a_no_op(self):
         (self.root / "ordinary.txt").write_text("ordinary")
 
-        self.assertEqual(self.run_draft(), (0, ""))
+        self.assertEqual(self.run_draft(), (0, {}, ""))
 
     def test_post_shell_outside_git_is_a_no_op(self):
         with tempfile.TemporaryDirectory() as folder:
-            self.assertEqual(self.run_draft(folder), (0, ""))
+            self.assertEqual(self.run_draft(folder), (0, {}, ""))
 
     def test_post_shell_reports_git_failure(self):
         calls = [subprocess.CompletedProcess(["git"], 0, f"{self.root}\n", ""),
                  subprocess.CompletedProcess(["git"], 128, "", "fatal: index file corrupt\n")]
         with mock.patch.object(shell_guard.subprocess, "run", side_effect=calls):
-            code, error = self.run_draft()
+            code, output, error = self.run_draft()
 
-        self.assertEqual(code, 2)
-        self.assertIn("git ls-files: fatal: index file corrupt", error)
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("git ls-files: fatal: index file corrupt", output["systemMessage"])
 
     def test_post_shell_reports_unrecognizable_validator_report(self):
         spec = self.root / "spec"
@@ -282,11 +309,11 @@ PY"""
             return run(command, **kwargs)
 
         with mock.patch.object(check_draft.subprocess, "run", side_effect=subprocess_result):
-            code, error = self.run_draft()
+            code, output, error = self.run_draft()
 
-        self.assertEqual(code, 2)
-        self.assertIn(f"Не удалось проверить черновик {spec}", error)
-        self.assertIn("не вернул отчёт JSON с полем errors", error)
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn(f"Не удалось проверить черновик {spec}", output["systemMessage"])
+        self.assertIn("не вернул отчёт JSON с полем errors", output["systemMessage"])
 
     def test_cli_shell_guard_uses_native_bash_event(self):
         result = subprocess.run([sys.executable, "-m", "sayso.cli", "hook", "guard", "--codex"],

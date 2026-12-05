@@ -56,11 +56,20 @@ def paths(change, cwd):
     return list(dict.fromkeys([*original, *(path.resolve() for path in original)]))
 
 
-def post_errors(message, codex=False):
-    if codex:
-        print(message, file=sys.stderr)
+def post_errors(message, codex=False, warning="", dsh=False):
+    if codex and message:
+        print("\n".join(filter(None, (message, warning))), file=sys.stderr)
         return 2
-    print(json.dumps({"decision": "block", "reason": message}, ensure_ascii=False))
+    output = {}
+    if message:
+        output.update(decision="block", reason=message)
+    if warning:
+        if dsh:
+            output["hookSpecificOutput"] = {"hookEventName": "PostToolUse", "additionalContext": warning}
+        else:
+            output["systemMessage"] = warning
+    if output:
+        print(json.dumps(output, ensure_ascii=False))
     return 0
 
 

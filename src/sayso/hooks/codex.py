@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlsplit
 
 from sayso import chat
 from sayso.hooks import check_draft, guard_approvals, shell_guard, stop_gate
-from sayso.hooks.common import session_id
+from sayso.hooks.common import post_errors, session_id
 
 
 def response(value):
@@ -156,5 +156,7 @@ def main(action):
         if action == "guard":
             guard_approvals.deny(text)
             return 0
+        if action == "draft":
+            return post_errors("", codex=True, warning=text)
         print(text, file=sys.stderr)
         return 2

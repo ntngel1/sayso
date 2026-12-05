@@ -79,6 +79,14 @@ class OpenCodeTests(unittest.TestCase):
         self.assertEqual(validate.call_count, 2)
         self.assertIn("Ошибка", result["reason"])
 
+    def test_draft_validator_failure_is_returned_as_context(self):
+        (self.root / "change.yaml").write_text("task: T-1\n")
+        with mock.patch.object(check_draft.subprocess, "run", side_effect=FileNotFoundError("sayso")):
+            result = self.hook("write", {"filePath": "scenarios.yaml", "content": "[]"}, "draft")
+
+        self.assertNotIn("reason", result)
+        self.assertIn("Не удалось проверить черновик", result["context"])
+
     def test_install_is_idempotent_and_preserves_settings(self):
         config = self.root / "opencode.jsonc"
         config.write_text('// настройки владельца\n{"plugins": ["other"]}')

@@ -39,11 +39,11 @@ class CheckDraftHookTests(unittest.TestCase):
         for name, data in files.items():
             (self.draft / name).write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
 
-    def run_hook(self, file_path, runner=real_validator):
+    def run_hook(self, file_path, runner=real_validator, dsh=False):
         event = {"tool_name": "Edit", "tool_input": {"file_path": str(file_path)}, "cwd": str(self.repo)}
         with (mock.patch.object(check_draft.subprocess, "run", side_effect=runner),
               mock.patch("sys.stdin", io.StringIO(json.dumps(event))), contextlib.redirect_stdout(io.StringIO()) as out):
-            code = check_draft.main()
+            code = check_draft.main(dsh=dsh)
         return code, json.loads(out.getvalue()) if out.getvalue().strip() else None
 
     def broken(self):
@@ -87,18 +87,30 @@ class CheckDraftHookTests(unittest.TestCase):
         self.broken()
 
         code, output = self.run_hook(self.draft / "scenarios.yaml", runner=FileNotFoundError("sayso"))
-        self.assertEqual((code, output["decision"]), (0, "block"))
-        self.assertIn("Не удалось проверить черновик", output["reason"])
-        self.assertIn("sayso", output["reason"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("decision", output)
+        self.assertIn("Не удалось проверить черновик", output["systemMessage"])
+        self.assertIn("sayso", output["systemMessage"])
 
     def test_failing_validator_reports_checker_failure(self):
         self.broken()
         runner = lambda command, **_: subprocess.CompletedProcess(command, 2, stdout="", stderr="Traceback")
 
         code, output = self.run_hook(self.draft / "scenarios.yaml", runner=runner)
-        self.assertEqual((code, output["decision"]), (0, "block"))
-        self.assertIn("Не удалось проверить черновик", output["reason"])
-        self.assertIn("Traceback", output["reason"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("decision", output)
+        self.assertIn("Не удалось проверить черновик", output["systemMessage"])
+        self.assertIn("Traceback", output["systemMessage"])
+
+    def test_dsh_gets_validator_failure_as_post_tool_context(self):
+        file_path = self.draft / "scenarios.yaml"
+
+        code, output = self.run_hook(file_path, runner=FileNotFoundError("sayso"), dsh=True)
+
+        self.assertEqual(code, 0)
+        self.assertNotIn("decision", output)
+        self.assertEqual(output["hookSpecificOutput"]["hookEventName"], "PostToolUse")
+        self.assertIn("Не удалось проверить черновик", output["hookSpecificOutput"]["additionalContext"])
 
 
 if __name__ == "__main__":

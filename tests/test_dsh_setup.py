@@ -41,11 +41,12 @@ class DshInstallTests(unittest.TestCase):
         self.assertIn(f"exec {self.sayso} hook guard", guard["hooks"][0]["command"])
         self.assertIn("spec/config.yaml", guard["hooks"][0]["command"])
         self.assertIn("|| exit 0", guard["hooks"][0]["command"])
-        self.assertEqual(self.hooks()["PostToolUse"][0]["hooks"][0]["command"].rsplit(" ", 1)[-1], "draft")
+        self.assertTrue(self.hooks()["PostToolUse"][0]["hooks"][0]["command"].endswith("hook draft --dsh"))
         chat = self.hooks()["PostToolUse"][1]
         self.assertEqual(chat["matcher"], "ask_user_question")
         self.assertTrue(chat["hooks"][0]["command"].endswith("hook chat --dsh"))
         self.assertNotIn("matcher", self.hooks()["Stop"][0])
+        self.assertTrue(self.hooks()["Stop"][0]["hooks"][0]["command"].endswith("hook stop --dsh"))
 
     def test_install_quotes_a_sayso_path_with_spaces(self):
         spaced = self.root.resolve() / "my bin/sayso"

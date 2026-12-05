@@ -48,18 +48,18 @@ def reason(name, errors):
     return "\n".join([f"Черновик спеки с ошибками после правки {name}, исправь до следующего шага:", *lines, *more])
 
 
-def check_specs(specs, codex=False):
-    found = []
+def check_specs(specs, codex=False, dsh=False):
+    found, warnings = [], []
     for spec, name in specs.items():
         try:
             if errors := draft_errors(spec):
                 found.append(reason(name, errors))
         except RuntimeError as error:
-            found.append(f"Не удалось проверить черновик {spec}: {error}")
-    return post_errors("\n".join(found), codex) if found else 0
+            warnings.append(f"Не удалось проверить черновик {spec}: {error}")
+    return post_errors("\n".join(found), codex=codex, warning="\n".join(warnings), dsh=dsh)
 
 
-def main(codex=False):
+def main(codex=False, dsh=False):
     try:
         event = json.load(sys.stdin)
     except json.JSONDecodeError:
@@ -71,7 +71,7 @@ def main(codex=False):
     except ValueError:
         return 0
     specs = {folder: path.name for path in edited if (folder := draft_dir(path))}
-    return check_specs(specs, codex)
+    return check_specs(specs, codex=codex, dsh=dsh)
 
 
 if __name__ == "__main__":

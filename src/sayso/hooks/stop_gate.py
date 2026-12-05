@@ -136,7 +136,7 @@ def check(pack, facts, errors=(), session=""):
     return found + [debt] if found else []
 
 
-def main():
+def main(dsh=False):
     try:
         event = json.load(sys.stdin)
     except json.JSONDecodeError:
@@ -166,7 +166,11 @@ def main():
     if found:
         output.update(decision="block", reason="\n".join(found))
     if warnings:
-        output["systemMessage"] = "Проверка sayso перед завершением хода:\n" + "\n".join(warnings)
+        message = "Проверка sayso перед завершением хода:\n" + "\n".join(warnings)
+        if dsh:
+            print(message, file=sys.stderr)
+        else:
+            output["systemMessage"] = message
     if output:
         print(json.dumps(output, ensure_ascii=False))
     return 0

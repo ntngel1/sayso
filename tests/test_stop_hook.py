@@ -56,11 +56,14 @@ class StopHookTests(unittest.TestCase):
     def run_hook(self, active=False, with_sayso=True):
         return self.run_hook_with_errors(active, with_sayso)[:2]
 
-    def run_hook_with_errors(self, active=False, with_sayso=True, codex=False):
+    def run_hook_with_errors(self, active=False, with_sayso=True, codex=False, dsh=False):
         event = {"hook_event_name": "Stop", "cwd": str(self.repo), "stop_hook_active": active, "session_id": "s-1"}
         path = os.pathsep.join([*([str(self.bin)] if with_sayso else []), "/usr/bin", "/bin"])
         env = {"PATH": path, "HOME": str(self.home), "REVIEW_PACK_HOME": str(self.home)}
-        command = [sys.executable, "-m", "sayso.cli", "hook", "stop", "--codex"] if codex else [sys.executable, str(HOOK)]
+        if codex or dsh:
+            command = [sys.executable, "-m", "sayso.cli", "hook", "stop", "--codex" if codex else "--dsh"]
+        else:
+            command = [sys.executable, str(HOOK)]
         result = subprocess.run(command, input=json.dumps(event), capture_output=True, text=True, env=env)
         return result.returncode, json.loads(result.stdout) if result.stdout.strip() else None, result.stderr
 
@@ -265,6 +268,14 @@ class StopHookTests(unittest.TestCase):
         self.assertIn("sayso rebuild", output["reason"])
         self.assertIn(f"{self.pack}: не удалось проверить черновик:", output["systemMessage"])
 
+    def test_dsh_stop_exposes_validator_failure_in_hook_log(self):
+        (self.bin / "draft.json").write_text("not json")
+
+        code, output, error = self.run_hook_with_errors(dsh=True)
+
+        self.assertEqual((code, output), (0, None))
+        self.assertIn(f"{self.pack}: не удалось проверить черновик:", error)
+
     def test_status_failure_does_not_skip_other_packs(self):
         other = self.pack.parent / "ko-2"
         shutil.copytree(self.pack, other)
@@ -294,7 +305,7 @@ class StopHookTests(unittest.TestCase):
                                 input=json.dumps(event), capture_output=True, text=True, env=env)
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"{self.pack}: не удалось проверить черновик:", json.loads(result.stdout)["reason"])
+        self.assertIn(f"{self.pack}: не удалось проверить черновик:", json.loads(result.stdout)["context"])
 
 
 if __name__ == "__main__":

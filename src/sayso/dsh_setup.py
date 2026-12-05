@@ -12,9 +12,9 @@ import yaml
 BRIDGE = "@deepseek-ai/dsh-hooks-claude-code"
 BUNDLE = Path(".dsh/bundles/sayso-hooks")
 HOOKS = (("PreToolUse", "write|edit", "guard", 10),
-         ("PostToolUse", "write|edit", "draft", 20),
+         ("PostToolUse", "write|edit", "draft --dsh", 20),
          ("PostToolUse", "ask_user_question", "chat --dsh", 30),
-         ("Stop", None, "stop", 30))
+         ("Stop", None, "stop --dsh", 30))
 
 
 def sayso_path(explicit):

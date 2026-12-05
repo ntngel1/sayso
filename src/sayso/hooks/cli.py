@@ -19,8 +19,6 @@ def main(argv=None, prog=None):
         from sayso.hooks import codex
         return codex.main(args.hook)
     hook = importlib.import_module(f"sayso.hooks.{HOOKS[args.hook]}")
-    if args.hook == "draft":
-        return hook.main(codex=args.codex)
-    if args.hook == "chat":
+    if args.hook in ("draft", "chat", "stop"):
         return hook.main(dsh=args.dsh)
     return hook.main()

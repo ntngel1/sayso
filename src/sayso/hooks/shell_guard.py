@@ -1,4 +1,3 @@
-import ast
 import glob
 import io
 import os
@@ -7,7 +6,7 @@ import re
 import shlex
 import subprocess
 
-from sayso.hooks import check_draft, guard_approvals
+from sayso.hooks import check_draft, guard_approvals, python_guard
 
 
 READERS = {"cat", "head", "tail", "less", "more", "wc", "stat", "ls", "file", "diff", "cmp", "sha256sum", "shasum", "jq"}
@@ -172,37 +171,9 @@ def shell_reason(shell_tokens, cwds):
     return ""
 
 
-def python_read_literals(tree):
-    pathlib_path = any(isinstance(node, ast.ImportFrom) and node.module == "pathlib" and not node.level
-                       and any(name.name == "Path" and name.asname is None for name in node.names) for node in tree.body)
-    for node in ast.walk(tree):
-        match node:
-            case ast.Compare(left=ast.Constant() as literal, ops=[ast.In() | ast.NotIn()]):
-                yield literal
-            case ast.Call(func=ast.Attribute(
-                    value=ast.Call(func=ast.Name(id="Path"), args=[ast.Constant() as literal], keywords=[]),
-                    attr="read_text" | "read_bytes"), args=[], keywords=[]) if pathlib_path:
-                yield literal
-
-
-def without_python_reads(body):
-    try:
-        tree = ast.parse(body)
-    except SyntaxError:
-        return body
-    lines = body.replace("\r\n", "\n").replace("\r", "\n").encode().split(b"\n")
-    for literal in python_read_literals(tree):
-        if (isinstance(literal.value, str) and guard_approvals.AMENDMENT_MARK not in literal.value
-                and literal.lineno == literal.end_lineno):
-            start, end = literal.col_offset, literal.end_col_offset
-            line = lines[literal.lineno - 1]
-            lines[literal.lineno - 1] = line[:start] + b"''".ljust(end - start) + line[end:]
-    return b"\n".join(lines).decode()
-
-
 def body_reason(body, cwds, python):
     if python:
-        body = without_python_reads(body)
+        body = python_guard.mask_reads(body)
     if found := PROTECTED.search(body):
         name = found.group()
         return guard_approvals.REASON.format(name=name, writer=guard_approvals.PROTECTED[name])
