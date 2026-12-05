@@ -1,4 +1,6 @@
 import argparse
+from contextlib import contextmanager
+import fcntl
 from datetime import datetime, timezone
 import json
 import os
@@ -26,6 +28,15 @@ KIND_WORDS = {"question": "вопрос с карточки", "amendment": "по
 
 def rounds_dir(inputs):
     return Path(inputs) / "rounds"
+
+
+@contextmanager
+def round_lock(inputs):
+    folder = rounds_dir(inputs)
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def write_json(path, data):
@@ -77,6 +88,11 @@ def create_round(inputs, items, head, confirmed=None, kind=None, note="", then_i
     даже если пачка или другие вопросы ещё без ответа. `kind: implement` — «работай» по подписанному, без пунктов, с
     необязательной `note` владельца; уходит, только когда ни один раунд не ждёт ответа: агент меняет код и пакет.
     `then_implement` пачки — после её ответа сервер сам заведёт раунд implement с `after` — номером пачки."""
+    with round_lock(inputs):
+        return _create_round(inputs, items, head, confirmed, kind, note, then_implement, after)
+
+
+def _create_round(inputs, items, head, confirmed=None, kind=None, note="", then_implement=None, after=None):
     if kind == IMPLEMENT:
         busy = next(iter(open_rounds(inputs)), None)
         if busy:
@@ -98,30 +114,27 @@ def create_round(inputs, items, head, confirmed=None, kind=None, note="", then_i
 def chain_implement(inputs):
     """Раунд implement после последней пачки с `then_implement`, когда на неё пришёл ответ и ни один раунд не ждёт ответа.
     Если в ответе есть пункты, которые владелец решает сам, работа не стартует. Возвращает (номер пачки, номер раунда)."""
-    history = load_rounds(inputs)
-    asked = [item for item in history if item["request"].get("then_implement") is not None]
-    if not asked or any(item["response"] is None for item in history):
-        return None
-    batch = asked[-1]
-    # ручной «Запустить работу» после пачки уже сделал то, что просила галочка
-    if any(item["request"].get("kind") == IMPLEMENT and item["round"] > batch["round"] for item in history):
-        return None
-    if any(answer.get("status") in OWNER_STATUSES for answer in batch["response"].get("items") or []):
-        return None
-    head = (read_complete_json(Path(inputs) / "pack.json") or {}).get("head", "")
-    note = (batch["request"]["then_implement"] or {}).get("note", "")
-    return batch["round"], create_round(inputs, [], head, kind=IMPLEMENT, note=note, after=batch["round"])
+    with round_lock(inputs):
+        history = load_rounds(inputs)
+        asked = [item for item in history if item["request"].get("then_implement") is not None]
+        if not asked or any(item["response"] is None for item in history):
+            return None
+        batch = asked[-1]
+        # ручной «Запустить работу» после пачки уже сделал то, что просила галочка
+        if any(item["request"].get("kind") == IMPLEMENT and item["round"] > batch["round"] for item in history):
+            return None
+        if any(answer.get("status") in OWNER_STATUSES for answer in batch["response"].get("items") or []):
+            return None
+        head = (read_complete_json(Path(inputs) / "pack.json") or {}).get("head", "")
+        note = (batch["request"]["then_implement"] or {}).get("note", "")
+        return batch["round"], _create_round(inputs, [], head, kind=IMPLEMENT, note=note, after=batch["round"])
 
 
 def claim_round(inputs, number, by, now=None):
     now = time.time() if now is None else now
     path = rounds_dir(inputs) / f"{number}-claim.json"
     claim = {"by": by, "claimed_at": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"), "ts": now}
-    try:
-        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY), "w") as file:
-            file.write(json.dumps(claim, ensure_ascii=False))
-        return True
-    except FileExistsError:
+    with round_lock(inputs):
         current = read_complete_json(path)
         if current and now - current.get("ts", now) < CLAIM_TTL_SECONDS:
             return False
@@ -130,7 +143,9 @@ def claim_round(inputs, number, by, now=None):
 
 
 def release_round(inputs, number):
-    (rounds_dir(inputs) / f"{number}-claim.json").unlink(missing_ok=True)
+    with round_lock(inputs):
+        (rounds_dir(inputs) / f"{number}-claim.json").unlink(missing_ok=True)
+
 
 
 def take_round(inputs, by, skip=None):

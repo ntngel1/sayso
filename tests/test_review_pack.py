@@ -1,4 +1,5 @@
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 import io
 from http.server import ThreadingHTTPServer
@@ -360,6 +361,18 @@ class RoundsTests(unittest.TestCase):
         self.assertEqual((first, second), (1, 2))
         self.assertEqual(rounds.pending_round(self.inputs)["round"], 2)
 
+    def test_concurrent_questions_preserve_every_request(self):
+        start = threading.Barrier(8)
+
+        def question(index):
+            start.wait(timeout=10)
+            return rounds.create_round(self.inputs, [{"id": str(index)}], "abc", kind="question")
+
+        with ThreadPoolExecutor(8) as pool:
+            numbers = list(pool.map(question, range(8)))
+        self.assertEqual(sorted(numbers), list(range(1, 9)))
+        self.assertEqual({r["request"]["items"][0]["id"] for r in rounds.load_rounds(self.inputs)}, set(map(str, range(8))))
+
     def test_amendment_round_goes_out_while_batch_is_unanswered(self):
         rounds.create_round(self.inputs, [{"id": "c1"}], "abc")
 
@@ -512,6 +525,17 @@ class ClaimTests(unittest.TestCase):
 
         self.assertTrue(rounds.claim_round(self.inputs, 1, "feature/TASK-2", now=1000 + rounds.CLAIM_TTL_SECONDS))
         self.assertEqual(rounds.load_rounds(self.inputs)[0]["claim"]["by"], "feature/TASK-2")
+
+    def test_only_one_session_can_take_over_an_expired_claim(self):
+        rounds.claim_round(self.inputs, 1, "old", now=1000)
+        start = threading.Barrier(8)
+
+        def claim(index):
+            start.wait(timeout=10)
+            return rounds.claim_round(self.inputs, 1, str(index), now=1000 + rounds.CLAIM_TTL_SECONDS)
+
+        with ThreadPoolExecutor(8) as pool:
+            self.assertEqual(list(pool.map(claim, range(8))).count(True), 1)
 
     def test_released_round_can_be_taken_again(self):
         rounds.claim_round(self.inputs, 1, "feature/TASK-1", now=1000)

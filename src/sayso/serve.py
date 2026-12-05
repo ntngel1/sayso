@@ -22,7 +22,6 @@ DEFAULT_REGISTRY = Path(os.environ.get("REVIEW_PACK_HOME", Path.home() / ".revie
 PACKS_PAGE = Path(__file__).parent / "templates" / "packs_template.html"
 WATCH_SECONDS = 5
 RESPOND_FAILURE = "respond-failure.json"
-CHAIN_LOCK = threading.Lock()
 
 
 def load_registry(registry):
@@ -202,9 +201,7 @@ def only_confirmations(inputs, body):
 
 
 def chain_implement(name, inputs):
-    # Цепочку зовут и запрос пачки, и сторож из своего потока: без замка оба увидят свободный пакет и заведут по раунду
-    with CHAIN_LOCK:
-        chained = rounds.chain_implement(Path(inputs))
+    chained = rounds.chain_implement(Path(inputs))
     if not chained:
         return None
     print(f"{name}: раунд {chained[1]}, работа по подписанному после раунда {chained[0]}", flush=True)
