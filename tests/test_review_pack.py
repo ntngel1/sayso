@@ -543,6 +543,23 @@ class ClaimTests(unittest.TestCase):
 
         self.assertTrue(rounds.claim_round(self.inputs, 1, "feature/TASK-2", now=1001))
 
+    def test_old_owner_cannot_release_replacement_claim(self):
+        rounds.claim_round(self.inputs, 1, "same owner", now=1000)
+        previous = rounds.open_rounds(self.inputs)[0]["claim"]
+        rounds.release_round(self.inputs, 1)
+        rounds.claim_round(self.inputs, 1, "same owner", now=1000)
+        replacement = rounds.open_rounds(self.inputs)[0]["claim"]
+
+        self.assertFalse(rounds.release_round(self.inputs, 1, expected=previous))
+        self.assertEqual(rounds.open_rounds(self.inputs)[0]["claim"], replacement)
+        self.assertTrue(rounds.release_round(self.inputs, 1, expected=replacement))
+
+    def test_old_claim_without_expiry_can_still_be_taken_over(self):
+        rounds.write_json(rounds.rounds_dir(self.inputs) / "1-claim.json", {"by": "previous", "ts": 1000})
+
+        self.assertFalse(rounds.claim_round(self.inputs, 1, "new", now=1001))
+        self.assertTrue(rounds.claim_round(self.inputs, 1, "new", now=1000 + rounds.CLAIM_TTL_SECONDS))
+
 
 class RegistryTests(unittest.TestCase):
 

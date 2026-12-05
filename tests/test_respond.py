@@ -249,6 +249,39 @@ class RespondTest(unittest.TestCase):
 
         self.assertEqual([respond.round_timeout(self.inputs, number, self.options) for number in (question, work)], [60, 600])
 
+    def test_long_implement_remains_claimed_until_the_configured_timeout(self):
+        rounds.write_json(self.options.file, {"implement_timeout": 3 * 3600})
+        number = rounds.create_round(self.inputs, [], "abc", kind="implement")
+        with mock.patch.object(rounds.time, "time", return_value=1000):
+            job = self.step(FakeClaude(steps=5))
+        self.addCleanup(job["output"].close)
+        later = 1000 + rounds.CLAIM_TTL_SECONDS + 1
+
+        self.assertFalse(rounds.claim_round(self.inputs, number, "terminal", now=later))
+        self.assertEqual(serve.claimed_round(self.inputs, now=later), number)
+        self.assertTrue(rounds.claim_round(self.inputs, number, "terminal", now=job["claim"]["expires_at"]))
+
+    def test_late_responder_failure_keeps_the_new_claim(self):
+        number = self.ask()
+        job = self.step(FakeClaude(steps=5))
+        self.addCleanup(job["output"].close)
+        rounds.claim_round(self.inputs, number, "terminal", now=job["claim"]["expires_at"])
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            respond.fail(job, "поздний сбой")
+
+        self.assertEqual(rounds.open_rounds(self.inputs)[0]["claim"]["by"], "terminal")
+        self.assertFalse((self.inputs / serve.RESPOND_FAILURE).exists())
+
+    def test_startup_keeps_a_claim_from_a_live_responder(self):
+        self.ask()
+        job = self.step(FakeClaude(steps=5))
+        self.addCleanup(job["output"].close)
+
+        respond.release_own_claims({"pack": self.inputs})
+
+        self.assertEqual(rounds.open_rounds(self.inputs)[0]["claim"], job["claim"])
+
     def test_timeouts_saved_in_respond_json_apply_to_the_next_round(self):
         rounds.write_json(self.options.file, {"timeout": 120, "implement_timeout": 900})
 
@@ -751,11 +784,12 @@ class ServeRespondTest(unittest.TestCase):
         rounds.create_round(self.inputs, [{"id": "C-1"}], "abc")
         rounds.create_round(self.inputs, [{"id": "task:1"}], "abc", kind="question")
         rounds.claim_round(self.inputs, 1, "pid 42", now=1700000000)
-        rounds.claim_round(self.inputs, 2, respond.RESPONDER, now=1700000000)
+        rounds.claim_round(self.inputs, 2, respond.RESPONDER)
 
         claim = self.pack_state()["claim"]
 
-        self.assertEqual(claim, {"round": 2, "kind": "question", "since": "2023-11-14T22:13:20+00:00"})
+        taken = rounds.open_rounds(self.inputs)[1]["claim"]
+        self.assertEqual(claim, {"round": 2, "kind": "question", "since": taken["claimed_at"]})
 
     def test_pack_state_lists_denied_commands(self):
         respond.record_denials(self.inputs, 3, {"permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "curl -s a"}}]}, "")

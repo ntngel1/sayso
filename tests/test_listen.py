@@ -108,12 +108,13 @@ class ListenTest(unittest.TestCase):
 
     def test_responder_skips_pack_with_live_listener_and_takes_it_once_listener_is_dead(self):
         rounds.create_round(self.inputs, [{"id": "C-1"}], "abc", kind="question")
+        options = respond.argparse.Namespace(**respond.DEFAULTS)
         self.write_listening(os.getpid(), age=0)
-        skipped = respond.next_round(self.inputs)
+        skipped = respond.next_round(self.inputs, options)
         self.write_listening(dead_pid(), age=0)
 
         self.assertIsNone(skipped)
-        self.assertEqual(respond.next_round(self.inputs), 1)
+        self.assertEqual(respond.next_round(self.inputs, options)["round"], 1)
 
     def test_state_shows_listener_and_round_taken_by_session(self):
         rounds.create_round(self.inputs, [{"id": "C-1"}], "abc")

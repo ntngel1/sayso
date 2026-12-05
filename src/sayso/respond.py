@@ -31,6 +31,7 @@ RELOADED = ("allowed_tools", "timeout", "implement_timeout")
 DEFAULTS = {"backend": "claude", "permission_mode": "acceptEdits", "allowed_tools": "", "plugin_dir": "", "timeout": 3600, "implement_timeout": 10800}
 # claude -p иногда не выходит после последнего сообщения и держит очередь раундов до предела
 LINGER, SILENCE = 60, 1200
+CLAIM_SHUTDOWN_GRACE = 60
 
 
 def now_text():
@@ -307,19 +308,22 @@ def registry_packs(registry):
     return {name: Path(pack["inputs"]) for name, pack in serve.load_registry(registry).items()}
 
 
-def next_round(inputs):
+def next_round(inputs, options):
     """Первый раунд без ответа, без живого захвата и не тот, на котором ответчик упал; пакет с `respond: false`
     и пакет, который ждёт сессия агента (`sayso rounds pending --wait`), пропускаются."""
     if not inputs.is_dir() or not enabled(inputs) or rounds.listener(inputs):
         return None
-    taken = rounds.take_round(inputs, RESPONDER, skip=failed_round(inputs))
-    return taken["round"] if taken else None
+
+    def ttl(number):
+        return max(rounds.CLAIM_TTL_SECONDS, round_timeout(inputs, number, options) + CLAIM_SHUTDOWN_GRACE)
+
+    return rounds.take_round(inputs, RESPONDER, skip=failed_round(inputs), ttl=ttl, pid=os.getpid())
 
 
-def start(name, inputs, number, options, popen):
-    job = {"name": name, "inputs": inputs, "number": number, "process": None, "error": None}
+def start(name, inputs, taken, options, popen):
+    number = taken["round"]
+    job = {"name": name, "inputs": inputs, "number": number, "claim": taken["claim"], "process": None, "error": None}
     print(f"{name}: раунд {number}: отвечаю…", flush=True)
-    options = current_options(options)
     backend = getattr(options, "backend", "claude")
     session = read_settings(inputs).get("codex_session" if backend == "codex" else "session")
     job.update(backend=backend, fresh=not session, session=session or (str(uuid.uuid4()) if backend == "claude" else None),
@@ -345,8 +349,8 @@ def start(name, inputs, number, options, popen):
 def fail(job, error):
     inputs, number = job["inputs"], job["number"]
     job["error"] = error
-    rounds.release_round(inputs, number)
-    rounds.write_json(inputs / serve.RESPOND_FAILURE, {"round": number, "at": now_text(), "error": error})
+    if rounds.release_round(inputs, number, expected=job["claim"]):
+        rounds.write_json(inputs / serve.RESPOND_FAILURE, {"round": number, "at": now_text(), "error": error})
     write_log(inputs, number, f"ошибка — {error}")
     print(f"{job['name']}: раунд {number}: ошибка — {error}", flush=True)
 
@@ -415,12 +419,13 @@ def step(packs, options, state, popen=subprocess.Popen):
     if state.get("last") in names:
         after = names.index(state["last"]) + 1
         names = names[after:] + names[:after]
+    current = current_options(options)
     for name in names:
-        number = next_round(packs[name])
-        if number is None:
+        taken = next_round(packs[name], current)
+        if taken is None:
             continue
         state["last"] = name
-        job = start(name, packs[name], number, options, popen)
+        job = start(name, packs[name], taken, current, popen)
         state["job"] = job if job["process"] else None
         return job
     return None
@@ -447,16 +452,17 @@ def stop(state):
         kill_group(job["process"])
         job["output"].close()
         drop_progress(job["inputs"])
-        rounds.release_round(job["inputs"], job["number"])
-        write_log(job["inputs"], job["number"], "ответчик остановлен, захват снят")
+        released = rounds.release_round(job["inputs"], job["number"], expected=job["claim"])
+        write_log(job["inputs"], job["number"], "ответчик остановлен, захват снят" if released else "ответчик остановлен")
 
 
 def release_own_claims(packs):
-    """Ответчик на машине один, поэтому захваты `sayso respond`, оставшиеся от убитого процесса, снимаются при запуске."""
+    """При запуске снимаются захваты завершившихся ответчиков и старые захваты без PID."""
     for inputs in packs.values():
         for item in rounds.open_rounds(inputs):
-            if (item["claim"] or {}).get("by") == RESPONDER:
-                rounds.release_round(inputs, item["round"])
+            claim = item["claim"] or {}
+            if claim.get("by") == RESPONDER and (not claim.get("pid") or not rounds.pid_alive(claim["pid"])):
+                rounds.release_round(inputs, item["round"], expected=claim)
 
 
 def lock_path(registry):

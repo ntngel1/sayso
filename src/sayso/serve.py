@@ -91,7 +91,8 @@ def pack_summary(name, inputs, responding=False):
 
 def responder_claim(inputs):
     return next(({"round": item["round"], "kind": item["request"].get("kind") or "batch", "since": item["claim"].get("claimed_at")}
-                 for item in rounds.open_rounds(inputs) if (item["claim"] or {}).get("by") == respond.RESPONDER), None)
+                 for item in rounds.open_rounds(inputs) if rounds.claim_live(item["claim"])
+                 and item["claim"].get("by") == respond.RESPONDER), None)
 
 
 def session_claim(inputs, now=None):
@@ -99,8 +100,8 @@ def session_claim(inputs, now=None):
     now = time.time() if now is None else now
     return next(({"round": item["round"], "kind": item["request"].get("kind") or "batch", "since": item["claim"].get("claimed_at"),
                   "by": item["claim"].get("by")}
-                 for item in rounds.open_rounds(inputs) if item["claim"] and item["claim"].get("by") != respond.RESPONDER
-                 and now - item["claim"].get("ts", now) < rounds.CLAIM_TTL_SECONDS), None)
+                 for item in rounds.open_rounds(inputs) if rounds.claim_live(item["claim"], now)
+                 and item["claim"].get("by") != respond.RESPONDER), None)
 
 
 def busy_elsewhere(packs, own):
@@ -498,8 +499,7 @@ def failure_lines(output, limit=8):
 def claimed_round(inputs, now=None):
     """Раунд без ответа с живым захватом: ответчик коммитит промежуточную спеку, пересборка на ней падала бы зря."""
     now = time.time() if now is None else now
-    return next((item["round"] for item in rounds.open_rounds(inputs)
-                 if item["claim"] and now - item["claim"].get("ts", now) < rounds.CLAIM_TTL_SECONDS), None)
+    return next((item["round"] for item in rounds.open_rounds(inputs) if rounds.claim_live(item["claim"], now)), None)
 
 
 def watch_once(registry, seen, run=subprocess.run):

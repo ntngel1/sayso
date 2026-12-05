@@ -10,6 +10,7 @@ import signal
 import sys
 import threading
 import time
+import uuid
 
 STATUSES = {"fixed", "answered", "disagree", "needs-owner"}
 OWNER_STATUSES = {"disagree", "needs-owner"}
@@ -134,27 +135,53 @@ def chain_implement(inputs):
         return batch["round"], _create_round(inputs, [], head, kind=IMPLEMENT, note=note, after=batch["round"])
 
 
-def claim_round(inputs, number, by, now=None):
+def claim_live(claim, now=None):
+    if not claim:
+        return False
     now = time.time() if now is None else now
-    path = rounds_dir(inputs) / f"{number}-claim.json"
-    claim = {"by": by, "claimed_at": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"), "ts": now}
+    return now < claim.get("expires_at", claim.get("ts", now) + CLAIM_TTL_SECONDS)
+
+
+def _write_claim(inputs, number, by, now, ttl, pid=None):
+    claim = {"id": uuid.uuid4().hex, "by": by, "claimed_at": datetime.fromtimestamp(now, timezone.utc).isoformat(timespec="seconds"),
+             "ts": now, "expires_at": now + ttl, **({"pid": pid} if pid is not None else {})}
+    write_json(rounds_dir(inputs) / f"{number}-claim.json", claim)
+    return claim
+
+
+def claim_round(inputs, number, by, now=None):
     with round_lock(inputs):
+        now = time.time() if now is None else now
+        path = rounds_dir(inputs) / f"{number}-claim.json"
         current = read_complete_json(path)
-        if current and now - current.get("ts", now) < CLAIM_TTL_SECONDS:
+        if claim_live(current, now):
             return False
-        write_json(path, claim)
+        _write_claim(inputs, number, by, now, CLAIM_TTL_SECONDS)
         return True
 
 
-def release_round(inputs, number):
+def release_round(inputs, number, expected=None):
     with round_lock(inputs):
-        (rounds_dir(inputs) / f"{number}-claim.json").unlink(missing_ok=True)
+        path = rounds_dir(inputs) / f"{number}-claim.json"
+        if expected is not None and read_complete_json(path) != expected:
+            return False
+        path.unlink(missing_ok=True)
+        return True
 
 
-
-def take_round(inputs, by, skip=None):
+def take_round(inputs, by, skip=None, ttl=None, pid=None):
     """Первый открытый раунд без живого захвата, кроме `skip`: так раунды берут и ответчик, и сессия в `pending`."""
-    return next((item for item in open_rounds(inputs) if item["round"] != skip and claim_round(inputs, item["round"], by)), None)
+    if not rounds_dir(inputs).is_dir():
+        return None
+    with round_lock(inputs):
+        now = time.time()
+        for item in open_rounds(inputs):
+            number = item["round"]
+            if number == skip or claim_live(item["claim"], now):
+                continue
+            claim = _write_claim(inputs, number, by, now, ttl(number) if ttl else CLAIM_TTL_SECONDS, pid)
+            return {**item, "claim": claim}
+    return None
 
 
 def pid_alive(pid):

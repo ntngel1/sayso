@@ -67,8 +67,7 @@ def last_answer(pack):
 
 def unclaimed(pack, now=None):
     now = time.time() if now is None else now
-    return [item["round"] for item in rounds.open_rounds(pack)
-            if not item["claim"] or now - item["claim"].get("ts", now) >= rounds.CLAIM_TTL_SECONDS]
+    return [item["round"] for item in rounds.open_rounds(pack) if not rounds.claim_live(item["claim"], now)]
 
 
 def responder_on(pack):
