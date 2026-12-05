@@ -109,11 +109,15 @@ def pack_facts(pack, saved, abandoned=False):
         facts["mutations"] = saved["mutations"]
     facts["validation"] = {}
     for name in ("draft-check.json", "page-check.json"):
-        record = rounds.read_complete_json(pack / name)
-        if record:
-            warnings = record.get("warnings", [])
-            facts["validation"][name] = {"head": record.get("head"), "errors": len(record.get("errors", [])),
-                                         "warnings": warnings if isinstance(warnings, int) else len(warnings), "path": str(pack / name)}
+        path = pack / name
+        if not path.exists():
+            continue
+        record = rounds.read_complete_json(path)
+        if not isinstance(record, dict) or not isinstance(record.get("errors"), list) or not isinstance(record.get("warnings"), (int, list)):
+            raise ValueError(f"{path}: повреждён результат проверки, пересобери пакет")
+        warnings = record["warnings"]
+        facts["validation"][name] = {"head": record.get("head"), "errors": len(record["errors"]),
+                                     "warnings": warnings if isinstance(warnings, int) else len(warnings), "path": str(path)}
     coverage_path = pack / test_coverage.REPORT
     changed = facts["changed_inputs"]
     coverage = rounds.read_complete_json(coverage_path) if test_coverage.REPORT not in changed.get("outputs", []) else None

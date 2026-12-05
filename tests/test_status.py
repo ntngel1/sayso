@@ -88,6 +88,17 @@ class StatusTests(unittest.TestCase):
         self.assertEqual((facts["task"], facts["phase"]), ("KO-1", "intake"))
         self.assertEqual(facts["counts"]["scenarios"], {"total": 2, "signed": 0, "unsigned": 1, "guard": 1})
 
+    def test_status_names_page_warnings_and_reports_damaged_diagnostics(self):
+        pack = self.make_pack()
+        path = pack / "page-check.json"
+        rounds.write_json(path, {"head": "abc", "errors": [], "warnings": [{"where": "claims", "message": "check"}]})
+        facts = self.status("--pack", str(pack))
+        self.assertEqual(facts["pack"]["validation"][path.name], {"head": "abc", "errors": 0, "warnings": 1, "path": str(path)})
+        rounds.write_json(path, ["broken"])
+        with contextlib.redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(status.main(["--pack", str(pack), "--check-fresh"]), 2)
+        self.assertIn(str(path), output.getvalue())
+
     def test_check_fresh_rejects_changed_evidence_without_head_change(self):
         pack = self.make_pack()
         (self.root / "journal.yaml").write_text("[]\n")
