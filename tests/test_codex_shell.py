@@ -116,6 +116,36 @@ class CodexShellTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.run_guard(command), {})
 
+    def test_shell_rg_accepts_parentheses_in_a_literal_pattern(self):
+        command = r"rg -n 'write_json\(|def .*verdict|verdicts.json' src/sayso/chat.py"
+
+        self.assertEqual(self.run_guard(command), {})
+
+    def test_shell_rg_still_checks_output_redirection(self):
+        command = r"rg -n 'write_json\(|verdicts.json' src/sayso/chat.py > verdicts.json"
+
+        self.assertIn("verdicts.json", self.run_guard(command)["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_shell_reader_still_checks_command_substitution(self):
+        command = '''rg -n "$(printf '%s' verdicts.json)" src/sayso/chat.py'''
+
+        self.assertIn("verdicts.json", self.run_guard(command)["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_shell_git_diff_with_explicit_directory_can_read_signatures(self):
+        folder = self.root / "nested"
+        folder.mkdir()
+
+        self.assertEqual(self.run_guard("git -C nested -C .. diff -- verdicts.json ordinary.txt"), {})
+
+    def test_shell_git_reset_with_explicit_directory_checks_repository_root(self):
+        folder = self.root / "nested"
+        folder.mkdir()
+        (self.root / "approvals.yaml").write_text("[]")
+
+        result = self.run_guard("git -C nested reset --hard HEAD")
+
+        self.assertIn("approvals.yaml", result["hookSpecificOutput"]["permissionDecisionReason"])
+
     def test_shell_approve_remains_allowed(self):
         self.assertEqual(self.run_guard("sayso approve --pack local/pack --draft spec/change --by owner --out approvals.yaml"), {})
 
@@ -210,6 +240,7 @@ PY"""
 
     def test_shell_allows_commit_and_push_with_log_redirection(self):
         for command in ("git add spec/change.yaml\ngit commit -m 'Align coverage baseline' > commit.log 2>&1",
+                        "git commit -m 'Document how verdicts.json is read (local console)' > commit.log 2>&1",
                         "git commit --amend --no-edit > commit.log 2>&1",
                         "git push --force-with-lease origin feature > push.log 2>&1"):
             with self.subTest(command=command):

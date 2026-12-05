@@ -62,7 +62,18 @@ def readonly(words):
     return False
 
 
-def command_reason(words, cwd):
+def git_location(words, cwd):
+    index = 1
+    while words[index:index + 1] == ["-C"] and index + 1 < len(words):
+        directory = words[index + 1]
+        if directory:
+            cwd = str((Path(cwd) / os.path.expanduser(directory)).resolve())
+        index += 2
+    return [words[0], *words[index:]], cwd
+
+
+def command_reason(segment, cwd):
+    words = [word for word, _ in segment]
     if not words:
         return ""
     command = Path(words[0]).name
@@ -70,16 +81,21 @@ def command_reason(words, cwd):
         return "Оценки из чата записывает только хук по настоящему ответу владельца; не вызывай его через shell"
     if command == "sayso" and len(words) > 1 and words[1] in ("approve", "pin-approve"):
         return ""
-    if any(guard_approvals.AMENDMENT_MARK in word for word in words) and not readonly(words) and not guard_approvals.owner_amended(cwd):
+    checked = list(words)
+    if command == "git":
+        words, cwd = git_location(words, cwd)
+    can_read = readonly(words)
+    if any(guard_approvals.AMENDMENT_MARK in word for word in checked) and not can_read and not guard_approvals.owner_amended(cwd):
         return guard_approvals.AMENDMENT_REASON
     git_write = command == "git" and len(words) > 1 and words[1] in GIT_WRITERS
     directory_changes = command in ("rm", "rmdir", "mv", "cp", "rsync", "install") or git_write
-    checked = list(words)
     if git_write:
         root = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True, timeout=2)
         checked.append(root.stdout.strip() if root.returncode == 0 else cwd)
     names = [name for word in checked for name in [protected(word, cwd, directory_changes)] if name]
-    if names and (not readonly(words) or any(any(mark in word for mark in ("$(", "`", "(", ")")) for word in words)):
+    shell_syntax = any("$(" in word or "`" in word or (operator and ("(" in word or ")" in word))
+                       for word, operator in segment)
+    if names and (not can_read or shell_syntax):
         name = names[0]
         return guard_approvals.REASON.format(name=name, writer=guard_approvals.PROTECTED[name])
     return ""
@@ -166,7 +182,7 @@ def shell_reason(shell_tokens, cwds):
                     target = words[index + 1] if index + 1 < len(words) else ""
                     if name := protected(target, cwd):
                         return guard_approvals.REASON.format(name=name, writer=guard_approvals.PROTECTED[name])
-            if found := command_reason(words, cwd):
+            if found := command_reason(segment, cwd):
                 return found
     return ""
 
