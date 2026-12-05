@@ -72,6 +72,36 @@ def git_location(words, cwd):
     return [words[0], *words[index:]], cwd
 
 
+def git_restore_scope(args, cwd):
+    paths = args[1:] if args[:1] == ["--"] else args
+    if not paths or any(not re.fullmatch(r"[\w.][\w. /-]*", path) or path.endswith("/")
+                        or ".." in Path(path).parts or os.path.normpath(path) == "." for path in paths):
+        return [], False
+    result = subprocess.run(["git", "ls-files", "--stage", "-z", "--", *paths], cwd=cwd, capture_output=True, text=True, timeout=2)
+    if result.returncode:
+        return [], False
+    records = [row.split("\t", 1) for row in result.stdout.split("\0") if row]
+    indexed = [path for _, path in records]
+    if (set(indexed) != {os.path.normpath(path) for path in paths}
+            or any(not header.startswith(("100644 ", "100755 ")) or not header.endswith(" 0") for header, _ in records)):
+        return indexed, False
+    return indexed, not git_restore_helpers(indexed, cwd)
+
+
+def git_restore_helpers(paths, cwd):
+    hook = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-path", "hooks/post-checkout"],
+                          cwd=cwd, capture_output=True, text=True, timeout=2)
+    hook_path = hook.stdout.strip()
+    if hook.returncode or not Path(hook_path).is_absolute() or "\n" in hook_path or os.access(hook_path, os.X_OK):
+        return True
+    for flags in ([], ["--cached"]):
+        result = subprocess.run(["git", "check-attr", *flags, "-z", "--all", "--", *paths],
+                                cwd=cwd, capture_output=True, text=True, timeout=2)
+        if result.returncode or "filter" in result.stdout.split("\0")[1::3]:
+            return True
+    return False
+
+
 def command_reason(segment, cwd):
     words = [word for word, _ in segment]
     if not words:
@@ -87,17 +117,22 @@ def command_reason(segment, cwd):
     can_read = readonly(words)
     if any(guard_approvals.AMENDMENT_MARK in word for word in checked) and not can_read and not guard_approvals.owner_amended(cwd):
         return guard_approvals.AMENDMENT_REASON
+    shell_syntax = any("$(" in word or "`" in word or (operator and ("(" in word or ")" in word))
+                       for word, operator in segment)
     git_write = command == "git" and len(words) > 1 and words[1] in GIT_WRITERS
     directory_changes = command in ("rm", "rmdir", "mv", "cp", "rsync", "install") or git_write
     if git_write:
-        root = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True, timeout=2)
-        checked.append(root.stdout.strip() if root.returncode == 0 else cwd)
+        indexed, exact = git_restore_scope(words[2:], cwd) if words[:2] == ["git", "restore"] and not shell_syntax else ([], False)
+        if exact:
+            checked = indexed
+        else:
+            root = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True, timeout=2)
+            checked = [*checked, *indexed, root.stdout.strip() if root.returncode == 0 else cwd]
     names = [name for word in checked for name in [protected(word, cwd, directory_changes)] if name]
-    shell_syntax = any("$(" in word or "`" in word or (operator and ("(" in word or ")" in word))
-                       for word, operator in segment)
     if names and (not can_read or shell_syntax):
         name = names[0]
-        return guard_approvals.REASON.format(name=name, writer=guard_approvals.PROTECTED[name])
+        reason = guard_approvals.REASON.format(name=name, writer=guard_approvals.PROTECTED[name])
+        return f"Операция `git {words[1]}` может изменить файлы рабочей копии. {reason}" if git_write else reason
     return ""
 
 

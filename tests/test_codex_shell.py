@@ -146,6 +146,69 @@ class CodexShellTests(unittest.TestCase):
 
         self.assertIn("approvals.yaml", result["hookSpecificOutput"]["permissionDecisionReason"])
 
+    def test_shell_git_restore_can_update_one_indexed_file_next_to_signatures(self):
+        spec = self.root / "spec"
+        spec.mkdir()
+        (spec / "files.yaml").write_text("files: []\n")
+        (spec / "approvals.yaml").write_text("[]\n")
+        subprocess.run(["git", "add", "--", "spec"], cwd=self.root, check=True)
+        (spec / "files.yaml").write_text("files: [changed]\n")
+
+        self.assertEqual(self.run_guard("git restore spec/files.yaml"), {})
+        self.assertEqual(self.run_guard("git -C spec restore -- files.yaml"), {})
+        subprocess.run(["git", "restore", "--", "spec/files.yaml"], cwd=self.root, check=True)
+        self.assertEqual((spec / "files.yaml").read_text(), "files: []\n")
+        self.assertEqual((spec / "approvals.yaml").read_text(), "[]\n")
+
+    def test_shell_git_restore_refuses_explicit_or_wide_selection_of_signatures(self):
+        spec = self.root / "spec"
+        spec.mkdir()
+        (spec / "approvals.yaml").write_text("[]\n")
+        subprocess.run(["git", "add", "--", "spec"], cwd=self.root, check=True)
+        (spec / "approvals.yaml").unlink()
+
+        for command in ("git restore -- spec/approvals.yaml", "git restore spec"):
+            with self.subTest(command=command):
+                reason = self.run_guard(command)["hookSpecificOutput"]["permissionDecisionReason"]
+                self.assertIn("`git restore`", reason)
+                self.assertIn("approvals.yaml", reason)
+
+    def test_shell_git_restore_with_checkout_hook_keeps_repository_scope(self):
+        (self.root / "files.yaml").write_text("files: []\n")
+        (self.root / "approvals.yaml").write_text("[]\n")
+        subprocess.run(["git", "add", "--", "files.yaml"], cwd=self.root, check=True)
+        hooks = self.root / "hooks"
+        hooks.mkdir()
+        subprocess.run(["git", "config", "core.hooksPath", str(hooks)], cwd=self.root, check=True)
+        checkout = hooks / "post-checkout"
+        checkout.write_text("#!/bin/sh\nexit 0\n")
+        checkout.chmod(0o755)
+
+        result = self.run_guard("git restore files.yaml")
+
+        self.assertIn("approvals.yaml", result["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_shell_git_restore_with_configured_filter_keeps_repository_scope(self):
+        (self.root / "files.yaml").write_text("files: []\n")
+        (self.root / "approvals.yaml").write_text("[]\n")
+        (self.root / ".gitattributes").write_text("files.yaml filter=formatter\n")
+        subprocess.run(["git", "add", "--", "files.yaml", ".gitattributes"], cwd=self.root, check=True)
+
+        result = self.run_guard("git restore files.yaml")
+
+        self.assertIn("approvals.yaml", result["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_shell_denial_names_switch_after_allowed_restore(self):
+        (self.root / "files.yaml").write_text("files: []\n")
+        (self.root / "approvals.yaml").write_text("[]\n")
+        subprocess.run(["git", "add", "--", "files.yaml"], cwd=self.root, check=True)
+
+        command = "git restore files.yaml && git switch --detach 855dda33a && sayso task-pack --help"
+        reason = self.run_guard(command)["hookSpecificOutput"]["permissionDecisionReason"]
+
+        self.assertIn("`git switch`", reason)
+        self.assertIn("approvals.yaml", reason)
+
     def test_shell_approve_remains_allowed(self):
         self.assertEqual(self.run_guard("sayso approve --pack local/pack --draft spec/change --by owner --out approvals.yaml"), {})
 
