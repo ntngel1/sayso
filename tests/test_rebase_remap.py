@@ -65,6 +65,15 @@ class RebaseRemapTests(unittest.TestCase):
 
         self.assertEqual(self.read()[0]["commits"], [self.second[:9]])
 
+    def test_numeric_commit_prefix_stays_text_without_changing_notes(self):
+        source = '- commits: [&commit abcd123, *commit, "abcd123"] # abcd123\n  note: abcd123\n'
+
+        changed, lost = rebase_remap.remap(source, {"abcd123"}, {"abcd1234": "01234567"})
+
+        self.assertEqual(changed, '- commits: [&commit \'0123456\', *commit, "0123456"] # abcd123\n  note: abcd123\n')
+        self.assertEqual(yaml.safe_load(changed)[0]["commits"], ["0123456"] * 3)
+        self.assertEqual(lost, [])
+
     def test_rerun_changes_nothing(self):
         self.write({"scenario": "S-1-1", "commits": [self.first[:9]]})
         self.git("rebase", "-q", "master")
