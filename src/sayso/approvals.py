@@ -158,17 +158,24 @@ def followup(verdict):
     return {"followup_of": last["round"]} if last.get("round") and not last.get("stale") else {}
 
 
-def send_questions(inputs, verdicts, head, submission=None):
+def send_questions(inputs, verdicts, head, submissions=None):
     """Вердикт «Вопрос» с флагом `ask_now` и непустым текстом уходит агенту сразу отдельным раундом; флаг заменяется на `sent`.
     Снятие пункта рамок `scope:<index>` — так же, раундом `amendment`. Возвращает {id: номер раунда} — страница узнаёт
     из ответа сервера, что вопрос ушёл."""
     packed, sent = packed_items(inputs), {}
     title = (rounds.read_complete_json(Path(inputs) / "pack.json") or {}).get("title", "")
     products = {item["id"]: item for item in (rounds.read_complete_json(Path(inputs) / PRODUCT_PACK) or {}).get("items", [])}
+    prior = {r["request"]["submission"]: r["round"] for r in rounds.load_rounds(inputs)
+             if r["request"].get("submission")} if submissions else {}
     for item_id, verdict in verdicts.items():
         if not isinstance(verdict, dict) or not verdict.pop("ask_now", False):
             continue
-        key = f"{submission}:{item_id}" if submission else None
+        key = (submissions or {}).get(item_id)
+        if key and key in prior:
+            verdict["sent"] = sent[item_id] = prior[key]
+            if item_id.startswith(PRODUCT_PREFIX):
+                verdict["sent_note"] = (verdict.get("note") or "").strip()
+            continue
         if item_id.startswith(SCOPE_PREFIX):
             item = amendment_item(item_id, verdict, inputs)
             if item:

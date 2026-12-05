@@ -499,7 +499,7 @@ function adoptChat(remote, adopted = () => {}) {
 let savedLocal = null;
 const savedRemote = {};
 let saving = Promise.resolve(true);
-let pendingSubmission = null;
+const pendingQuestions = new Map();
 const snapshotValue = value => JSON.parse(JSON.stringify(value));
 const rememberChat = (id, value) => {
   savedRemote[id] = snapshotValue(value);
@@ -539,12 +539,17 @@ async function persistVerdicts(reconciled = false) {
   for (const id of new Set([...Object.keys(savedLocal), ...Object.keys(local)])) {
     if (JSON.stringify(local[id]) !== JSON.stringify(savedLocal[id])) {
       changes[id] = { before: savedRemote[id] ?? null, after: local[id] ?? null };
+      if (local[id]?.ask_now) {
+        const signature = JSON.stringify(changes[id]);
+        if (pendingQuestions.get(id)?.signature !== signature) {
+          pendingQuestions.set(id, { signature, id: [...crypto.getRandomValues(new Uint32Array(4))].join('-') });
+        }
+        changes[id].submission = pendingQuestions.get(id).id;
+      }
     }
   }
   if (!Object.keys(changes).length) return true;
-  const signature = JSON.stringify(changes);
-  if (pendingSubmission?.signature !== signature) pendingSubmission = { signature, id: [...crypto.getRandomValues(new Uint32Array(4))].join('-') };
-  const response = await api('PATCH', 'api/verdicts', changes, { 'X-Sayso-Submission': pendingSubmission.id });
+  const response = await api('PATCH', 'api/verdicts', changes);
   const data = await response.json().catch(() => ({}));
   if (!reconciled && response.status === 409 && data.current) {
     reconcileRatings(data.current, changes);
@@ -553,6 +558,7 @@ async function persistVerdicts(reconciled = false) {
   }
   if (!response.ok || !data.saved) throw new Error(data.error || `сервер не сохранил оценки (HTTP ${response.status})`);
   for (const [id, value] of Object.entries(data.saved)) {
+    pendingQuestions.delete(id);
     savedRemote[id] = value;
     if (local[id] === undefined) delete savedLocal[id]; else savedLocal[id] = local[id];
   }

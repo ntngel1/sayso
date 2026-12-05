@@ -354,8 +354,9 @@ def make_handler(registry, port, extra_hosts=()):
                         raise ValueError("ожидается объект оценок")
                     if partial:
                         changes = verdicts
-                        if any(not isinstance(edit, dict) or set(edit) != {"before", "after"}
-                               or any(value is not None and not isinstance(value, dict) for value in edit.values())
+                        if any(not isinstance(edit, dict) or set(edit) not in ({"before", "after"}, {"before", "after", "submission"})
+                               or ("submission" in edit and not isinstance(edit["submission"], str))
+                               or any(edit[k] is not None and not isinstance(edit[k], dict) for k in ("before", "after"))
                                for edit in changes.values()):
                             self.send_json(400, {"error": "ожидаются изменения оценок с before и after"})
                             return
@@ -372,7 +373,8 @@ def make_handler(registry, port, extra_hosts=()):
                                 verdicts[key] = edit["after"]
                     head = (rounds.read_complete_json(inputs / "pack.json") or {}).get("head", "")
                     stamped = approvals.stamp(previous, verdicts, approvals.packed_items(inputs), head)
-                    questions = approvals.send_questions(inputs, stamped, head, self.headers.get("X-Sayso-Submission"))
+                    submissions = {key: f"{edit['submission']}:{key}" for key, edit in changes.items() if edit.get("submission")} if partial else {}
+                    questions = approvals.send_questions(inputs, stamped, head, submissions)
                     rounds.write_json(path, stamped)
             except (OSError, ValueError) as error:
                 self.send_json(500, {"error": f"не удалось сохранить оценки: {error}"})

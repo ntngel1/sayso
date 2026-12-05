@@ -703,12 +703,12 @@ class ServeTests(unittest.TestCase):
             if path.name == "verdicts.json":
                 raise OSError("disk full")
             write(path, value)
-        change = {"task:1": {"before": None, "after": {"v": "ask", "note": "почему?", "ask_now": True}}}
+        change = {"task:1": {"before": None, "after": {"v": "ask", "note": "почему?", "ask_now": True}, "submission": "retry-1"}}
         url = "/p/pr1/api/verdicts"
-        headers = {"X-Sayso-Submission": "retry-1"}
         with patch.object(rounds, "write_json", side_effect=fail_ratings):
-            self.assertEqual(self.call("PATCH", url, change, headers)[0], 500)
-        status, body, _ = self.call("PATCH", url, change, headers)
+            self.assertEqual(self.call("PATCH", url, change)[0], 500)
+        change["other"] = {"before": None, "after": {"v": "ok"}}
+        status, body, _ = self.call("PATCH", url, change)
         self.assertEqual((status, json.loads(body)["questions"]), (200, {"task:1": 1}))
         self.assertEqual(len(rounds.load_rounds(self.inputs)), 1)
 
