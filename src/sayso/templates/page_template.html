@@ -490,21 +490,53 @@ const formulation = {};
 const chatSeen = new Set();
 const server = { rounds: [], saveTimer: null, pack: null, others: 0, build: null, respond: null, buildKey: null, respondKey: null, allowed: null };
 const api = (method, path, body) => fetch(path, { method, headers: { 'X-Review-Pack': '1', 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-/* хук чата пишет оценки мимо страницы, а страница шлёт весь словарь: перед записью подхватываем их с сервера */
-function adoptChat(remote) {
+function adoptChat(remote, adopted = () => {}) {
   const ids = chatAdopted({ ...formulation, ...verdicts }, remote, chatSeen);
-  ids.forEach(id => { if (formulationSign(sourceOf(entryById[id] || {}), remote[id])) formulation[id] = remote[id]; else verdicts[id] = remote[id]; });
+  ids.forEach(id => { if (formulationSign(sourceOf(entryById[id] || {}), remote[id])) formulation[id] = remote[id]; else verdicts[id] = remote[id]; adopted(id, remote[id]); });
   Object.entries(remote || {}).forEach(([id, v]) => { if (v?.chat) chatSeen.add(`${id}@${v.at}`); });
   return ids.length;
 }
-const pushVerdicts = () => api('GET', 'api/state').then(response => response.json()).then(state => { if (adoptChat(state?.verdicts)) refreshQueue(); }, () => null)
-  .then(() => api('PUT', 'api/verdicts', { ...formulation, ...verdicts })).then(response => response.json()).then(async data => {
-  const sent = Object.entries(data?.questions || {});
-  if (!sent.length) return;
-  sent.forEach(([id, round]) => { if (!verdicts[id]) return; delete verdicts[id].ask_now; if (id.startsWith('product:')) markProductSent(id, round); else verdicts[id].sent = round; });
-  await syncRounds();
-  refreshQueue();
-}).catch(err => reportBug(err, 'сохранение оценок'));
+let savedLocal = null;
+const savedRemote = {};
+let saving = Promise.resolve(true);
+const snapshotValue = value => JSON.parse(JSON.stringify(value));
+const rememberChat = (id, value) => {
+  savedRemote[id] = snapshotValue(value);
+  savedLocal[id] = snapshotValue(value);
+};
+async function persistVerdicts() {
+  if (!savedLocal) throw new Error('оценки с сервера ещё не загружены');
+  const local = snapshotValue({ ...formulation, ...verdicts });
+  const changes = {};
+  for (const id of new Set([...Object.keys(savedLocal), ...Object.keys(local)])) {
+    if (JSON.stringify(local[id]) !== JSON.stringify(savedLocal[id])) {
+      changes[id] = { before: savedRemote[id] ?? null, after: local[id] ?? null };
+    }
+  }
+  if (!Object.keys(changes).length) return true;
+  const response = await api('PATCH', 'api/verdicts', changes);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.saved) throw new Error(data.error || `сервер не сохранил оценки (HTTP ${response.status})`);
+  for (const [id, value] of Object.entries(data.saved)) {
+    savedRemote[id] = value;
+    if (local[id] === undefined) delete savedLocal[id]; else savedLocal[id] = local[id];
+  }
+  for (const [id, round] of Object.entries(data.questions || {})) {
+    if (!verdicts[id] || JSON.stringify(verdicts[id]) !== JSON.stringify(local[id])) continue;
+    delete verdicts[id].ask_now;
+    if (id.startsWith('product:')) markProductSent(id, round); else verdicts[id].sent = round;
+    savedLocal[id] = snapshotValue(verdicts[id]);
+  }
+  if (Object.keys(data.questions || {}).length) { await syncRounds(); refreshQueue(); }
+  return true;
+}
+const pushVerdicts = () => {
+  saving = saving.then(persistVerdicts).catch(error => {
+    reportBroken(error, 'оценки не сохранены');
+    return false;
+  });
+  return saving;
+};
 const saveVerdicts = () => { clearTimeout(server.saveTimer); server.saveTimer = setTimeout(pushVerdicts, 300); };
 
 const TASK_GROUPS = [
@@ -1184,7 +1216,7 @@ function sendScope(index) {
   delete scopeDrafts[index];
   clearTimeout(server.saveTimer);
   refreshQueue();
-  pushVerdicts().then(() => { if (verdicts[key]) delete verdicts[key].ask_now; refreshQueue(); });
+  pushVerdicts().then(saved => { if (saved && verdicts[key]) delete verdicts[key].ask_now; refreshQueue(); });
   return true;
 }
 function setPhase(phase) {
@@ -1294,6 +1326,8 @@ function dispatchListenerHtml() {
 }
 
 async function sendBatch() {
+  clearTimeout(server.saveTimer);
+  if (!await pushVerdicts()) return;
   const items = draftItems();
   const confirmed = confirmedItems();
   if ((!items.length && !confirmed.length) || roundInProgress()) return;
@@ -1391,7 +1425,7 @@ async function syncBuild() {
     const state = await (await api('GET', 'api/state')).json();
     server.build = state.build || null;
     server.respond = state.respond || null;
-    const adopted = adoptChat(state.verdicts);
+    const adopted = adoptChat(state.verdicts, rememberChat);
     const build = buildKey(), respond = respondKey();
     const changed = build !== server.buildKey || adopted ? 'build' : respond !== server.respondKey ? 'respond' : null;
     Object.assign(server, { buildKey: build, respondKey: respond });
@@ -1422,10 +1456,17 @@ async function connect() {
   let state = null;
   try {
     const response = await api('GET', 'api/state');
-    state = response.ok ? await response.json() : null;
+    if (!response.ok) {
+      const details = await response.json().catch(() => ({}));
+      reportBroken(new Error(details.error || `HTTP ${response.status}`), 'загрузка оценок');
+      return;
+    }
+    state = await response.json();
   } catch (err) { if (reportBug(err, 'подключение к серверу')) return; }
   if (!state?.reviewPack) { showNoServer(); return; }
   Object.entries(state.verdicts || {}).forEach(([id, v]) => { if (formulationSign(sourceOf(entryById[id] || {}), v)) formulation[id] = v; else verdicts[id] = v; });
+  savedLocal = snapshotValue(state.verdicts || {});
+  Object.assign(savedRemote, snapshotValue(savedLocal));
   adoptChat(state.verdicts);
   server.rounds = state.rounds || [];
   if (demoteStale()) saveVerdicts();
@@ -2416,7 +2457,7 @@ function restoreView(state) {
 }
 async function flush() {
   clearTimeout(server.saveTimer);
-  await pushVerdicts();
+  return pushVerdicts();
 }
 
 connect();
@@ -2439,7 +2480,7 @@ async function refreshData() {
   try {
     const data = await loadData();
     if (!data || data.built_at === boot.builtAt) return;
-    await boot.running.flush();
+    if (!await boot.running.flush()) { boot.tag = null; return; }
     const state = boot.running.snapshot();
     boot.running.stop();
     boot.builtAt = data.built_at;

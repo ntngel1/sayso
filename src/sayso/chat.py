@@ -150,6 +150,11 @@ def judged(asked, reply, found, current):
 def answer(pack, event):
     """Ответы владельца из AskUserQuestion в verdicts.json пакета. Вопросы без id пункта пакета — чужие, их нет в итоге."""
     pack = Path(pack)
+    with rounds.round_lock(pack, ".ratings.lock"):
+        return _answer(pack, event)
+
+
+def _answer(pack, event):
     found = plan(pack)
     current = {item["id"]: item for item in found["questions"]}
     response = event.get("tool_response")
@@ -180,7 +185,7 @@ def answer(pack, event):
 
 def write(pack, new, found):
     path = pack / "verdicts.json"
-    previous = rounds.read_complete_json(path) or {}
+    previous = json.loads(path.read_text()) if path.exists() else {}
     kept = lambda item_id: {"history": previous[item_id]["history"]} if (previous.get(item_id) or {}).get("history") else {}
     verdicts = {**previous, **{item_id: {**verdict, **kept(item_id), "chat": True} for item_id, verdict in new.items()}}
     rounds.write_json(path, approvals.stamp(previous, verdicts, found["items"], found["head"]))

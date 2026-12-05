@@ -310,7 +310,14 @@ def make_handler(registry, port, extra_hosts=()):
             elif rest == "/data.json":
                 self.send_data(inputs / "data.json")
             elif rest == "/api/state":
-                verdicts = rounds.read_complete_json(inputs / "verdicts.json") or {}
+                path = inputs / "verdicts.json"
+                try:
+                    verdicts = json.loads(path.read_text()) if path.exists() else {}
+                    if not isinstance(verdicts, dict):
+                        raise ValueError("ожидается объект")
+                except (OSError, ValueError) as error:
+                    self.send_json(500, {"error": f"не удалось прочитать оценки: {error}"})
+                    return
                 responding = bool(respond.lock_holder(registry))
                 self.send_json(200, {"reviewPack": True, "pack": name, "verdicts": verdicts, "rounds": rounds.load_rounds(inputs),
                                      "build": build_status(inputs), "respond": responder_summary(inputs, responding, load_registry(registry))})
@@ -318,6 +325,12 @@ def make_handler(registry, port, extra_hosts=()):
                 self.send_json(404, {"error": "не найдено"})
 
         def do_PUT(self):
+            self.save_ratings(partial=False)
+
+        def do_PATCH(self):
+            self.save_ratings(partial=True)
+
+        def save_ratings(self, partial):
             if not self.trusted():
                 return
             name, inputs, rest = self.route()
@@ -332,14 +345,39 @@ def make_handler(registry, port, extra_hosts=()):
             if not isinstance(verdicts, dict):
                 self.send_json(400, {"error": "ожидается объект"})
                 return
-            previous = rounds.read_complete_json(inputs / "verdicts.json") or {}
-            head = (rounds.read_complete_json(inputs / "pack.json") or {}).get("head", "")
-            stamped = approvals.stamp(previous, verdicts, approvals.packed_items(inputs), head)
-            questions = approvals.send_questions(inputs, stamped, head)
-            rounds.write_json(inputs / "verdicts.json", stamped)
+            path = inputs / "verdicts.json"
+            try:
+                with rounds.round_lock(inputs, ".ratings.lock"):
+                    previous = json.loads(path.read_text()) if path.exists() else {}
+                    if not isinstance(previous, dict):
+                        raise ValueError("ожидается объект оценок")
+                    if partial:
+                        changes = verdicts
+                        if any(not isinstance(edit, dict) or set(edit) != {"before", "after"}
+                               or any(value is not None and not isinstance(value, dict) for value in edit.values())
+                               for edit in changes.values()):
+                            self.send_json(400, {"error": "ожидаются изменения оценок с before и after"})
+                            return
+                        conflicts = [key for key, edit in changes.items() if previous.get(key) != edit["before"]]
+                        if conflicts:
+                            self.send_json(409, {"error": "оценки уже изменились: " + ", ".join(conflicts)})
+                            return
+                        verdicts = dict(previous)
+                        for key, edit in changes.items():
+                            if edit["after"] is None:
+                                verdicts.pop(key, None)
+                            else:
+                                verdicts[key] = edit["after"]
+                    head = (rounds.read_complete_json(inputs / "pack.json") or {}).get("head", "")
+                    stamped = approvals.stamp(previous, verdicts, approvals.packed_items(inputs), head)
+                    questions = approvals.send_questions(inputs, stamped, head)
+                    rounds.write_json(path, stamped)
+            except (OSError, ValueError) as error:
+                self.send_json(500, {"error": f"не удалось сохранить оценки: {error}"})
+                return
             for item_id, number in questions.items():
                 print(f"{name}: вопрос {item_id}, раунд {number}", flush=True)
-            self.send_json(200, {"ok": True, "questions": questions})
+            self.send_json(200, {"ok": True, "questions": questions, **({"saved": {key: stamped.get(key) for key in changes}} if partial else {})})
 
         def allow_rule(self, name, inputs):
             try:

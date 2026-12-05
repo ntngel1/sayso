@@ -31,10 +31,10 @@ def rounds_dir(inputs):
 
 
 @contextmanager
-def round_lock(inputs):
+def round_lock(inputs, name=".lock"):
     folder = rounds_dir(inputs)
     folder.mkdir(parents=True, exist_ok=True)
-    with (folder / ".lock").open("a") as lock:
+    with (folder / name).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 

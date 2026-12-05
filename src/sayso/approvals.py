@@ -182,6 +182,8 @@ def send_questions(inputs, verdicts, head):
         else:
             item = task_question(item_id, title, verdict, verdicts) if item_id.startswith(TASK_PREFIX) else question_item(item_id, packed.get(item_id, {}), verdict)
         verdict["sent"] = sent[item_id] = rounds.create_round(inputs, [item], head, kind="question")
+        if item_id.startswith(PRODUCT_PREFIX):
+            verdict["sent_note"] = verdict["note"].strip()
     return sent
 
 

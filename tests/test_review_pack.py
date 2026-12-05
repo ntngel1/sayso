@@ -659,6 +659,26 @@ class ServeTests(unittest.TestCase):
         self.assertEqual((json.loads(data)["pack"], json.loads(data)["verdicts"]["c1"]["v"]), ("pr1", "bad"))
         self.assertIn("at", json.loads(data)["verdicts"]["c1"])
 
+    def test_two_pages_keep_independent_changes_and_report_conflicting_edits(self):
+        url = "/p/pr1/api/verdicts"
+        def edit(key, before, after):
+            status, body, _ = self.call("PATCH", url, {key: {"before": before, "after": after}})
+            return status, json.loads(body)
+        _, first = edit("one", None, {"v": "ok"})
+        _, second = edit("two", None, {"v": "ask"})
+        self.assertEqual(edit("one", None, {"v": "bad"})[0], 409)
+        saved = json.loads(self.call("GET", "/p/pr1/api/state")[1])["verdicts"]
+        self.assertEqual(saved, {**first["saved"], **second["saved"]})
+        self.assertEqual(edit("one", first["saved"]["one"], None)[0], 200)
+        self.assertEqual(json.loads(self.call("GET", "/p/pr1/api/state")[1])["verdicts"], second["saved"])
+
+    def test_broken_saved_ratings_are_reported_and_preserved(self):
+        path = self.inputs / "verdicts.json"
+        path.write_text("{broken")
+        self.assertEqual(self.call("GET", "/p/pr1/api/state")[0], 500)
+        status, _, _ = self.call("PATCH", "/p/pr1/api/verdicts", {"one": {"before": None, "after": {"v": "ok"}}})
+        self.assertEqual((status, path.read_text()), (500, "{broken"))
+
     def test_state_carries_draft_check_of_the_pack(self):
         (self.inputs / "pack.yaml").write_text("{}\n")
         error = {"where": "scenarios.yaml:S-1-2", "message": "retired.moved_to: 'S-1-1', ожидается список сценариев"}
