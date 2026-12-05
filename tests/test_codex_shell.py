@@ -143,6 +143,12 @@ class CodexShellTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.run_guard(command), {})
 
+    def test_shell_punctuation_in_a_literal_does_not_start_a_new_command(self):
+        for punctuation in ("'\n;'", "'\n'", r"\;"):
+            with self.subTest(punctuation=punctuation):
+                result = self.run_guard(f"python3 -c script {punctuation} cat pins.yaml")
+                self.assertIn("pins.yaml", result["hookSpecificOutput"]["permissionDecisionReason"])
+
     def test_incomplete_heredoc_and_unclosed_shell_quotes_remain_denied(self):
         for command in ("cat <<'EOF'\nunterminated", "cat <<'EOF'\nIt's text.\nEOF\nprintf 'unterminated"):
             with self.subTest(command=command):
