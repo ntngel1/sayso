@@ -78,8 +78,20 @@ def responder_on(pack):
     return bool(respond.lock_holder(serve.DEFAULT_REGISTRY)) and respond.enabled(pack)
 
 
+def read_pack_object(path):
+    found = rounds.read_complete_json(path)
+    if found is None and not path.exists():
+        return {}
+    if not isinstance(found, dict):
+        raise ValueError(f"{path}: ожидается объект JSON")
+    return found
+
+
 def pin_cards(pack):
-    items = (rounds.read_complete_json(pack / "claims.json") or {}).get("items", [])
+    path = pack / "claims.json"
+    items = read_pack_object(path).get("items", [])
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise ValueError(f"{path}: ожидается список объектов items")
     cards = [item for item in items if "pin" in item]
     unidentified = [{"scenario": item["scenario"], "test": pin_pack.test_key(test),
                      "reason": "incomplete" if test.get("found") else "missing"}
@@ -91,8 +103,10 @@ def pin_cards(pack):
 
 def pack_facts(pack, saved, abandoned=False):
     """У брошенного изменения «отстал» и устаревшие пункты не считаются: Stop-хук не должен требовать пересборки."""
-    meta = rounds.read_complete_json(pack / "pack.json") or {}
+    meta = read_pack_object(pack / "pack.json")
     head = meta.get("head") or ""
+    if not isinstance(head, str):
+        raise ValueError(f"{pack / 'pack.json'}: ожидается строка head")
     repo = saved.get("repo") or ""
     worktree_head = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     facts = {"path": str(pack), "repo": repo, "head": head, "worktree_head": worktree_head, "session": saved.get("session") or "",
@@ -234,6 +248,8 @@ def handoff_state(pack, facts, existing):
     metadata = existing.get("handoff") if isinstance(existing, dict) else None
     if not path.is_file():
         state, reason = "missing", "файл сводки отсутствует"
+    elif not isinstance(existing, dict):
+        state, reason = "stale", "не удалось прочитать сводку как объект JSON"
     elif not isinstance(metadata, dict) or not metadata.get("fingerprint"):
         state, reason = "stale", "в сводке нет проверяемого отпечатка пакета"
     elif metadata.get("summary") != json_digest(handoff_summary(existing)):
@@ -367,6 +383,7 @@ def report(facts):
             lines.append(f"Устарели пункты: {ids_text(pack['stale_items'])}")
         if pack.get("changed_inputs"):
             lines.append(f"Входы пакета изменились: {', '.join(pack['changed_inputs'])}")
+            lines.extend(pack["changed_inputs"][key] for key in ("manifest", "page", "error") if key in pack["changed_inputs"])
         if pack["unproven"]["mutations"] or pack["unproven"]["judge"]:
             lines.append(f"Тесты high в очереди без доказательства: мутации не прогонялись — {len(pack['unproven']['mutations'])}, "
                          f"нет ни мутации, ни судьи — {len(pack['unproven']['judge'])}")
@@ -435,6 +452,8 @@ def main(argv=None, prog=None):
     try:
         pack = Path(args.pack).resolve() if args.pack else None
         saved = rebuild.load(pack) if pack else {}
+        if pack and not all(isinstance(saved.get(key), str) and saved[key] for key in ("repo", "spec")):
+            raise ValueError(f"{pack / task_pack.PACK_ARGS}: нужны пути repo и spec")
         spec = args.spec or saved.get("spec")
         if not spec:
             raise ValueError(f"{pack / task_pack.PACK_ARGS}: нет spec")

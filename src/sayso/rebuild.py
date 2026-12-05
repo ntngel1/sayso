@@ -20,7 +20,10 @@ def load(pack):
     path = Path(pack) / task_pack.PACK_ARGS
     if not path.exists():
         raise FileNotFoundError(f"Нет {path}: пакет собран до pack.yaml, пересобери его sayso task-pack")
-    return yaml.safe_load(path.read_text()) or {}
+    saved = yaml.safe_load(path.read_text())
+    if not isinstance(saved, dict):
+        raise ValueError(f"{path}: ожидается словарь настроек пакета")
+    return saved
 
 
 def task_args(saved, head):
@@ -60,7 +63,9 @@ def main(argv=None, prog=None):
     pack = Path(args.pack).resolve()
     try:
         saved = {**load(pack), "out": str(pack)}
-    except FileNotFoundError as error:
+        if not all(isinstance(saved.get(key), str) and saved[key] for key in ("repo", "spec")) or not isinstance(saved.get("title"), str):
+            raise ValueError(f"{pack / task_pack.PACK_ARGS}: нужны пути repo и spec и строка title")
+    except (OSError, ValueError, yaml.YAMLError) as error:
         print(error, file=sys.stderr)
         return 1
     head = args.head or subprocess.run(["git", "-C", saved["repo"], "rev-parse", "--short", "HEAD"],

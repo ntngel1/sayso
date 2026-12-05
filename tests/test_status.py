@@ -70,7 +70,10 @@ class StatusTests(unittest.TestCase):
         return pack
 
     def capture_pack(self, pack, saved):
-        captured = freshness.capture(saved)
+        for name in freshness.TASK_OUTPUTS:
+            if not (pack / name).exists():
+                rounds.write_json(pack / name, {})
+        captured = {**freshness.capture(saved), "outputs": {name: freshness.digest(pack / name) for name in freshness.TASK_OUTPUTS}}
         rounds.write_json(pack / freshness.MANIFEST, captured)
         (pack / "page.html").write_text("<main>KO-1</main>")
         rounds.write_json(pack / "data.json", {"title": "KO-1"})
@@ -115,8 +118,10 @@ class StatusTests(unittest.TestCase):
         self.sign()
         self.write("pins.yaml", [PIN])
         pack = self.make_pack()
-        saved = yaml.safe_load((pack / "pack.yaml").read_text())
-        rounds.write_json(pack / freshness.MANIFEST, freshness.capture(saved))
+        path = pack / freshness.MANIFEST
+        before = json.loads(path.read_text())
+        before.pop("page")
+        rounds.write_json(path, before)
 
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = status.main(["--pack", str(pack), "--check-fresh", "--json"])
@@ -125,6 +130,78 @@ class StatusTests(unittest.TestCase):
         facts = json.loads(out.getvalue())
         self.assertEqual(facts["phase"], "verify")
         self.assertEqual(facts["pack"]["changed_inputs"], {"page": "нет готовой страницы для этих входов"})
+
+    def test_check_fresh_rejects_missing_or_malformed_manifest_sections(self):
+        pack = self.make_pack()
+        path = pack / freshness.MANIFEST
+        original = json.loads(path.read_text())
+        for name, value in (("outputs", None), ("outputs", []), ("repositories", []), ("files", "bad"), ("options", [1]), ("page", [])):
+            with self.subTest(name=name, value=value):
+                modified = {**original, name: value}
+                if value is None:
+                    modified.pop(name)
+                rounds.write_json(path, modified)
+
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    code = status.main(["--pack", str(pack), "--check-fresh"])
+
+                self.assertEqual(code, 1)
+                self.assertIn(f"{freshness.MANIFEST}:", out.getvalue())
+                self.assertIn(name, out.getvalue())
+
+    def test_write_handoff_rejects_missing_output_hash_even_when_page_is_intact(self):
+        pack = self.make_pack()
+        path = pack / freshness.MANIFEST
+        manifest = json.loads(path.read_text())
+        manifest["outputs"].pop("test-coverage.json")
+        rounds.write_json(path, manifest)
+        (pack / "test-coverage.json").unlink()
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = status.main(["--pack", str(pack), "--write-handoff", "--json"])
+
+        facts = json.loads(out.getvalue())
+        self.assertEqual(code, 1)
+        self.assertIn("test-coverage.json", facts["pack"]["changed_inputs"]["manifest"])
+        self.assertFalse((pack / status.HANDOFF).exists())
+
+    def test_check_fresh_rejects_page_with_only_one_artifact_hash(self):
+        pack = self.make_pack()
+        path = pack / freshness.MANIFEST
+        manifest = json.loads(path.read_text())
+        manifest["page"].pop(str((pack / "data.json").resolve()))
+        rounds.write_json(path, manifest)
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = status.main(["--pack", str(pack), "--check-fresh", "--json"])
+
+        self.assertEqual(code, 1)
+        self.assertIn("data.json", json.loads(out.getvalue())["pack"]["changed_inputs"]["manifest"])
+
+    def test_status_reports_malformed_pack_yaml_without_traceback(self):
+        pack = self.make_pack()
+        (pack / "pack.yaml").write_text("- запись вместо словаря\n")
+
+        with contextlib.redirect_stderr(io.StringIO()) as error:
+            code = status.main(["--pack", str(pack), "--check-fresh"])
+
+        self.assertEqual(code, 2)
+        self.assertIn("pack.yaml: ожидается словарь", error.getvalue())
+
+    def test_status_reports_malformed_pack_or_claims_without_traceback(self):
+        pack = self.make_pack()
+        for name, payload in (("pack.json", [1]), ("claims.json", [1]), ("claims.json", {"items": [1]})):
+            with self.subTest(name=name, payload=payload):
+                path = pack / name
+                before = path.read_bytes()
+                rounds.write_json(path, payload)
+
+                with contextlib.redirect_stderr(io.StringIO()) as error:
+                    code = status.main(["--pack", str(pack), "--check-fresh"])
+
+                self.assertEqual(code, 2)
+                self.assertIn(f"{name}: ожидается", error.getvalue())
+                path.write_bytes(before)
 
     def test_stale_handoff_is_visible_and_can_be_replaced_without_losing_historical_checks(self):
         pack = self.make_pack()
@@ -286,6 +363,7 @@ class StatusTests(unittest.TestCase):
             {"id": fork["id"], "title": fork["title"], "decision": "что делать.", "queue": True, "section": "forks", "recommendation": "a",
              "options": [{"id": "a", "title": "так", "consequence": "одно"}, {"id": "b", "title": "иначе", "consequence": "другое"}],
              "hash": approvals.item_hash("decision", fork)}]}))
+        self.capture_pack(pack, yaml.safe_load((pack / "pack.yaml").read_text()))
 
         facts = self.status("--pack", str(pack))
 

@@ -9,6 +9,11 @@ from sayso import adapters, config, rounds
 
 MANIFEST = "inputs.json"
 EXTRA_SHA = re.compile(r"^(.*)@([0-9a-fA-F]{7,40})$")
+TASK_OUTPUTS = frozenset({"assumptions.json", "claims.json", "decided.json", "decisions.json", "product.json", "scope.json", "task.json",
+                          "test-coverage.json", "tour.json"})
+PAGE_DATA = frozenset({"data.json", "pack.json"})
+PAGE_CHECKS = frozenset({"page-check.json", "draft-check.json"})
+SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def repo_extras(value):
@@ -99,10 +104,40 @@ def extra_test_path(path, index, default):
         return default
 
 
+def valid_output_hashes(values):
+    return all(isinstance(digest, str) and SHA256.fullmatch(digest) for digest in values.values())
+
+
+def manifest_error(built):
+    if not isinstance(built, dict) or not built:
+        return f"{MANIFEST}: нет списка входов сборки"
+    for group in ("repositories", "files", "options", "outputs"):
+        if not isinstance(built.get(group), dict):
+            return f"{MANIFEST}: требуется словарь {group}"
+    if "primary" not in built["repositories"]:
+        return f"{MANIFEST}: в repositories нет primary"
+    if not isinstance(built.get("mutation_order"), list):
+        return f"{MANIFEST}: требуется список mutation_order"
+    outputs = built["outputs"]
+    missing = TASK_OUTPUTS - outputs.keys()
+    if missing:
+        return f"{MANIFEST}: в outputs нет хэшей {', '.join(sorted(missing))}"
+    if not valid_output_hashes(outputs) or any(Path(path).name != path for path in outputs):
+        return f"{MANIFEST}: некорректные пути или хэши в outputs"
+    page = built.get("page", {})
+    if not isinstance(page, dict) or not valid_output_hashes(page):
+        return f"{MANIFEST}: некорректные хэши в page"
+    if page:
+        names = {Path(path).name for path in page}
+        if not PAGE_DATA <= names or not names - PAGE_DATA - PAGE_CHECKS:
+            return f"{MANIFEST}: в page нужны хэши HTML, data.json и pack.json"
+    return ""
+
+
 def differences(pack, saved):
     built = rounds.read_complete_json(pack / MANIFEST)
-    if not isinstance(built, dict) or not built:
-        return {"manifest": "нет списка входов сборки"}
+    if error := manifest_error(built):
+        return {"manifest": error}
     try:
         current = capture(saved)
     except (AttributeError, OSError, TypeError, ValueError, yaml.YAMLError, subprocess.CalledProcessError) as error:

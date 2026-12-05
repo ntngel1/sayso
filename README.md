@@ -135,6 +135,7 @@ sayso rounds pending --inputs local/pack
 Чтобы собрать пакет на чистом checkout, запустите `sayso task-pack --spec spec/changes/<задача> --repo . --out <пакет> --head HEAD --title <название>`
 и `sayso rebuild <пакет> --keep-pins`. Без `--journal` карточки тестов строятся по ссылкам из `scenarios.yaml`.
 Для тестов в соседнем репозитории передайте его checkout через `--repo-extra`.
+Если спека ссылается на раунды владельца, для сборки страницы нужны исходные `rounds/<N>-request.json` из локального пакета.
 
 Черновик спеки подписывается в той же консоли: `draft-pack` превращает сценарии в утверждения, развилки — в
 решения, допущения переносит как есть; id пунктов сохраняются. Затем `validate check --draft` и `page --draft`
