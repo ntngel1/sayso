@@ -26,6 +26,7 @@ COMMANDS = {
     "archive": ("sayso.archive", "архивация изменения: подписанное — в spec/<capability>/, папка изменения удаляется"),
     "rebuild": ("sayso.rebuild", "пересборка пакета задачи и страницы по pack.yaml"),
     "questions": ("sayso.questions", "вопросы продукту по предварительным подписям"),
+    "safe-rebase": ("sayso.safe_rebase", "проверить ребейз в отдельной копии и перенести результат с сохранением решений владельца"),
     "rebase-check": ("sayso.rebase_check", "пересечение черновика и ветки с коммитами master после базы"),
     "rebase-merge": ("sayso.rebase_merge", "результат проверки ребейза в черновик спеки"),
     "rebase-remap": ("sayso.rebase_remap", "коммиты журнала исполнителя на новые sha после переноса ветки"),

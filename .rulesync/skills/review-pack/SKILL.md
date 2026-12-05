@@ -423,7 +423,7 @@ sayso page --inputs local/review-pack/<тема> --base <база> [--head <sha>
    --branch HEAD --out local/sayso/KO-<n>/rebase-check.txt`; отчёт и спеку отдай помощнику по
    `references/rebase.md`, результат внеси `sayso rebase-merge --draft <спека> --rebase rebase.yaml`,
    проверь `sayso validate draft`.
-2. Перенос: `git branch sayso/KO-<n>/pre-rebase HEAD`, затем `git rebase origin/master`; для ветки на чужой
+2. Перенос: `git branch sayso/KO-<n>/pre-rebase HEAD`, затем `sayso safe-rebase origin/master`; для ветки на чужой
    ветке, влитой сквошем, — `git rebase --onto origin/master <base>`. Задача пишет только в свою папку
    `spec/changes/KO-<n>/`, archive перед мержем не делается; конфликт в `spec/<capability>/` значит, что ветка
    его зачем-то сжимала, — возьми сторону основной ветки. Сжатие — уборка `sayso archive --merged` отдельным

@@ -132,6 +132,8 @@ def command_reason(segment, cwd):
     if names and (not can_read or shell_syntax):
         name = names[0]
         reason = guard_approvals.REASON.format(name=name, writer=guard_approvals.PROTECTED[name])
+        if git_write and words[1] == "rebase":
+            reason += " Для переноса ветки используй sayso safe-rebase <база>."
         return f"Операция `git {words[1]}` может изменить файлы рабочей копии. {reason}" if git_write else reason
     return ""
 
