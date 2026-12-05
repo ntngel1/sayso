@@ -128,5 +128,6 @@ def differences(pack, saved):
 
 def publish_page(pack, inputs, html):
     if inputs and rounds.read_complete_json(pack / MANIFEST) == inputs:
-        paths = (html, html.parent / "data.json", html.parent / "pack.json")
+        paths = [html, html.parent / "data.json", html.parent / "pack.json"]
+        paths.extend(path for path in (pack / "page-check.json", pack / "draft-check.json") if path.is_file())
         rounds.write_json(pack / MANIFEST, {**inputs, "page": {str(path.resolve()): digest(path) for path in paths}})

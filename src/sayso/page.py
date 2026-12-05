@@ -228,7 +228,14 @@ def main(argv=None, prog=None):
         return sources[path]
 
     report = validate.validate(root, inputs, args.base, head, validate.test_path(settings), args.draft)
-    print(report.text())
+    if task:
+        check_path = inputs / "page-check.json"
+        rounds.write_json(check_path, {"head": head, **report.found})
+        for error in report.errors:
+            print(error)
+        print(f"Проверка страницы: ошибок {len(report.errors)}, предупреждений {len(report.warnings)} — {check_path}")
+    else:
+        print(report.text())
     if report.errors and not args.force:
         print("Страница не собрана: исправь пакет или запусти с --force, понимая, что карточки могут врать")
         return 1

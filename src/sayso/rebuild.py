@@ -45,7 +45,8 @@ def draft_check(pack, saved, head):
     except Exception as error:
         found = {"errors": [{"where": str(spec), "message": f"черновая проверка упала: {error}"}], "warnings": []}
     errors = found["errors"] + validate.pack_journal_errors(saved)
-    result = {"head": head, "errors": errors, "warnings": len(found["warnings"]), "at": datetime.now().isoformat(timespec="seconds")}
+    result = {"head": head, "errors": errors, "warnings": len(found["warnings"]), "warning_details": found["warnings"],
+              "at": datetime.now().isoformat(timespec="seconds")}
     rounds.write_json(Path(pack) / DRAFT_CHECK, result)
     return result
 

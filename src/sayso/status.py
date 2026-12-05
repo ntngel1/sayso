@@ -107,6 +107,13 @@ def pack_facts(pack, saved, abandoned=False):
              "unread_answers": serve.pack_summary(pack.name, pack)["answers"], "chat": chat.facts(pack)}
     if saved.get("mutations"):
         facts["mutations"] = saved["mutations"]
+    facts["validation"] = {}
+    for name in ("draft-check.json", "page-check.json"):
+        record = rounds.read_complete_json(pack / name)
+        if record:
+            warnings = record.get("warnings", [])
+            facts["validation"][name] = {"head": record.get("head"), "errors": len(record.get("errors", [])),
+                                         "warnings": warnings if isinstance(warnings, int) else len(warnings), "path": str(pack / name)}
     coverage_path = pack / test_coverage.REPORT
     changed = facts["changed_inputs"]
     coverage = rounds.read_complete_json(coverage_path) if test_coverage.REPORT not in changed.get("outputs", []) else None
@@ -370,6 +377,9 @@ def report(facts):
         lines.append(chat_line(pack["chat"]))
         if coverage := pack.get("test_coverage"):
             lines.append(test_coverage.summary(coverage, coverage["path"]))
+        for check in pack.get("validation", {}).values():
+            if check["errors"] or check["warnings"]:
+                lines.append(f"Ошибок {check['errors']}, предупреждений {check['warnings']} — {check['path']}")
         if pack.get("weakening"):
             explained = pack.get("weakening_explained")
             lines.append(f"Ослаблены тесты в файлах: {pack['weakening']}{f' (объяснено автоматически находок: {explained})' if explained else ''}")
