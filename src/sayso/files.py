@@ -64,14 +64,14 @@ def touches_names(change):
     return list(dict.fromkeys(names))
 
 
-def task_files(repo, base, settings, tests, head="HEAD"):
+def task_files(repo, base, settings, tests, head="HEAD", primary=None):
     """Код задачи без спеки, документов, local/ и тестов — плюс файлы тестов подписанных сценариев, найденные адаптером."""
     test_re = validate.test_path(settings)
     code = {path for path in changed(repo, base, head) if not path.startswith(NOT_CODE) and not test_re.search(path)}
     if not settings["test_index"]:
         return code
     adapter = adapters.load(settings["test_index"])
-    found = (task_pack.locate_test(adapter, repo, {}, test) for test in tests if isinstance(test, dict) and test.get("suite"))
+    found = (task_pack.locate_test(adapter, repo, {}, test, primary) for test in tests if isinstance(test, dict) and test.get("suite"))
     return code | {item["file"] for item in found if item}
 
 

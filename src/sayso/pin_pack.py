@@ -25,6 +25,25 @@ def load_journal(path):
     return yaml.safe_load(Path(path).read_text()) or []
 
 
+def task_journal(spec, path):
+    if path:
+        return load_journal(path)
+    primary = (spec["change"].get("repos") or ["primary"])[0]
+    records = []
+    for scenario in spec["scenario"]:
+        tests = []
+        for test in scenario.get("tests") or []:
+            if not isinstance(test, dict) or not test.get("suite") or not test.get("name"):
+                continue
+            repo, module = test.get("repo"), test.get("module") or ""
+            if repo and repo not in (primary, "primary") and not module.startswith(f"{repo}/"):
+                module = f"{repo}/{module}"
+            tests.append({**test, "module": module})
+        if tests:
+            records.append({"scenario": scenario["id"], "tests": tests})
+    return records
+
+
 def line_kinds(lines):
     """Строки тела теста: `check` — проверка, `setup` — подготовка до первой проверки, остальное пусто."""
     checks = [any(marker in line for marker in CHECK_MARKERS) for line in lines]

@@ -115,6 +115,79 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(facts["phase"], "verify")
         self.assertEqual(facts["pack"]["changed_inputs"], {"page": "нет готовой страницы для этих входов"})
 
+    def test_stale_handoff_is_visible_and_can_be_replaced_without_losing_historical_checks(self):
+        pack = self.make_pack()
+        self.write("assumptions.yaml", [{"id": "A-1-1", "title": "Файл в корне", "severity": "high",
+                                          "verify": {"command": "test -f a.txt"}}])
+        saved = yaml.safe_load((pack / "pack.yaml").read_text())
+        self.capture_pack(pack, saved)
+        path = pack / status.HANDOFF
+        checks = {"round_76": {"status": "passed", "head": "prior", "tests": 42}}
+        rounds.write_json(path, {"pack": {"head": "prior"}, "checks": checks})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = status.main(["--pack", str(pack), "--check-fresh", "--json"])
+        self.assertEqual(code, 1)
+        facts = json.loads(out.getvalue())
+        self.assertEqual(facts["handoff"]["state"], "stale")
+        self.assertIn("в сводке нет проверяемого отпечатка", status.report(facts))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(status.main(["--pack", str(pack), "--check-handoff"]), 1)
+
+        self.status("--pack", str(pack), "--write-handoff", "--check-fresh")
+        current = json.loads(path.read_text())
+        self.assertEqual(current["checks"], checks)
+        self.assertNotEqual(current["pack"]["head"], "prior")
+        self.assertTrue(current["gate"]["verified"][0]["ok"])
+        self.assertEqual(self.status("--pack", str(pack), "--check-handoff")["handoff"]["state"], "current")
+
+        self.write("product-questions.yaml", [])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = status.main(["--pack", str(pack), "--write-handoff", "--json"])
+        self.assertEqual((code, json.loads(out.getvalue())["handoff"]["state"]), (1, "stale"))
+        self.assertEqual(json.loads(path.read_text()), current)
+
+    def test_handoff_integrity_allows_editing_historical_checks(self):
+        pack = self.make_pack()
+        self.status("--pack", str(pack), "--write-handoff")
+        path = pack / status.HANDOFF
+        saved = json.loads(path.read_text())
+        rounds.write_json(path, {**saved, "checks": {"ci": "passed"}})
+        self.assertEqual(self.status("--pack", str(pack), "--check-handoff")["handoff"]["state"], "current")
+
+        rounds.write_json(path, {**saved, "phase": "ready"})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = status.main(["--pack", str(pack), "--check-handoff", "--json"])
+        self.assertEqual((code, json.loads(out.getvalue())["handoff"]["state"]), (1, "stale"))
+
+    def test_handoff_survives_listener_heartbeat_but_detects_changed_page_data(self):
+        pack = self.make_pack()
+        self.status("--pack", str(pack), "--write-handoff")
+        rounds.write_json(pack / rounds.LISTENING, {"by": "agent", "ts": time.time()})
+        self.assertEqual(self.status("--pack", str(pack), "--check-handoff")["handoff"]["state"], "current")
+        (pack / "data.json").unlink()
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = status.main(["--pack", str(pack), "--check-fresh", "--json"])
+
+        self.assertEqual(code, 1)
+        facts = json.loads(out.getvalue())
+        self.assertEqual(facts["handoff"]["state"], "stale")
+        self.assertIn("page", facts["pack"]["changed_inputs"])
+
+    def test_check_handoff_rejects_new_round_on_same_inputs(self):
+        pack = self.make_pack()
+        self.status("--pack", str(pack), "--write-handoff")
+        rounds.create_round(pack, [{"id": "S-1-1", "v": "ask", "note": "уточнить"}], self.git("rev-parse", "HEAD").strip())
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = status.main(["--pack", str(pack), "--check-handoff", "--json"])
+
+        self.assertEqual(code, 1)
+        facts = json.loads(out.getvalue())
+        self.assertEqual((facts["handoff"]["state"], facts["pack"]["changed_inputs"]), ("stale", {}))
+
     def test_pack_status_verifies_assumptions_in_its_own_repository(self):
         self.write("assumptions.yaml", [{"id": "A-1-1", "title": "Файл в корне", "severity": "high",
                                           "verify": {"command": "test -f a.txt"}}])

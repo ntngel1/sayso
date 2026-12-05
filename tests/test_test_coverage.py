@@ -53,8 +53,8 @@ class TestCoverage(unittest.TestCase):
         git(root, "config", "user.name", "Test")
         return root
 
-    def draft(self, base, scenarios=(), decisions=()):
-        return {"change": {"base": base, "repos": ["app", "other"]}, "scenario": list(scenarios), "decision": list(decisions)}
+    def draft(self, base, scenarios=(), decisions=(), repos=("app",)):
+        return {"change": {"base": base, "repos": list(repos)}, "scenario": list(scenarios), "decision": list(decisions)}
 
     def snapshot(self, root, revision=None):
         return freshness.repository(root, revision, adapters.load("scalatest").TEST_PATH)
@@ -94,6 +94,7 @@ class TestCoverage(unittest.TestCase):
 
         self.assertEqual(found["counts"], {"new": 6, "changed": 0, "linked": 2, "unlinked": 4})
         self.assertEqual([row["name"] for row in found["items"]], ["невыбранный", "ожидающий выбора", "снятый", "отклонённый"])
+        self.assertEqual([row["name"] for row in found["journal_only"]], ["в журнале"])
 
     def test_pinned_repository_uses_its_base_and_adapter(self):
         root = self.repo("app")
@@ -155,6 +156,34 @@ class TestCoverage(unittest.TestCase):
 
         self.assertIn("missing", report["repositories"]["primary"]["error"])
         self.assertIn("Репозиториев без результата: 1", test_coverage.summary(report, "report.json"))
+        self.assertNotIn("без привязки к применимому сценарию 0", test_coverage.summary(report, "report.json"))
+
+    def test_missing_declared_repository_leaves_partial_coverage(self):
+        root = self.repo("app")
+        write(root, self.path, scala())
+        base = commit(root)
+        write(root, self.path, scala(("возврат", 100)))
+
+        report = test_coverage.build(self.draft(base, repos=("app", "other")), [], {}, {"primary": self.snapshot(root)}, "scalatest")
+
+        self.assertFalse(report["complete"])
+        self.assertIn("--repo-extra other=", report["repositories"]["other"]["error"])
+        self.assertEqual(report["counts"]["unlinked"], 1)
+
+    def test_explicit_pin_at_current_head_does_not_inspect_dirty_extra_repository(self):
+        root = self.repo("app")
+        write(root, self.path, scala())
+        base = commit(root)
+        extra = self.repo("other")
+        write(extra, self.path, scala())
+        pinned = commit(extra)
+        write(extra, self.path, scala(("только в worktree", 100)))
+        extra_snapshot = freshness.repository(extra, pinned, adapters.load("scalatest").TEST_PATH, pinned=True)
+
+        report = test_coverage.build(self.draft(base), [], {}, {"primary": self.snapshot(root), "other": extra_snapshot}, "scalatest")
+
+        self.assertFalse(report["repositories"]["other"]["worktree"])
+        self.assertEqual(report["items"], [])
 
     def test_unrecognized_tests_and_partial_bodies_are_reported(self):
         root = self.repo("app")

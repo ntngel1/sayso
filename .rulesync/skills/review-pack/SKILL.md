@@ -290,6 +290,10 @@ sayso page --inputs local/review-pack/<тема> --base <база> [--head <sha>
 5. Запиши `rounds/<N>-response.json` и проверь: `sayso rounds check
    --inputs local/review-pack/<тема> --round <N>`.
 
+Перед передачей пакета прочитай `test-coverage.json`. Если ссылки на нужные тесты есть только в локальном журнале,
+проверь их через `sayso test-links --pack <пакет>`, добавь `--write` для переноса и пересобери пакет. Запиши сводку
+командой `sayso status --pack <пакет> --write-handoff`. Проверить сохранённую сводку можно через `--check-handoff`.
+
 ```json
 {"round": 1, "head": "<sha после правок>", "items": [
   {"id": "d1", "status": "fixed", "text": "что сделано и почему так", "commits": ["abc1234"],

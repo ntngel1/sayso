@@ -38,17 +38,33 @@ def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True).stdout
 
 
-def repository(path, revision, test_path):
+def repository(path, revision, test_path, pinned=False):
     head = git(path, "rev-parse", "HEAD").decode().strip()
+    resolved = git(path, "rev-parse", f"{revision}^{{commit}}").decode().strip() if revision else head
     tree = git(path, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD")
-    untracked = git(path, "ls-files", "-z", "--others", "--exclude-standard").decode().split("\0") if test_path else []
+    worktree = not pinned and resolved == head
+    untracked = git(path, "ls-files", "-z", "--others", "--exclude-standard").decode().split("\0") if test_path and worktree else []
     return {"path": str(Path(path).resolve()), "head": head,
-            "revision": git(path, "rev-parse", f"{revision}^{{commit}}").decode().strip() if revision else head,
+            "revision": resolved, "worktree": worktree,
             "tracked_diff": hashlib.sha256(tree).hexdigest() if tree else None,
             "untracked_tests": {name: digest(Path(path) / name) for name in untracked if test_path.search(name)}}
 
 
+def comparison(path, reference, revision):
+    result = {"ref": str(reference or ""), "base": None}
+    if reference:
+        resolved = subprocess.run(["git", "-C", str(path), "merge-base", str(reference), revision], capture_output=True, text=True)
+        result["base"] = resolved.stdout.strip() or None
+        if resolved.returncode:
+            result["error"] = resolved.stderr.strip() or f"нет общего предка с {reference}"
+    else:
+        result["error"] = "не указана база сравнения"
+    return result
+
+
 def capture(saved):
+    from sayso import files
+
     root = Path(saved["repo"])
     spec_dir = Path(saved["spec"])
     spec_root = spec_dir.parent.parent if spec_dir.parent.name == "changes" else spec_dir
@@ -57,18 +73,22 @@ def capture(saved):
     index = config.load(config_path, root)["test_index"]
     test_path = adapters.load(index).TEST_PATH if index else None
     extras = repo_extras(saved.get("repo_extra"))
-    paths = [*spec_root.rglob("*.yaml"), Path(saved["journal"]), *mutations,
-             Path(config_path or root / config.DEFAULT_PATH)]
-    paths += [Path(path) / config.DEFAULT_PATH for path, _ in extras.values()]
-    paths += [Path(saved[key]) for key in ("judge", "weakening", "slots") if saved.get(key)]
+    paths = [*spec_root.rglob("*.yaml"), *mutations, Path(config_path or root / config.DEFAULT_PATH)]
+    paths += [Path(path) / config.DEFAULT_PATH for path, revision in extras.values() if not revision]
+    paths += [Path(saved[key]) for key in ("journal", "judge", "weakening", "slots") if saved.get(key)]
     if saved.get("verify"):
         paths += [Path(saved["verify"]) / name for name in ("compare.yaml", "claims.json", "assumptions.json", "decisions.json", "mutations.json")]
-    return {"repositories": {"primary": repository(root, saved.get("head"), test_path),
-                             **{name: repository(path, revision, extra_test_path(path, index, test_path))
-                                for name, (path, revision) in extras.items()}},
+    change = spec_dir / "change.yaml"
+    spec_base = (yaml.safe_load(change.read_text()) or {}).get("base") if change.is_file() else None
+    primary = repository(root, saved.get("head"), test_path)
+    repositories = {"primary": {**primary, "comparison": comparison(root, spec_base, primary["revision"])}}
+    for name, (path, revision) in extras.items():
+        entry = repository(path, revision, extra_test_path(path, index, test_path), pinned=bool(revision))
+        repositories[name] = {**entry, "comparison": comparison(path, files.main_branch(path, local=True), entry["revision"])}
+    return {"repositories": repositories,
             "files": {str(path.resolve()): digest(path) for path in sorted(set(paths))},
             "mutation_order": [str(path.resolve()) for path in mutations],
-            "options": {key: saved.get(key) or "" for key in ("rework_done", "title", "subtitle", "experiment")}}
+            "options": {key: saved.get(key) or "" for key in ("rework_done", "title", "subtitle", "experiment", "head")}}
 
 
 def extra_test_path(path, index, default):
@@ -81,13 +101,13 @@ def extra_test_path(path, index, default):
 
 def differences(pack, saved):
     built = rounds.read_complete_json(pack / MANIFEST)
-    if not built:
+    if not isinstance(built, dict) or not built:
         return {"manifest": "нет списка входов сборки"}
     try:
         current = capture(saved)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (AttributeError, OSError, TypeError, ValueError, yaml.YAMLError, subprocess.CalledProcessError) as error:
         detail = getattr(error, "stderr", b"") or b""
-        return {"error": detail.decode(errors="replace").strip() or str(error)}
+        return {"error": (detail.decode(errors="replace") if isinstance(detail, bytes) else detail).strip() or str(error)}
     changed = {}
     for group in ("repositories", "files", "options"):
         before, now = built.get(group) or {}, current[group]
@@ -96,6 +116,10 @@ def differences(pack, saved):
             changed[group] = keys
     if built.get("mutation_order") != current["mutation_order"]:
         changed["mutation_order"] = True
+    outputs = built.get("outputs") or {}
+    invalid = [name for name, sha in outputs.items() if not sha or sha != digest(pack / name)]
+    if invalid:
+        changed["outputs"] = sorted(invalid)
     page = built.get("page") or {}
     if not page or any(not sha or sha != digest(Path(path)) for path, sha in page.items()):
         changed["page"] = "нет готовой страницы для этих входов"

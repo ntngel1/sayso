@@ -7,6 +7,7 @@ COMMANDS = {
     "setup-codex": ("sayso.codex_setup", "подключить скилл, агентов и хуки sayso к Codex"),
     "setup-dsh": ("sayso.dsh_setup", "собрать бандл DeepSeek Harness с хуками sayso"),
     "tests-index": ("sayso.tests_index", "индекс тестов изменённых спеков"),
+    "test-links": ("sayso.test_links", "перенести найденные ссылки журнала в спеку"),
     "validate": ("sayso.validate", "проверка пакета против проверяемого коммита и устаревшие пункты"),
     "page": ("sayso.page", "сборка страницы проверки"),
     "serve": ("sayso.serve", "общий локальный сервер проверок"),

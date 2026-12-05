@@ -1,4 +1,6 @@
 import argparse
+from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -10,6 +12,7 @@ import yaml
 from sayso import approvals, chat, effective, files, freshness, gate, pin_pack, pins, rebuild, respond, rounds, serve, task_pack, test_coverage, validate, weakening
 
 MAX_IDS = 8
+HANDOFF = "handoff.json"
 
 
 def ids_text(ids):
@@ -104,10 +107,16 @@ def pack_facts(pack, saved, abandoned=False):
              "unread_answers": serve.pack_summary(pack.name, pack)["answers"], "chat": chat.facts(pack)}
     if saved.get("mutations"):
         facts["mutations"] = saved["mutations"]
-    coverage = rounds.read_complete_json(pack / test_coverage.REPORT)
-    if isinstance(coverage, dict) and {"counts", "repositories"} <= coverage.keys():
-        facts["test_coverage"] = {"path": str(pack / test_coverage.REPORT), "counts": coverage["counts"],
-                                  "repositories": coverage["repositories"]}
+    coverage_path = pack / test_coverage.REPORT
+    changed = facts["changed_inputs"]
+    coverage = rounds.read_complete_json(coverage_path) if test_coverage.REPORT not in changed.get("outputs", []) else None
+    if isinstance(coverage, dict) and all(isinstance(coverage.get(key), dict) for key in ("counts", "repositories")):
+        stale = facts["behind"] or any(key not in ("page", "outputs") for key in changed)
+        facts["test_coverage"] = {"path": str(coverage_path), "state": "stale" if stale else "current",
+                                  "counts": coverage["counts"], "repositories": coverage["repositories"],
+                                  "journal_only": coverage.get("journal_only", []), "complete": coverage.get("complete", False)}
+    else:
+        facts["test_coverage"] = {"path": str(coverage_path), "state": "unavailable", "counts": {}, "repositories": {}, "complete": False}
     if saved.get("weakening") and Path(saved["weakening"]).exists():
         entries = weakening.load(saved["weakening"])
         facts["weakening"] = sum(map(weakening.is_open, entries))
@@ -191,6 +200,50 @@ def pack_stale(pack):
     return any(pack.get(key) for key in ("behind", "changed_inputs", "stale_items"))
 
 
+def handoff_fingerprint(facts, pack):
+    state = facts["pack"]
+    spec = {key: facts.get(key) for key in ("task", "abandoned", "base", "base_error", "outside_touches", "outside_touches_error")}
+    package = {key: state.get(key) for key in ("built_inputs", "head", "rounds", "open_rounds", "last_answer", "changed_inputs", "stale_items")}
+    verdicts = freshness.digest(pack / "verdicts.json")
+    files = {path.name: freshness.digest(path) for path in sorted(rounds.rounds_dir(pack).glob("*.json"))
+             if rounds.REQUEST.fullmatch(path.name) or path.name.endswith("-response.json")}
+    return json_digest([spec, package, verdicts, files])
+
+
+def json_digest(data):
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def handoff_summary(facts):
+    return {key: value for key, value in facts.items() if key not in ("checks", "handoff")}
+
+
+def handoff_state(pack, facts, existing):
+    path = pack / HANDOFF
+    metadata = existing.get("handoff") if isinstance(existing, dict) else None
+    if not path.is_file():
+        state, reason = "missing", "файл сводки отсутствует"
+    elif not isinstance(metadata, dict) or not metadata.get("fingerprint"):
+        state, reason = "stale", "в сводке нет проверяемого отпечатка пакета"
+    elif metadata.get("summary") != json_digest(handoff_summary(existing)):
+        state, reason = "stale", "содержимое сводки изменилось после записи"
+    elif pack_stale(facts["pack"]) or metadata["fingerprint"] != handoff_fingerprint(facts, pack):
+        state, reason = "stale", "после записи сводки пакет или его входы изменились"
+    else:
+        state, reason = "current", "сводка соответствует пакету"
+    return {"path": str(path), "state": state, "reason": reason, **({"at": metadata["at"]} if isinstance(metadata, dict) and "at" in metadata else {})}
+
+
+def write_handoff(pack, facts, existing):
+    path = pack / HANDOFF
+    if path.exists() and not isinstance(existing, dict):
+        raise ValueError(f"{path}: повреждена сводка с возможными результатами ручных проверок")
+    entry = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "fingerprint": handoff_fingerprint(facts, pack),
+             "summary": json_digest(handoff_summary(facts))}
+    facts["handoff"] = {**entry, "path": str(path), "state": "current"}
+    rounds.write_json(path, {**facts, **({"checks": existing["checks"]} if existing and "checks" in existing else {})})
+
+
 def chat_hint(pack):
     found = pack.get("chat") or {}
     asked = found.get("allowed") and (found.get("count") or found.get("tests"))
@@ -260,7 +313,8 @@ def status(spec_dir, pack=None, saved=None, run_verify=False):
     facts.update(outside_touches(draft["change"], saved, spec_dir.resolve().name))
     facts.update(merged_facts(spec_dir))
     facts.update(base_facts(draft["change"], saved, bool(mark)))
-    implementing = (spec_dir / pins.PINS_FILE).exists() or bool(saved.get("journal") and Path(saved["journal"]).exists())
+    implementing = ((spec_dir / pins.PINS_FILE).exists() or bool(saved.get("journal") and Path(saved["journal"]).exists())
+                    or bool(pack and not saved.get("journal") and pin_pack.task_journal(draft, None)))
     return {**facts, "phase": phase(facts, signed, implementing), "next": next_step(facts)}
 
 
@@ -319,6 +373,8 @@ def report(facts):
         if pack.get("weakening"):
             explained = pack.get("weakening_explained")
             lines.append(f"Ослаблены тесты в файлах: {pack['weakening']}{f' (объяснено автоматически находок: {explained})' if explained else ''}")
+    if (handoff := facts.get("handoff")) and handoff["state"] != "current":
+        lines.append(f"Сводка передачи {handoff['path']}: {handoff['reason']}")
     if facts.get("merged_without_capability"):
         lines.append("Влитые задачи без capability в change.yaml, читаются под именем задачи: "
                      + ", ".join(f"{item['task']} → {item['capability']}" for item in facts["merged_without_capability"]))
@@ -351,27 +407,39 @@ def main(argv=None, prog=None):
     parser.add_argument("--pack", help="каталог пакета задачи с pack.yaml")
     parser.add_argument("--json", action="store_true", help="факты JSON в stdout вместо текста")
     parser.add_argument("--verify", action="store_true", help="выполнить verify.command допущений и включить результаты в сводку")
-    parser.add_argument("--check-fresh", action="store_true", help="код 1, если пакет собран на устаревших входах или коммитах")
+    parser.add_argument("--check-fresh", action="store_true", help="код 1 для устаревшего пакета или существующей устаревшей сводки handoff.json")
+    handoff = parser.add_mutually_exclusive_group()
+    handoff.add_argument("--write-handoff", action="store_true", help="записать handoff.json свежего пакета, запустив проверки допущений")
+    handoff.add_argument("--check-handoff", action="store_true", help="код 1, если handoff.json отсутствует или устарел")
     args = parser.parse_args(argv)
     if not args.spec and not args.pack:
         parser.error("нужен --spec или --pack")
     if args.check_fresh and not args.pack:
         parser.error("--check-fresh требует --pack")
+    if (args.write_handoff or args.check_handoff) and not args.pack:
+        parser.error("проверка или запись handoff требует --pack")
     try:
         pack = Path(args.pack).resolve() if args.pack else None
         saved = rebuild.load(pack) if pack else {}
         spec = args.spec or saved.get("spec")
         if not spec:
             raise ValueError(f"{pack / task_pack.PACK_ARGS}: нет spec")
-        if args.check_fresh and Path(spec).resolve() != Path(saved["spec"]).resolve():
-            raise ValueError("--check-fresh требует спеку, указанную в pack.yaml")
-        facts = status(Path(spec), pack, saved, run_verify=args.verify)
+        if (args.check_fresh or args.write_handoff or args.check_handoff) and Path(spec).resolve() != Path(saved["spec"]).resolve():
+            raise ValueError("для проверки свежести нужна спека, указанная в pack.yaml")
+        facts = status(Path(spec), pack, saved, run_verify=args.verify or args.write_handoff)
+        stale = pack_stale(facts.get("pack") or {})
+        if pack and ((pack / HANDOFF).exists() or args.write_handoff or args.check_handoff):
+            existing = rounds.read_complete_json(pack / HANDOFF)
+            facts["handoff"] = handoff_state(pack, facts, existing)
+            if args.write_handoff and not stale:
+                write_handoff(pack, facts, existing)
     except (OSError, ValueError, KeyError, yaml.YAMLError, subprocess.CalledProcessError) as error:
         print(f"status: {error}", file=sys.stderr)
         return 2
     print(json.dumps(facts, ensure_ascii=False, indent=1) if args.json else report(facts))
-    state = facts.get("pack") or {}
-    return int(args.check_fresh and pack_stale(state))
+    handoff = (facts.get("handoff") or {}).get("state")
+    return int((args.check_fresh and (stale or handoff == "stale")) or (args.write_handoff and stale)
+               or (args.check_handoff and handoff != "current"))
 
 
 if __name__ == "__main__":

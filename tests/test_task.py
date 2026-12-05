@@ -11,7 +11,7 @@ from unittest import mock
 
 import yaml
 
-from sayso import approvals, draft_pack, gate, page, pin_pack, pins, questions, rebuild, rounds, status, task_pack, timing, validate
+from sayso import approvals, draft_pack, gate, page, pin_pack, pins, questions, rebuild, rounds, status, task_pack, test_links, timing, validate
 from test_pin import JOURNAL, SPEC_FILE, PinFixture
 
 DECISIONS = [{"id": "D-1-1", "title": "Ответ при недоступном Redis", "question": "что отвечать",
@@ -65,6 +65,49 @@ class TaskFixture(PinFixture):
 
 class TaskPackTests(TaskFixture):
 
+    def test_explicit_links_survive_a_clean_checkout_without_journal_or_new_signatures(self):
+        (self.spec / "change.yaml").write_text((self.spec / "change.yaml").read_text() + f"base: {self.head}\n")
+        self.sign([*self.closed_forks(), self.signature("S-1-1", verdict="approved")])
+        scenarios = self.spec / "scenarios.yaml"
+        scenarios.write_text(scenarios.read_text().replace("  source: jira\n", "  source: jira\n  tests:\n    - {name: прежняя запись} # оставить\n", 1))
+        sign = (self.spec / "approvals.yaml").read_bytes()
+        pinned = self.spec / "pins.yaml"
+        pinned.write_text("[] # подписи владельца\n")
+        self.build_task()
+        command = ["--pack", str(self.pack), "--scenario", "S-1-1", "--test", JOURNAL[1]["tests"][0]["name"], "--json"]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(test_links.main(command), 0)
+        found = json.loads(out.getvalue())["add"]
+        self.assertEqual([(row["scenario"], row["file"]) for row in found], [("S-1-1", SPEC_FILE)])
+        self.assertNotIn(JOURNAL[1]["tests"][0]["name"], scenarios.read_text())
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(test_links.main([*command, "--write"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["written"], ["S-1-1"])
+        self.assertIn("    - {name: прежняя запись} # оставить\n", scenarios.read_text())
+        self.assertEqual(((self.spec / "approvals.yaml").read_bytes(), pinned.read_text()), (sign, "[] # подписи владельца\n"))
+        self.assertEqual(gate.assess(self.spec)["debt"]["unsigned"][0]["id"], "S-1-2")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(test_links.main([*command, "--write"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["written"], [])
+
+        self.write(SPEC_FILE, (self.root / SPEC_FILE).read_text().replace("status mustBe 200", "status mustBe 202"))
+        self.git("add", "spec", SPEC_FILE)
+        self.git("commit", "-qm", "linked tests")
+        cloned = self.root / "clone"
+        self.git("clone", "-q", str(self.root), str(cloned))
+        pack = cloned / "pack"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(task_pack.main(["--spec", str(cloned / "spec/changes/KO-1"), "--repo", str(cloned), "--out", str(pack),
+                                             "--head", "HEAD", "--title", "KO-1"]), 0)
+            self.assertEqual(rebuild.main([str(pack), "--keep-pins"]), 0)
+        self.assertFalse((cloned / "local/journal.yaml").exists())
+        report = json.loads((pack / "test-coverage.json").read_text())
+        self.assertEqual(report["counts"], {"new": 0, "changed": 1, "linked": 1, "unlinked": 0})
+        pin = next(item for item in json.loads((pack / "claims.json").read_text())["items"] if item["id"] == "pin:S-1-1")
+        self.assertEqual([test["name"] for test in pin["pin"]["tests"]], [JOURNAL[1]["tests"][0]["name"]])
+        self.assertEqual((pin["pin"]["reds"], pin["pin"]["commits"], pin["pin"]["mutations"]), ([], [], []))
+
     def test_task_pack_and_handoff_report_unlinked_tests_without_new_gate_debt(self):
         change = self.spec / "change.yaml"
         change.write_text(change.read_text() + f"base: {self.head}\n")
@@ -81,6 +124,17 @@ class TaskPackTests(TaskFixture):
         self.assertIn("без привязки к применимому сценарию 1", self.output)
         self.assertIn("без привязки к применимому сценарию 1", status.report(facts))
         self.assertEqual(facts["gate"]["debt"], expected)
+
+    def test_status_reports_changed_test_report_instead_of_reusing_its_counts(self):
+        self.build_task()
+        report = self.pack / "test-coverage.json"
+        report.write_text(report.read_text() + "\n")
+        (self.pack / "claims.json").unlink()
+
+        facts = status.status(self.spec, self.pack, rebuild.load(self.pack))
+
+        self.assertEqual(facts["pack"]["changed_inputs"]["outputs"], ["claims.json", "test-coverage.json"])
+        self.assertEqual(facts["pack"]["test_coverage"]["state"], "unavailable")
 
     def test_journal_records_of_one_scenario_merge_into_one_pin_item(self):
         pin = self.build_task()["pin:S-1-1"]["pin"]
@@ -1801,6 +1855,7 @@ class TaskApproveTests(TaskFixture):
         self.assertEqual(filled, ["S-1-1", "S-1-2"])
         scenarios = {item["id"]: item for item in yaml.safe_load(path.read_text())}
         self.assertEqual((scenarios["S-1-1"]["tests"], scenarios["S-1-2"]["tests"]), ([test], [{"repo": "online", "name": "старый тест"}, test]))
+        self.assertNotIn("  tests: \n", path.read_text())
         self.assertEqual(pins.fill_tests(path, {"S-1-1": [test]}), [])
 
     def test_verdict_on_read_only_item_is_neither_resigned_nor_reported(self):

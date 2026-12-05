@@ -11,7 +11,7 @@ from sayso import page, pins, rounds, task_pack, validate
 
 OPTIONAL = (("repo_extra", "--repo-extra"), ("mutations", "--mutations"), ("weakening", "--weakening"), ("judge", "--judge"),
             ("verify", "--verify"), ("rework_done", "--rework-done"), ("config", "--config"),
-            ("slots", "--slots"), ("experiment", "--experiment"))
+            ("slots", "--slots"), ("experiment", "--experiment"), ("journal", "--journal"))
 DRAFT_CHECK = "draft-check.json"
 REBUILD_FAILURE = "rebuild-failure.json"
 
@@ -24,7 +24,7 @@ def load(pack):
 
 
 def task_args(saved, head):
-    args = ["--spec", saved["spec"], "--journal", saved["journal"], "--repo", saved["repo"], "--out", saved["out"],
+    args = ["--spec", saved["spec"], "--repo", saved["repo"], "--out", saved["out"],
             "--head", head, "--title", saved["title"], "--subtitle", saved.get("subtitle") or ""]
     for key, flag in OPTIONAL:
         if saved.get(key):

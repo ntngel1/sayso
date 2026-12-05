@@ -1,7 +1,6 @@
 import argparse
 from datetime import datetime
 from pathlib import Path
-import re
 import sys
 
 import yaml
@@ -9,9 +8,6 @@ import yaml
 from sayso import approvals, pin_pack, rounds
 
 PINS_FILE = "pins.yaml"
-ITEM_START = re.compile(r"^-\s+id:\s*(\S+)")
-TESTS_KEY = re.compile(r"^  tests:")
-NESTED = re.compile(r"^(\s{3,}\S|  - )")
 
 
 def build(pack, spec, journal, by, previous=(), now=None, prefix=""):
@@ -98,9 +94,10 @@ def approve_task(pack, spec_dir, journal_path, by, prefix):
     out = Path(spec_dir) / PINS_FILE
     previous = (yaml.safe_load(out.read_text()) or []) if out.exists() else []
     spec = approvals.load_draft(spec_dir)
-    journal = pin_pack.load_journal(journal_path)
+    journal = pin_pack.task_journal(spec, journal_path)
     entries, skipped = build(pack, spec, journal, by, previous, prefix=prefix)
-    entries, removed = prune(merge(previous, entries, journal), journal)
+    entries = merge(previous, entries, journal)
+    entries, removed = prune(entries, journal) if journal_path else (entries, [])
     entries = mark_stale(entries, current_bodies(pack, prefix))
     out.write_text(yaml.safe_dump(entries, allow_unicode=True, sort_keys=False, width=1000) if entries else "[]\n")
     for line in skipped:
@@ -169,43 +166,76 @@ def approved_tests(entries, repo):
 
 def same_test(old, new):
     if isinstance(old, dict):
-        return (old.get("suite"), old.get("name")) == (new["suite"], new["name"])
-    return str(old) == new["name"]
+        return (pin_pack.test_key(old) == pin_pack.test_key(new)
+                and (not old.get("repo") or not new.get("repo") or old["repo"] == new["repo"]))
+    return not new.get("suite") and str(old) == new["name"]
 
 
 def flow_line(test):
     return yaml.safe_dump([test], default_flow_style=True, allow_unicode=True, sort_keys=False, width=10 ** 6).strip()[1:-1]
 
 
+def following_line(text, node):
+    end = node.end_mark
+    if isinstance(node, (yaml.MappingNode, yaml.SequenceNode)) and not node.flow_style or not end.column:
+        return end.index - end.column
+    line_end = text.find("\n", end.index)
+    return len(text) if line_end < 0 else line_end + 1
+
+
 def fill_tests(path, tests):
-    """Дописывает `tests:` сценариев, прежние записи остаются. Файл правится построчно: комментарии в scenarios.yaml —
-    разделы потоков, safe_dump их бы стёр. Возвращает id сценариев, где список изменился."""
+    """Дописывает ссылки в YAML, сохраняя текст прежних записей и комментарии."""
     if not path.exists() or not tests:
         return []
-    lines = path.read_text().split("\n")
-    existing = {item.get("id"): item.get("tests") or [] for item in yaml.safe_load("\n".join(lines)) or []}
-    starts = [number for number, line in enumerate(lines) if ITEM_START.match(line)]
-    filled = []
-    for start, end in reversed(list(zip(starts, [*starts[1:], len(lines)]))):
-        scenario_id = ITEM_START.match(lines[start]).group(1)
-        merged = list(existing.get(scenario_id, []))
+    text = path.read_text()
+    existing = yaml.safe_load(text) or []
+    tree = yaml.compose(text)
+    edits, filled = [], []
+    for scenario, node in zip(existing, tree.value if tree else []):
+        scenario_id = scenario.get("id")
+        known = list(scenario.get("tests") or [])
+        added = []
         for test in tests.get(scenario_id, []):
-            if not any(same_test(old, test) for old in merged):
-                merged.append(test)
-        if len(merged) == len(existing.get(scenario_id, [])):
+            if not any(same_test(old, test) for old in [*known, *added]):
+                added.append(test)
+        if not added:
             continue
-        key = next((number for number in range(start, end) if TESTS_KEY.match(lines[number])), None)
-        if key is None:
-            first = last = max(number for number in range(start, end) if lines[number].startswith("  ") or number == start) + 1
+        key, value = next(((key, value) for key, value in node.value if key.value == "tests"), (None, None))
+        if node.flow_style and key is None:
+            start = node.end_mark.index - 1
+            edits.append((start, start, ", tests: [" + ", ".join(map(flow_line, added)) + "]"))
+        elif isinstance(value, yaml.SequenceNode) and value.flow_style and (value.value or node.flow_style):
+            start = value.end_mark.index - 1
+            separator = ", " if value.value and not text[value.value[-1].end_mark.index:start].lstrip().startswith(",") else ""
+            edits.append((start, start, separator + ", ".join(map(flow_line, added))))
+        elif isinstance(value, yaml.SequenceNode) and value.value:
+            start = following_line(text, value.value[-1])
+            indent = " " * value.start_mark.column
+            edits.append((start, start, appended_tests(text, start, indent, added)))
+        elif key is not None:
+            if not isinstance(value, (yaml.SequenceNode, yaml.ScalarNode)) or value.value not in ([], "", "null", "~"):
+                raise ValueError(f"{path}:{scenario_id}: tests — нужен список ссылок")
+            indent = " " * (key.start_mark.column + 2)
+            start = following_line(text, value)
+            value_start = key.end_mark.index + 1
+            edits.extend(((value_start, value.end_mark.index, ""), (start, start, appended_tests(text, start, indent, added))))
         else:
-            first, last = key, key + 1
-            while last < end and NESTED.match(lines[last]):
-                last += 1
-        lines[first:last] = ["  tests:", *[f"    - {flow_line(test)}" for test in merged]]
+            start = following_line(text, node.value[-1][1])
+            indent = " " * node.start_mark.column
+            prefix = "\n" if start and text[start - 1] != "\n" else ""
+            edits.append((start, start, prefix + indent + "tests:\n" + appended_tests("\n", 1, indent + "  ", added)))
         filled.append(scenario_id)
     if filled:
-        path.write_text("\n".join(lines))
-    return list(reversed(filled))
+        for start, end, replacement in sorted(edits, reverse=True):
+            text = text[:start] + replacement + text[end:]
+        yaml.safe_load(text)
+        path.write_text(text)
+    return filled
+
+
+def appended_tests(text, start, indent, tests):
+    prefix = "\n" if start and text[start - 1] != "\n" else ""
+    return prefix + "".join(f"{indent}- {flow_line(test)}\n" for test in tests)
 
 
 def prune(entries, journal):

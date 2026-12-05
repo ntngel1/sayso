@@ -344,8 +344,8 @@ def pin_items(spec, journal, locate, flow_by_scenario, pinned, signed=None, resu
                                for mutation in record["mutations"] for result in [mutation_result(results or {}, mutation)]]
         tests = []
         for test in record["tests"]:
-            prefix = str(test.get("module") or "").split("/")[0]
-            tests.append({**pin_pack.pinned_test(test, locate(test)), **({"repo": prefix} if prefix in extra_prefixes else {})})
+            repo = test.get("repo") or str(test.get("module") or "").partition("/")[0]
+            tests.append({**pin_pack.pinned_test(test, locate(test)), **({"repo": repo} if repo in extra_prefixes else {})})
         claim = pin_pack.pin_claim(scenario, flow_by_scenario[scenario["id"]], tests,
                                    {key: record[key] for key in ("reds", "green", "commits", "mutations")})
         claim = {**claim, "id": approvals.PIN_PREFIX + scenario["id"], "scenario": scenario["id"], "phase": "tests", "mode": "pin",
@@ -604,12 +604,17 @@ def convert(spec, journal, locate, head, signed, pinned, lock=None, slots=None, 
     return files, unknown
 
 
-def locate_test(adapter, root, extras, test):
+def locate_test(adapter, root, extras, test, primary=None):
     """Тело теста: модуль с префиксом соседнего репозитория ищется в его worktree без префикса, остальные — в основном."""
     module, suite, name = (str(test.get(key) or "") for key in pin_pack.TEST_KEYS)
-    prefix, _, rest = module.partition("/")
-    if prefix in extras:
-        return adapter.test_source(extras[prefix], rest, suite, name)
+    prefix, separator, rest = module.partition("/")
+    repo = test.get("repo")
+    if separator and prefix in extras:
+        return adapter.test_source(extras[prefix], rest, suite, name) if repo in (None, "", prefix) else None
+    if repo in extras:
+        return adapter.test_source(extras[repo], module, suite, name)
+    if repo and primary and repo not in (primary, "primary"):
+        return None
     return adapter.test_source(root, module, suite, name)
 
 
@@ -624,7 +629,8 @@ def resolved_list(value):
 
 def saved_args(args, head):
     """Аргументы сборки для `sayso rebuild`: пути абсолютные, чтобы пересборка не зависела от каталога запуска."""
-    return {"spec": str(Path(args.spec).resolve()), "journal": str(Path(args.journal).resolve()), "repo": str(Path(args.repo).resolve()),
+    return {"spec": str(Path(args.spec).resolve()), "journal": str(Path(args.journal).resolve()) if args.journal else "",
+            "repo": str(config.repo_root(args.repo).resolve()),
             "repo_extra": ",".join(f"{prefix}={extra_text(Path(path).resolve(), sha)}" for prefix, (path, sha) in repo_extras(args.repo_extra).items()),
             "mutations": resolved_list(args.mutations), "weakening": str(Path(args.weakening).resolve()) if args.weakening else "",
             "judge": str(Path(args.judge).resolve()) if args.judge else "",
@@ -640,7 +646,7 @@ def write_task_files(spec_dir, change, root, head, settings):
         return "files.yaml задачи не пишется: нет base в change.yaml"
     tests = [test for items in archive.plan(spec_dir, None, {})[0].values() for scenario in items["scenario"] for test in scenario.get("tests") or []]
     try:
-        paths = files.task_files(root, change["base"], settings, tests, head)
+        paths = files.task_files(root, change["base"], settings, tests, head, (change.get("repos") or ["primary"])[0])
     except (ValueError, FileNotFoundError, subprocess.CalledProcessError) as error:
         return f"files.yaml задачи не записан: {(getattr(error, 'stderr', None) or str(error)).strip()}"
     files.write(spec_dir, paths)
@@ -656,7 +662,7 @@ def kept_responder(path):
 def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Один пакет консоли на задачу: развилки и переподписи спеки, «тест про это» по журналу, подписанное — для чтения")
     parser.add_argument("--spec", required=True, help="каталог спеки изменения spec/changes/KO-<n> с approvals.yaml и pins.yaml")
-    parser.add_argument("--journal", required=True, help="журнал исполнителя journal.yaml")
+    parser.add_argument("--journal", help="журнал исполнителя journal.yaml; без него — только ссылки из scenarios.yaml")
     parser.add_argument("--repo", required=True, help="worktree с кодом и тестами")
     parser.add_argument("--out", required=True, help="каталог пакета; verdicts.json и пачки в нём не трогаются")
     parser.add_argument("--head", required=True, help="коммит worktree, по которому собран пакет")
@@ -703,23 +709,24 @@ def main(argv=None, prog=None):
             print(f"--experiment {args.experiment}: ожидается slots:N", file=sys.stderr)
             return 1
         experiment = int(count)
-    journal = pin_pack.load_journal(args.journal)
+    journal = pin_pack.task_journal(spec, args.journal)
+    primary = (spec["change"].get("repos") or ["primary"])[0]
     files, unknown = convert(spec, journal,
-                             lambda test: locate_test(adapter, root, extras, test), head, signed, pinned, lock,
+                             lambda test: locate_test(adapter, root, extras, test, primary), head, signed, pinned, lock,
                              load_slots(args.slots) if args.slots else None, experiment,
                              lambda wanted: signed_versions(root, spec_dir, wanted),
                              verify_items(args.verify, spec) if args.verify and (Path(args.verify) / "compare.yaml").exists() else None,
                              mutation_items(args.mutations) if args.mutations else None, tuple(extras),
                              weakening_items(args.weakening) if args.weakening else None, judge_items(args.judge) if args.judge else None)
     out = Path(args.out)
-    coverage = test_coverage.build(spec, journal, signed, inputs["repositories"], settings["test_index"])
+    coverage = test_coverage.build(spec, journal if args.journal else [], signed, inputs["repositories"], settings["test_index"])
     files[test_coverage.REPORT] = coverage
     for name, data in files.items():
         rounds.write_json(out / name, data)
     rounds.write_json(out / rounds.SCOPE_FILE, draft_pack.scope_of(spec["change"], head))
     products = product_items(spec, signed, {record["id"]: record for record in records})
     rounds.write_json(out / approvals.PRODUCT_PACK, {"head": head, "items": products})
-    rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": str(Path(args.journal).resolve()),
+    rounds.write_json(out / approvals.TASK_FILE, {"head": head, "spec": str(spec_dir.resolve()), "journal": saved["journal"],
                                                   "repo_extra": {prefix: extra_text(path, neighbours[prefix][1]) for prefix, path in extras.items()}, **lock})
     sessions = {key: value for key, value in (("session", args.session), ("codex_session", args.codex_session)) if value}
     (out / PACK_ARGS).write_text(yaml.safe_dump({**saved, **sessions, **kept_responder(out / PACK_ARGS)},
@@ -729,7 +736,8 @@ def main(argv=None, prog=None):
     queued = [item for item in items if item.get("queue") and not item.get("group")] + grouped[:1]
     summary = {"title": args.title, "subtitle": args.subtitle, "head": head, "branch": "", "total": len(queued), "draft": False, "pin": False, "task": True}
     (out / "pack.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1))
-    rounds.write_json(out / freshness.MANIFEST, inputs)
+    outputs = [*files, rounds.SCOPE_FILE, approvals.PRODUCT_PACK, approvals.TASK_FILE]
+    rounds.write_json(out / freshness.MANIFEST, {**inputs, "outputs": {name: freshness.digest(out / name) for name in outputs}})
     for scenario_id in unknown:
         print(f"Пропущено: {scenario_id}: такого сценария в спеке нет")
     missing = [f"{item['scenario']}: {test['suite']} «{test['name']}»" for item in items if "pin" in item for test in item["pin"]["tests"] if not test["found"]]

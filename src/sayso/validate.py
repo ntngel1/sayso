@@ -813,13 +813,7 @@ def test_locator(repo, repo_extra="", config_path=None):
     adapter = adapters.load(config.load(config_path, root)["test_index"])
     extras = {prefix: config.repo_root(path) for prefix, (path, _) in task_pack.repo_extras(repo_extra).items()}
 
-    def locate(test):
-        found = task_pack.locate_test(adapter, root, extras, test)
-        if found is None and test.get("repo") in extras:
-            found = adapter.test_source(extras[test["repo"]], *(str(test.get(key) or "") for key in ("module", "suite", "name")))
-        return found
-
-    return locate
+    return lambda test: task_pack.locate_test(adapter, root, extras, test)
 
 
 def check_journal(spec_dir, journal_path, locate):

@@ -479,8 +479,8 @@ def draft_status(inputs):
 
 def watched_state(saved, inputs):
     """Что пересобирает пакет: время изменения файлов спеки, журнала, результатов мутаций, ослаблений, вердиктов судьи и HEAD репозитория."""
-    paths = [path for path in Path(saved["spec"]).glob("*") if path.is_file()] + [Path(saved["journal"])]
-    paths += [Path(saved[key]) for key in ("weakening", "judge") if saved.get(key)]
+    paths = [path for path in Path(saved["spec"]).glob("*") if path.is_file()]
+    paths += [Path(saved[key]) for key in ("journal", "weakening", "judge") if saved.get(key)]
     for part in (Path(part) for part in (saved.get("mutations") or "").split(",") if part):
         paths += sorted(part.rglob("mutations.json")) if part.is_dir() else [part]
     head = subprocess.run(["git", "-C", saved["repo"], "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
