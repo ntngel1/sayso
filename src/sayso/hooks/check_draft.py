@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
@@ -20,18 +19,44 @@ def draft_dir(file_path):
 
 
 def draft_errors(spec):
+    command = ["sayso", "validate", "draft", "--spec", str(spec), "--json"]
     try:
-        result = subprocess.run(["sayso", "validate", "draft", "--spec", str(spec), "--json"],
-                                capture_output=True, text=True, timeout=TIMEOUT)
-        return json.loads(result.stdout).get("errors") or []
-    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
-        return []
+        result = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(str(error)) from error
+    return validator_errors(result)
+
+
+def validator_errors(result):
+    if result.returncode not in (0, 1):
+        detail = result.stderr.strip().splitlines()
+        raise RuntimeError(detail[-1] if detail else f"`sayso validate draft` завершился с кодом {result.returncode}")
+    try:
+        errors = json.loads(result.stdout)["errors"]
+    except (ValueError, KeyError, TypeError) as error:
+        detail = result.stderr.strip().splitlines()
+        raise RuntimeError(detail[-1] if detail else "`sayso validate draft` не вернул отчёт JSON с полем errors") from error
+    if (not isinstance(errors, list) or any(not isinstance(error, dict) for error in errors)
+            or bool(errors) != (result.returncode == 1)):
+        raise RuntimeError("`sayso validate draft` вернул некорректный отчёт JSON")
+    return errors
 
 
 def reason(name, errors):
     lines = [f"{error.get('where')}: {error.get('message')}" for error in errors[:MAX_LINES]]
     more = [f"и ещё {len(errors) - MAX_LINES}"] if len(errors) > MAX_LINES else []
     return "\n".join([f"Черновик спеки с ошибками после правки {name}, исправь до следующего шага:", *lines, *more])
+
+
+def check_specs(specs, codex=False):
+    found = []
+    for spec, name in specs.items():
+        try:
+            if errors := draft_errors(spec):
+                found.append(reason(name, errors))
+        except RuntimeError as error:
+            found.append(f"Не удалось проверить черновик {spec}: {error}")
+    return post_errors("\n".join(found), codex) if found else 0
 
 
 def main(codex=False):
@@ -41,17 +66,12 @@ def main(codex=False):
         return 0
     if not isinstance(event, dict):
         return 0
-    if not shutil.which("sayso"):
-        return 0
     try:
         edited = [path for edit in changes(event) for path in paths(edit, event.get("cwd") or ".")]
     except ValueError:
         return 0
-    specs = {draft_dir(path): path.name for path in edited if draft_dir(path)}
-    found = [reason(name, errors) for spec, name in specs.items() if (errors := draft_errors(spec))]
-    if found:
-        return post_errors("\n".join(found), codex)
-    return 0
+    specs = {folder: path.name for path in edited if (folder := draft_dir(path))}
+    return check_specs(specs, codex)
 
 
 if __name__ == "__main__":

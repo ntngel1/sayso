@@ -133,6 +133,62 @@ class CodexShellTests(unittest.TestCase):
 
         self.assertEqual(self.run_guard(command), {})
 
+    def test_shell_heredoc_can_filter_log_lines_by_protected_filename(self):
+        command = """python3 - <<'PY'
+from pathlib import Path
+for line in Path('session.log').read_text().splitlines():
+    if 'verdicts.json' in line:
+        print(line)
+PY"""
+
+        self.assertEqual(self.run_guard(command), {})
+
+    def test_shell_heredoc_can_read_protected_json_with_pathlib(self):
+        command = """python3 - <<'PY'
+import json
+from pathlib import Path
+print('Оценки', json.loads(Path('local/pack/verdicts.json').read_text()))
+PY
+tail -3 session.log"""
+
+        self.assertEqual(self.run_guard(command), {})
+
+    def test_shell_heredoc_read_keeps_other_uses_of_the_same_filename_protected(self):
+        command = """python3 - <<'PY'
+from pathlib import Path
+print(Path('verdicts.json').read_text())
+Path('verdicts.json').write_text('{}')
+PY"""
+
+        self.assertIn("verdicts.json", self.run_guard(command)["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_shell_jq_can_read_protected_json(self):
+        command = """jq '{"pin:S-1": .["pin:S-1"]}' local/pack/verdicts.json"""
+
+        self.assertEqual(self.run_guard(command), {})
+
+    def test_shell_sed_can_print_multiple_address_ranges(self):
+        command = """sed -n '/"pin:S-1"/,+12p; /"pin:S-2"/,+12p' local/pack/verdicts.json"""
+
+        self.assertEqual(self.run_guard(command), {})
+
+    def test_shell_sed_with_write_options_keeps_signature_protection(self):
+        for command in ("sed -n '1p' -i pins.yaml", "sed -n '/first/,/last/w pins.yaml' notes.txt"):
+            with self.subTest(command=command):
+                self.assertIn("pins.yaml", self.run_guard(command)["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_shell_jq_cannot_redirect_output_to_protected_file(self):
+        result = self.run_guard("jq . verdicts.json > pins.yaml")
+
+        self.assertIn("pins.yaml", result["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_shell_allows_commit_and_push_with_log_redirection(self):
+        for command in ("git add spec/change.yaml\ngit commit -m 'Align coverage baseline' > commit.log 2>&1",
+                        "git commit --amend --no-edit > commit.log 2>&1",
+                        "git push --force-with-lease origin feature > push.log 2>&1"):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_guard(command), {})
+
     def test_shell_heredoc_accepts_several_markers_and_tab_indentation(self):
         command = "cat <<'FIRST' <<-\"SECOND\"\nIt's first.\nFIRST\n\tIt's second.\n\tSECOND\nprintf done"
 
@@ -188,6 +244,49 @@ class CodexShellTests(unittest.TestCase):
         self.assertEqual(validate.call_count, 1)
         self.assertEqual(validate.call_args.args, (spec,))
         self.assertIn("Ошибка", error.getvalue())
+
+    def run_draft(self, cwd=None):
+        event = self.event("git status", cwd=str(cwd or self.root))
+        with (mock.patch("sys.stdin", io.StringIO(json.dumps(event))),
+              contextlib.redirect_stderr(io.StringIO()) as error):
+            code = codex.main("draft")
+        return code, error.getvalue()
+
+    def test_post_shell_without_draft_is_a_no_op(self):
+        (self.root / "ordinary.txt").write_text("ordinary")
+
+        self.assertEqual(self.run_draft(), (0, ""))
+
+    def test_post_shell_outside_git_is_a_no_op(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.run_draft(folder), (0, ""))
+
+    def test_post_shell_reports_git_failure(self):
+        calls = [subprocess.CompletedProcess(["git"], 0, f"{self.root}\n", ""),
+                 subprocess.CompletedProcess(["git"], 128, "", "fatal: index file corrupt\n")]
+        with mock.patch.object(shell_guard.subprocess, "run", side_effect=calls):
+            code, error = self.run_draft()
+
+        self.assertEqual(code, 2)
+        self.assertIn("git ls-files: fatal: index file corrupt", error)
+
+    def test_post_shell_reports_unrecognizable_validator_report(self):
+        spec = self.root / "spec"
+        spec.mkdir()
+        (spec / "change.yaml").write_text("task: KO-1\n")
+        run = subprocess.run
+
+        def subprocess_result(command, **kwargs):
+            if command[0] == "sayso":
+                return subprocess.CompletedProcess(command, 0, "{}", "")
+            return run(command, **kwargs)
+
+        with mock.patch.object(check_draft.subprocess, "run", side_effect=subprocess_result):
+            code, error = self.run_draft()
+
+        self.assertEqual(code, 2)
+        self.assertIn(f"Не удалось проверить черновик {spec}", error)
+        self.assertIn("не вернул отчёт JSON с полем errors", error)
 
     def test_cli_shell_guard_uses_native_bash_event(self):
         result = subprocess.run([sys.executable, "-m", "sayso.cli", "hook", "guard", "--codex"],

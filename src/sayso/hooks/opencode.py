@@ -74,5 +74,7 @@ def main(action):
         return code
     result = json.loads(output.getvalue()) if output.getvalue().strip() else {}
     reason = result.get("reason") or result.get("hookSpecificOutput", {}).get("permissionDecisionReason")
+    if action == "stop" and result.get("systemMessage"):
+        reason = "\n".join(filter(None, (reason, result["systemMessage"])))
     print(json.dumps({"reason": reason} if reason else {}, ensure_ascii=False))
     return 0

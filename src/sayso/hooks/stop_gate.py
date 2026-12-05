@@ -1,11 +1,14 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import time
 
+import yaml
+
+from sayso import rebuild
+from sayso.hooks import check_draft
 from sayso.hooks.common import session_id
 
 TIMEOUT = 8
@@ -56,11 +59,18 @@ def find_packs(cwd):
 
 
 def task_status(pack, cwd):
-    """Старые пакеты без pack.yaml, пакеты других worktree и заархивированные спеки агент этого хода не исправит:
-    `status` на них падает или называет чужой repo — пакет пропускается молча."""
+    try:
+        saved = rebuild.load(pack)
+    except FileNotFoundError:
+        return None
+    if not isinstance(saved, dict) or not all(isinstance(saved.get(key), str) and saved[key] for key in ("repo", "spec")):
+        raise HookError("в pack.yaml нужны пути repo и spec")
+    if Path(saved["repo"]).resolve() != cwd or not Path(saved["spec"]).is_dir():
+        return None
     result = run(["sayso", "status", "--pack", str(pack), "--json"], cwd)
     if result.returncode != 0:
-        return None
+        detail = result.stderr.strip().splitlines()
+        raise HookError(detail[-1] if detail else f"`sayso status` завершился с кодом {result.returncode}")
     facts = json.loads(result.stdout)
     if Path(facts["pack"]["repo"]).resolve() != cwd or not Path(facts["spec"]).is_dir():
         return None
@@ -68,13 +78,8 @@ def task_status(pack, cwd):
 
 
 def draft_errors(facts, cwd):
-    """draft-check.json пакета мог устареть, если агент исправил спеку и не пересобрал: проверяется сама спека.
-    Сбой валидатора не мешает остальным проверкам пакета."""
-    try:
-        result = run(["sayso", "validate", "draft", "--spec", facts["spec"], "--json"], cwd)
-        return json.loads(result.stdout).get("errors") or []
-    except (HookError, ValueError, AttributeError):
-        return []
+    result = run(["sayso", "validate", "draft", "--spec", facts["spec"], "--json"], cwd)
+    return check_draft.validator_errors(result)
 
 
 def unproven(pack, state):
@@ -140,20 +145,30 @@ def main():
         return 0
     cwd = Path(event.get("cwd") or os.getcwd()).resolve()
     packs = find_packs(cwd)
-    if not packs or not shutil.which("sayso"):
-        return 0
-    found = []
-    try:
-        for done, pack in enumerate(packs):
+    found, warnings = [], []
+    for done, pack in enumerate(packs):
+        try:
             facts = task_status(pack, cwd)
-            found += check(pack, facts, draft_errors(facts, cwd), session_id(event)) if facts else []
-    except OutOfTime:
-        print(f"sayso stop-хук: не успел проверить {len(packs) - done} пакетов", file=sys.stderr)
-    except (HookError, OSError, ValueError, KeyError) as error:
-        print(f"sayso stop-хук пропущен: {error}", file=sys.stderr)
-        return 0
+            if not facts:
+                continue
+            try:
+                errors = draft_errors(facts, cwd)
+            except (HookError, RuntimeError) as error:
+                warnings.append(f"{pack}: не удалось проверить черновик: {error}")
+                errors = []
+            found += check(pack, facts, errors, session_id(event))
+        except OutOfTime:
+            warnings.append(f"не успел проверить {len(packs) - done} пакетов")
+            break
+        except (HookError, OSError, ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError) as error:
+            warnings.append(f"{pack}: не удалось проверить пакет: {error}")
+    output = {}
     if found:
-        print(json.dumps({"decision": "block", "reason": "\n".join(found)}, ensure_ascii=False))
+        output.update(decision="block", reason="\n".join(found))
+    if warnings:
+        output["systemMessage"] = "Проверка sayso перед завершением хода:\n" + "\n".join(warnings)
+    if output:
+        print(json.dumps(output, ensure_ascii=False))
     return 0
 
 

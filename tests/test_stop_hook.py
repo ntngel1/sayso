@@ -11,9 +11,13 @@ import yaml
 
 HOOK = Path(__file__).parent.parent / "src" / "sayso" / "hooks" / "stop_gate.py"
 FAKE_SAYSO = """#!/bin/sh
-[ "$1 $2 $4" = "status --pack --json" ] && cat "$(dirname "$0")/status.json"
-[ "$1 $2 $3 $5" = "validate draft --spec --json" ] && cat "$(dirname "$0")/draft.json" 2>/dev/null
-exit 0
+if [ "$1 $2 $4" = "status --pack --json" ]; then
+    cat "$(dirname "$0")/status.json"
+    exit $?
+fi
+draft="$(dirname "$0")/draft.json"
+cat "$draft"
+grep -Fq '"errors": []' "$draft"
 """
 
 
@@ -37,6 +41,7 @@ class StopHookTests(unittest.TestCase):
         sayso = self.bin / "sayso"
         sayso.write_text(FAKE_SAYSO)
         sayso.chmod(0o755)
+        (self.bin / "draft.json").write_text('{"errors": [], "warnings": []}')
         self.status()
 
     def write_args(self, pack, saved):
@@ -220,29 +225,57 @@ class StopHookTests(unittest.TestCase):
         self.assertEqual(self.run_hook(), (0, None))
 
     def test_task_pack_of_other_worktree_stays_silent(self):
-        self.status(repo=str(self.home), behind=True, stale_items=["C-1"])
+        self.write_args(self.pack, {**self.saved, "repo": str(self.home)})
+        (self.bin / "sayso").write_text("#!/bin/sh\necho 'broken worktree' >&2\nexit 2\n")
 
         self.assertEqual(self.run_hook(), (0, None))
 
     def test_archived_spec_stays_silent(self):
         (self.repo / "spec" / "changes" / "KO-1").rmdir()
-        self.pack_behind()
+        (self.bin / "sayso").write_text("#!/bin/sh\necho 'missing spec' >&2\nexit 2\n")
 
         code, output, errors = self.run_hook_with_errors()
 
         self.assertEqual((code, output, errors), (0, None, ""))
 
-    def test_missing_sayso_stays_silent(self):
+    def test_missing_sayso_is_reported_for_an_active_pack(self):
+        code, output = self.run_hook(with_sayso=False)
+
+        self.assertEqual(code, 0)
+        self.assertNotIn("decision", output)
+        self.assertIn("sayso", output["systemMessage"])
+
+    def test_active_pack_status_failure_is_reported_without_blocking(self):
+        (self.bin / "sayso").write_text("#!/bin/sh\necho 'status: повреждён индекс Git' >&2\nexit 2\n")
+
+        code, output, errors = self.run_hook_with_errors(codex=True)
+
+        self.assertEqual((code, errors), (0, ""))
+        self.assertNotIn("decision", output)
+        self.assertIn(f"{self.pack}: не удалось проверить пакет: status: повреждён индекс Git", output["systemMessage"])
+
+    def test_draft_validator_failure_preserves_status_findings(self):
         self.pack_behind()
+        (self.bin / "draft.json").write_text("not json")
 
-        self.assertEqual(self.run_hook(with_sayso=False), (0, None))
+        code, output = self.run_hook()
 
-    def test_pack_whose_status_fails_is_skipped_silently(self):
-        (self.bin / "sayso").write_text("#!/bin/sh\necho 'status: нет pack.yaml' >&2\nexit 2\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(output["decision"], "block")
+        self.assertIn("sayso rebuild", output["reason"])
+        self.assertIn(f"{self.pack}: не удалось проверить черновик:", output["systemMessage"])
 
-        code, output, errors = self.run_hook_with_errors()
+    def test_status_failure_does_not_skip_other_packs(self):
+        other = self.pack.parent / "ko-2"
+        shutil.copytree(self.pack, other)
+        self.pack_behind()
+        (self.bin / "sayso").write_text("#!/bin/sh\n" + f'if [ "$3" = "{self.pack}" ]; then echo "boom" >&2; exit 3; fi\n'
+                                       + FAKE_SAYSO.partition("\n")[2])
 
-        self.assertEqual((code, output, errors), (0, None, ""))
+        _, output = self.run_hook()
+
+        self.assertIn(f"{self.pack}: не удалось проверить пакет: boom", output["systemMessage"])
+        self.assertIn(f"{other}: собран не на голове worktree", output["reason"])
 
     def test_hook_asks_status_once_per_pack(self):
         (self.bin / "sayso").write_text(f"#!/bin/sh\necho \"$@\" >> {self.bin / 'calls.txt'}\n" + FAKE_SAYSO.partition("\n")[2])
@@ -252,12 +285,16 @@ class StopHookTests(unittest.TestCase):
 
         self.assertEqual((self.bin / "calls.txt").read_text(), f"status --pack {self.pack} --json\nvalidate draft --spec {self.saved['spec']} --json\n")
 
-    def test_failing_command_does_not_block(self):
-        (self.bin / "sayso").write_text("#!/bin/sh\necho boom >&2\nexit 3\n")
+    def test_opencode_receives_validator_failure(self):
+        (self.bin / "draft.json").write_text("not json")
+        env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "REVIEW_PACK_HOME": str(self.home)}
+        event = {"cwd": str(self.repo)}
 
-        code, output = self.run_hook()
+        result = subprocess.run([sys.executable, "-m", "sayso.cli", "hook", "stop", "--opencode"],
+                                input=json.dumps(event), capture_output=True, text=True, env=env)
 
-        self.assertEqual((code, output), (0, None))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"{self.pack}: не удалось проверить черновик:", json.loads(result.stdout)["reason"])
 
 
 if __name__ == "__main__":

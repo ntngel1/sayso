@@ -74,8 +74,7 @@ class OpenCodeTests(unittest.TestCase):
             (self.root / folder).mkdir()
             (self.root / folder / "change.yaml").write_text("task: T-1\n")
         patch = "*** Begin Patch\n*** Add File: one/scenarios.yaml\n+[]\n*** Add File: two/scenarios.yaml\n+[]\n*** End Patch"
-        with (mock.patch.object(check_draft.shutil, "which", return_value="sayso"),
-              mock.patch.object(check_draft, "draft_errors", return_value=[{"where": "spec", "message": "Ошибка"}]) as validate):
+        with mock.patch.object(check_draft, "draft_errors", return_value=[{"where": "spec", "message": "Ошибка"}]) as validate:
             result = self.hook("patch", {"patchText": patch}, "draft")
         self.assertEqual(validate.call_count, 2)
         self.assertIn("Ошибка", result["reason"])

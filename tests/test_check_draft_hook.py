@@ -20,7 +20,8 @@ SPEC.loader.exec_module(check_draft)
 
 
 def real_validator(command, **_):
-    return subprocess.CompletedProcess(command, 1, stdout=validate.check_draft(command[4]).json(), stderr="")
+    report = validate.check_draft(command[4])
+    return subprocess.CompletedProcess(command, int(bool(report.errors)), stdout=report.json(), stderr="")
 
 
 class CheckDraftHookTests(unittest.TestCase):
@@ -38,9 +39,9 @@ class CheckDraftHookTests(unittest.TestCase):
         for name, data in files.items():
             (self.draft / name).write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False))
 
-    def run_hook(self, file_path, sayso="/usr/local/bin/sayso", runner=real_validator):
+    def run_hook(self, file_path, runner=real_validator):
         event = {"tool_name": "Edit", "tool_input": {"file_path": str(file_path)}, "cwd": str(self.repo)}
-        with (mock.patch.object(check_draft.shutil, "which", return_value=sayso), mock.patch.object(check_draft.subprocess, "run", side_effect=runner),
+        with (mock.patch.object(check_draft.subprocess, "run", side_effect=runner),
               mock.patch("sys.stdin", io.StringIO(json.dumps(event))), contextlib.redirect_stdout(io.StringIO()) as out):
             code = check_draft.main()
         return code, json.loads(out.getvalue()) if out.getvalue().strip() else None
@@ -82,16 +83,22 @@ class CheckDraftHookTests(unittest.TestCase):
         lines = output["reason"].splitlines()
         self.assertEqual((len(lines), lines[12], lines[-1]), (14, "scenarios.yaml:S-7-11: ошибка", "и ещё 3"))
 
-    def test_missing_sayso_stays_silent(self):
+    def test_missing_sayso_reports_checker_failure(self):
         self.broken()
 
-        self.assertEqual(self.run_hook(self.draft / "scenarios.yaml", sayso=None), (0, None))
+        code, output = self.run_hook(self.draft / "scenarios.yaml", runner=FileNotFoundError("sayso"))
+        self.assertEqual((code, output["decision"]), (0, "block"))
+        self.assertIn("Не удалось проверить черновик", output["reason"])
+        self.assertIn("sayso", output["reason"])
 
-    def test_failing_validator_stays_silent(self):
+    def test_failing_validator_reports_checker_failure(self):
         self.broken()
         runner = lambda command, **_: subprocess.CompletedProcess(command, 2, stdout="", stderr="Traceback")
 
-        self.assertEqual(self.run_hook(self.draft / "scenarios.yaml", runner=runner), (0, None))
+        code, output = self.run_hook(self.draft / "scenarios.yaml", runner=runner)
+        self.assertEqual((code, output["decision"]), (0, "block"))
+        self.assertIn("Не удалось проверить черновик", output["reason"])
+        self.assertIn("Traceback", output["reason"])
 
 
 if __name__ == "__main__":

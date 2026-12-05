@@ -68,7 +68,6 @@ class CodexHookTests(unittest.TestCase):
             (self.root / name / "change.yaml").write_text("task: KO-1\n")
         patch = "*** Begin Patch\n*** Add File: one/scenarios.yaml\n+[]\n*** Add File: two/scenarios.yaml\n+[]\n*** End Patch"
         with (mock.patch("sys.stdin", io.StringIO(json.dumps(self.event(patch)))),
-              mock.patch.object(check_draft.shutil, "which", return_value="sayso"),
               mock.patch.object(check_draft, "draft_errors", return_value=[{"where": "scenarios.yaml", "message": "Ошибка"}]) as validate,
               contextlib.redirect_stderr(io.StringIO()) as error):
             code = check_draft.main(codex=True)

@@ -1,3 +1,4 @@
+import ast
 import glob
 import io
 import os
@@ -7,16 +8,19 @@ import shlex
 import subprocess
 
 from sayso.hooks import check_draft, guard_approvals
-from sayso.hooks.common import post_errors
 
 
-READERS = {"cat", "head", "tail", "less", "more", "wc", "stat", "ls", "file", "diff", "cmp", "sha256sum", "shasum"}
+READERS = {"cat", "head", "tail", "less", "more", "wc", "stat", "ls", "file", "diff", "cmp", "sha256sum", "shasum", "jq"}
 SEPARATORS = {";", "&&", "||", "|", "&", "\n"}
 PROTECTED = re.compile(r"(?<![\w.-])(?:" + "|".join(re.escape(name) for name in guard_approvals.PROTECTED) + r")(?![\w.-])")
 GIT_WRITERS = {"checkout", "switch", "restore", "reset", "clean", "apply", "read-tree", "stash", "merge", "rebase", "cherry-pick", "revert"}
 PUNCTUATION = ";&|<>()\n"
 HEREDOC = re.compile(r"""(?<![<\\])<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([\w.-]+))(?=$|[\s;&|<>()])""")
 BODY_WORD = re.compile(r"""'([^'\n]+)'|"([^"\n]+)"|([^\s'"`\\;<>|&(){}\[\],=]+)""")
+PYTHON_STDIN = re.compile(r"python(?:3(?:\.[0-9]+)?)?[ \t]+-[ \t]*")
+SED_ADDRESS = r"(?:[0-9]+|\$|/(?:[^/\\\n]|\\.)*/)"
+SED_PRINT = rf"[ \t]*(?:{SED_ADDRESS}(?:[ \t]*,[ \t]*(?:{SED_ADDRESS}|\+[0-9]+))?)?[ \t]*p[ \t]*"
+SED_PRINT_SCRIPT = re.compile(rf"{SED_PRINT}(?:[;\n]{SED_PRINT})*[;\n]?")
 
 
 class ShellInput(io.StringIO):
@@ -52,7 +56,8 @@ def readonly(words):
     if command in ("rg", "grep"):
         return not any(word in ("--pre", "--pre-glob") or word.startswith("--pre=") for word in words[1:])
     if command == "sed":
-        return len(words) > 2 and words[1] == "-n" and bool(re.fullmatch(r"[0-9,$/\\.*^ -]+p", words[2]))
+        return (len(words) > 2 and words[1] == "-n" and bool(SED_PRINT_SCRIPT.fullmatch(words[2]))
+                and (words[3:4] == ["--"] or not any(word.startswith("-") for word in words[3:])))
     if command == "git":
         return len(words) > 1 and words[1] in ("status", "diff", "show", "log", "ls-files", "rev-parse", "add", "commit") and not any(word.startswith(("--output", "--ext-diff", "--textconv")) for word in words)
     return False
@@ -116,7 +121,10 @@ def heredoc_markers(prefix, line):
         except ValueError:
             continue
         if header[-2:] == [("<<", True), ("SAYSO_HEREDOC_END", False)]:
-            yield match[1] == "-", match[2] or match[3] or match[4]
+            tail = line[match.end():].strip()
+            quoted = bool(match[2] or match[3])
+            python = quoted and bool(PYTHON_STDIN.fullmatch(line[:match.start()].lstrip())) and (not tail or tail.startswith("#"))
+            yield match[1] == "-", match[2] or match[3] or match[4], python
 
 
 def heredocs(command):
@@ -125,7 +133,7 @@ def heredocs(command):
     for line in lines:
         markers = list(heredoc_markers("".join(commands), line)) if "<<" in line else []
         commands.append(line)
-        for strip_tabs, marker in markers:
+        for strip_tabs, marker, python in markers:
             if line.endswith("\\\n"):
                 raise ValueError("Разбор here-document с переносом объявления не поддержан")
             body = []
@@ -133,10 +141,10 @@ def heredocs(command):
                 candidate = content.lstrip("\t") if strip_tabs else content
                 if candidate.removesuffix("\n") == marker:
                     break
-                body.append(content)
+                body.append(candidate)
             else:
                 raise ValueError(f"Не закрыт here-document {marker}")
-            bodies.append("".join(body))
+            bodies.append(("".join(body), python))
     return "".join(commands), bodies
 
 
@@ -164,7 +172,37 @@ def shell_reason(shell_tokens, cwds):
     return ""
 
 
-def body_reason(body, cwds):
+def python_read_literals(tree):
+    pathlib_path = any(isinstance(node, ast.ImportFrom) and node.module == "pathlib" and not node.level
+                       and any(name.name == "Path" and name.asname is None for name in node.names) for node in tree.body)
+    for node in ast.walk(tree):
+        match node:
+            case ast.Compare(left=ast.Constant() as literal, ops=[ast.In() | ast.NotIn()]):
+                yield literal
+            case ast.Call(func=ast.Attribute(
+                    value=ast.Call(func=ast.Name(id="Path"), args=[ast.Constant() as literal], keywords=[]),
+                    attr="read_text" | "read_bytes"), args=[], keywords=[]) if pathlib_path:
+                yield literal
+
+
+def without_python_reads(body):
+    try:
+        tree = ast.parse(body)
+    except SyntaxError:
+        return body
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").encode().split(b"\n")
+    for literal in python_read_literals(tree):
+        if (isinstance(literal.value, str) and guard_approvals.AMENDMENT_MARK not in literal.value
+                and literal.lineno == literal.end_lineno):
+            start, end = literal.col_offset, literal.end_col_offset
+            line = lines[literal.lineno - 1]
+            lines[literal.lineno - 1] = line[:start] + b"''".ljust(end - start) + line[end:]
+    return b"\n".join(lines).decode()
+
+
+def body_reason(body, cwds, python):
+    if python:
+        body = without_python_reads(body)
     if found := PROTECTED.search(body):
         name = found.group()
         return guard_approvals.REASON.format(name=name, writer=guard_approvals.PROTECTED[name])
@@ -193,24 +231,25 @@ def reason(event):
     shell, bodies = heredocs(command)
     if found := shell_reason(tokens(shell), cwds):
         return found
-    return next((found for body in bodies if (found := body_reason(body, cwds))), "")
+    return next((found for body, python in bodies if (found := body_reason(body, cwds, python))), "")
 
 
 def check_drafts(event):
     cwd = event.get("cwd") or "."
-    root = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True, timeout=5)
+    root = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True, timeout=5,
+                          env={**os.environ, "LC_ALL": "C"})
     if root.returncode:
-        return 0
+        if root.stderr.startswith(("fatal: not a git repository", "fatal: this operation must be run in a work tree")):
+            return 0
+        raise RuntimeError(f"git rev-parse: {root.stderr.strip() or root.returncode}")
     cwd = root.stdout.strip()
-    result = subprocess.run(["git", "ls-files", "--modified", "--others", "--exclude-standard", "-z"],
-                            cwd=cwd, capture_output=True, text=True, timeout=5)
-    staged = subprocess.run(["git", "diff", "--cached", "--name-only", "-z"],
-                            cwd=cwd, capture_output=True, text=True, timeout=5)
-    if result.returncode or staged.returncode:
-        return 0
-    specs = {spec for name in (result.stdout + staged.stdout).split("\0") if name
-             if (spec := check_draft.draft_dir(Path(cwd) / name))}
-    found = [check_draft.reason("shell", errors) for spec in specs if (errors := check_draft.draft_errors(spec))]
-    if found:
-        return post_errors("\n".join(found), codex=True)
-    return 0
+    specs = {}
+    for args in (["ls-files", "--modified", "--others", "--exclude-standard", "-z"],
+                 ["diff", "--cached", "--name-only", "-z"]):
+        result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=5)
+        if result.returncode:
+            raise RuntimeError(f"git {args[0]}: {result.stderr.strip() or result.returncode}")
+        for name in result.stdout.split("\0"):
+            if name and (spec := check_draft.draft_dir(Path(cwd) / name)):
+                specs[spec] = "shell"
+    return check_draft.check_specs(specs, codex=True)
