@@ -54,6 +54,7 @@ def main(argv=None, prog=None):
     parser = argparse.ArgumentParser(prog=prog, description="Пересборка пакета задачи по аргументам из pack.yaml: task-pack и страница")
     parser.add_argument("pack", help="каталог пакета с pack.yaml")
     parser.add_argument("--head", help="коммит worktree; по умолчанию текущий HEAD репозитория из pack.yaml")
+    parser.add_argument("--keep-pins", action="store_true", help="сохранить файл подписей тестов без изменений")
     args = parser.parse_args(argv)
     pack = Path(args.pack).resolve()
     try:
@@ -66,15 +67,16 @@ def main(argv=None, prog=None):
     code = task_pack.main(task_args(saved, head), prog="sayso task-pack")
     if code:
         return code
-    pins_path = Path(saved["spec"]) / pins.PINS_FILE
-    before = pins_path.read_bytes() if pins_path.exists() else None
-    marked = pins.mark_stale_file(pack, saved["spec"])
-    if before is not None and before != pins_path.read_bytes():
-        if marked > 0:
-            print(f"Подписи тестов устарели, тело изменилось: помечено stale в {pins.PINS_FILE} — {marked}")
-        code = task_pack.main(task_args(saved, head), prog="sayso task-pack")
-        if code:
-            return code
+    if not args.keep_pins:
+        pins_path = Path(saved["spec"]) / pins.PINS_FILE
+        before = pins_path.read_bytes() if pins_path.exists() else None
+        marked = pins.mark_stale_file(pack, saved["spec"])
+        if before is not None and before != pins_path.read_bytes():
+            if marked > 0:
+                print(f"Подписи тестов устарели, тело изменилось: помечено stale в {pins.PINS_FILE} — {marked}")
+            code = task_pack.main(task_args(saved, head), prog="sayso task-pack")
+            if code:
+                return code
     checked = draft_check(pack, saved, head)
     print(f"Черновик: ошибок {len(checked['errors'])}, предупреждений {checked['warnings']}")
     # page берёт репозиторий из текущего каталога

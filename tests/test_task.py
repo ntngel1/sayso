@@ -1973,6 +1973,24 @@ class RebuildTests(TaskFixture):
         self.assertEqual(yaml.safe_load((self.spec / "pins.yaml").read_text()), [{**old, "stale": True}])
         self.assertIn("помечено stale в pins.yaml — 1", out.getvalue())
 
+    def test_rebuild_can_keep_signatures_while_updating_the_coverage_report(self):
+        self.build_task()
+        self.sign(self.closed_forks())
+        claim = next(item for item in json.loads((self.pack / "claims.json").read_text())["items"] if item["id"] == "pin:S-1-2")
+        test = pin_pack.test_key(claim["pin"]["tests"][0])
+        pinned = self.spec / "pins.yaml"
+        pinned.write_text(yaml.safe_dump([{"scenario": "S-1-2", "test": test, "body_hash": "000000000000", "verdict": "approved"}]))
+        before = pinned.read_bytes()
+        report = self.pack / "test-coverage.json"
+        report.unlink()
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = rebuild.main([str(self.pack), "--keep-pins"])
+
+        self.assertEqual((code, pinned.read_bytes()), (1, before))
+        self.assertTrue(report.is_file())
+        self.assertIn("подпись не помечена stale", out.getvalue())
+
     def rebuild_check(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = rebuild.main([str(self.pack)])
