@@ -1,0 +1,29 @@
+name: Sayso checks
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+          cache: npm
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: npm ci
+      - run: npm run rulesync:check
+      - run: node --test tests/page/*.test.js
+      - run: uv run --locked python -m unittest discover tests
